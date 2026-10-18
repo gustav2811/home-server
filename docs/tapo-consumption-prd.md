@@ -1,8 +1,8 @@
 # Tapo household consumption integration
 
-Implementation: V1 code and Mac shadow verification are being delivered as a five-PR stack. Production authority remains disabled; Lenovo commissioning and unattended qualification remain separate. See [delivery and acceptance evidence](tapo-delivery.md).
+Implementation: V1 code and Mac shadow verification are delivered in the five-PR stack. Production authority remains disabled; Lenovo commissioning and unattended qualification remain separate. See [delivery and acceptance evidence](tapo-delivery.md).
 
-Status: revised lean V1 design; LAN/API checks for the P110 and both L530s passed; app/rollover and offline qualification remain before implementation. Lenovo Linux replacement approved separately.
+Status: revised lean V1 design implemented and verified in Mac shadow; LAN/API checks for the P110 and both L530s passed. App/rollover, offline and Lenovo qualification remain before any authority cutover. Lenovo Linux replacement approved separately.
 Date: 17 October 2026. Timezone: `Africa/Johannesburg`.
 Scope: integration, calculation, infrastructure, migration, and dashboard read requirements. This document does not deploy or implement the integration.
 

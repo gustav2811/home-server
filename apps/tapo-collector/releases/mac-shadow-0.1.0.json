@@ -1,0 +1,9 @@
+{
+  "release": "0.1.0-mac-shadow",
+  "image": "ghcr.io/gustav2811/tapo-collector@sha256:cd42d274e62527b610b9dd06704d47a6ddfb9061a118b57c8cb11e15c3531b76",
+  "platform": "linux/amd64",
+  "source_commit": "e9d068cdc84409546f6426b46f9ebc5d3ec614b6",
+  "tag": "tapo-v0.1.0-mac-shadow",
+  "ci_run": "https://github.com/gustav2811/personal-finance/actions/runs/39098130269",
+  "qualification": "Mac shadow verified; Lenovo host qualification and production cutover pending"
+}

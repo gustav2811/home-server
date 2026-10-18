@@ -1,6 +1,6 @@
 # Headless home collector on the Lenovo laptop
 
-Implementation: V1 code and Mac shadow verification are being delivered as a five-PR stack. Production authority remains disabled; Lenovo commissioning and unattended qualification remain separate. See [delivery and acceptance evidence](tapo-delivery.md).
+Implementation: V1 code and Mac shadow verification are delivered in the five-PR stack. Production authority remains disabled; Lenovo commissioning and unattended qualification remain separate. See [delivery and acceptance evidence](tapo-delivery.md).
 
 Status: Lenovo Windows replacement plan approved by the owner on 17 October 2026; provisioning and implementation pending. Date: 17 October 2026. Timezone: Africa/Johannesburg.
 Companion: [Tapo consumption integration](tapo-consumption-prd.md).

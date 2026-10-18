@@ -12,9 +12,13 @@ The five changes are ordered:
 2. [Supabase ingestion — PR 66](https://github.com/gustav2811/personal-finance/pull/66).
 3. [Telemetry Worker — PR 67](https://github.com/gustav2811/personal-finance/pull/67).
 4. [Dashboard — PR 68](https://github.com/gustav2811/personal-finance/pull/68).
-5. Linux packaging and CI (final stack PR).
+5. [Linux packaging and CI — PR 69](https://github.com/gustav2811/personal-finance/pull/69).
 Each PR targets its predecessor. Merge in order, then retarget as GitHub requires.
 No Lenovo setup or Windows replacement is performed by this delivery.
+
+The published Linux amd64 shadow image is pinned in
+[`apps/tapo-collector/releases/mac-shadow-0.1.0.json`](../apps/tapo-collector/releases/mac-shadow-0.1.0.json).
+Its CI build publishes an image; it does not deploy it to the Lenovo.
 
 ## Mac evidence
 
@@ -45,7 +49,7 @@ released through the guarded operator command and replayed without a new identit
 - An accelerated 72-hour collection model persists plug samples every minute and
   both bulbs every five minutes, restarts SQLite and drains exact pending batches.
   This is fault simulation, not an elapsed 72-hour physical outage.
-- Forty-two top-level Tapo assertions in the disposable PostgreSQL suite cover atomic replay/hash conflicts, rollback,
+- Forty-four top-level Tapo assertions in the disposable PostgreSQL suite cover atomic replay/hash conflicts, rollback,
   cross-household enrollment, member/nonmember reads, canonical source selection,
   complete hourly aggregation, missing periods, zero, partial cutover and restore.
 - A redacted actual-device fixture is signed by the Python collector module and
