@@ -4,6 +4,8 @@
   "timeout_seconds": 15,
   "spool_max_bytes": 2147483648,
   "disk_safety_margin_bytes": 1073741824,
+  "upload_batch_limit": 10,
+  "upload_interval_seconds": 2,
   "devices": [
     {"kind": "p110", "ip": "192.0.2.10", "device_id": "provider-id-from-enrollment"},
     {"kind": "l530", "ip": "192.0.2.11", "device_id": "provider-id-from-enrollment"},

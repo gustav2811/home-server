@@ -228,7 +228,20 @@ class Outbox:
         backup_age = None
         if backup:
             backup_age = int((datetime.now(timezone.utc) - datetime.fromisoformat(backup[1].replace("Z", "+00:00"))).total_seconds())
-        return {"collector_id": self.collector_id, "collector_generation": self.collector_generation(), "latest_durable_observation": latest, "pending_batches": pending[0], "pending_bytes": pending[1], "oldest_pending_at": pending[2], "last_cloud_acknowledgement": ack, "disk_free_bytes": stat.f_bavail * stat.f_frsize, "spool_bytes": self.spool_bytes(), "spool_utilization": spool_utilization[0] if spool_utilization else None, "last_internal_tick": tick[1] if tick else None, "time_sync": "unknown", "offdevice_backup": backup[0] if backup else "unknown", "offdevice_backup_updated_at": backup[1] if backup else None, "offdevice_backup_error": backup_error[0] if backup_error else None, "offdevice_backup_age_seconds": backup_age, "offdevice_backup_healthy": bool(backup and not backup_error and backup[0] == "verified" and backup_age is not None and backup_age <= 86400)}
+        oldest_pending_age = 0
+        if pending[2]:
+            oldest_pending_age = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(pending[2].replace("Z", "+00:00"))).total_seconds()))
+        time_sync_path = self.path.parent / "time-sync-status.json"
+        try:
+            time_sync_status = json.loads(time_sync_path.read_text(encoding="ascii"))
+            checked_at = datetime.fromisoformat(str(time_sync_status["checked_at"]).replace("Z", "+00:00"))
+            fresh = 0 <= (datetime.now(timezone.utc) - checked_at).total_seconds() <= 180
+            time_sync = str(time_sync_status["status"]) if fresh else "unknown"
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            time_sync = "unknown"
+        if time_sync not in {"synchronized", "unsynchronized"}:
+            time_sync = "unknown"
+        return {"collector_id": self.collector_id, "collector_generation": self.collector_generation(), "latest_durable_observation": latest, "pending_batches": pending[0], "pending_bytes": pending[1], "oldest_pending_at": pending[2], "oldest_pending_age_seconds": oldest_pending_age, "last_cloud_acknowledgement": ack, "disk_free_bytes": stat.f_bavail * stat.f_frsize, "spool_bytes": self.spool_bytes(), "spool_utilization": spool_utilization[0] if spool_utilization else None, "last_internal_tick": tick[1] if tick else None, "time_sync": time_sync, "offdevice_backup": backup[0] if backup else "unknown", "offdevice_backup_updated_at": backup[1] if backup else None, "offdevice_backup_error": backup_error[0] if backup_error else None, "offdevice_backup_age_seconds": backup_age, "offdevice_backup_healthy": bool(backup and not backup_error and backup[0] == "verified" and backup_age is not None and backup_age <= 86400)}
 
     def spool_bytes(self) -> int:
         total = 0
