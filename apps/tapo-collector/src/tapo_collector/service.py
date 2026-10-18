@@ -16,10 +16,16 @@ from .transport import UploadConfig, Uploader
 
 
 class Service:
-    def __init__(self, outbox: Outbox, uploader: Uploader | None, devices: list[tuple[str, ReadOnlyDevice, object]], spool_max_bytes: int, disk_margin_bytes: int) -> None:
+    def __init__(self, outbox: Outbox, uploader: Uploader | None, devices: list[tuple[str, ReadOnlyDevice, object]], spool_max_bytes: int, disk_margin_bytes: int, upload_batch_limit: int = 10, upload_interval_seconds: float = 2) -> None:
         self.devices, self.outbox, self.uploader = devices, outbox, uploader
         self.spool_max_bytes = spool_max_bytes
         self.disk_margin_bytes = disk_margin_bytes
+        if not 1 <= upload_batch_limit <= 100:
+            raise ValueError("upload_batch_limit must be between 1 and 100")
+        if not 0.1 <= upload_interval_seconds <= 60:
+            raise ValueError("upload_interval_seconds must be between 0.1 and 60")
+        self.upload_batch_limit = upload_batch_limit
+        self.upload_interval_seconds = upload_interval_seconds
         self.last_heartbeat = 0.0
         self.completed_schedules: set[str] = set()
 
@@ -46,7 +52,13 @@ class Service:
                 devices.append({"kind": item["kind"], "reader": ReadOnlyDevice(item["device_id"], outbox), "native": None, "client": client, "ip": item["ip"], "next_retry": 0.0, "failures": 1, "last_usage": 0.0, "last_history": 0.0})
         upload = config.get("upload")
         uploader = None if not upload else Uploader(outbox, UploadConfig(upload["endpoint"], upload["key_id"], Path(upload["secret_file"]).read_text().strip()))
-        return cls(outbox, uploader, devices, int(config.get("spool_max_bytes", 2 * 1024 * 1024 * 1024)), int(config.get("disk_safety_margin_bytes", 1024 * 1024 * 1024)))
+        return cls(
+            outbox, uploader, devices,
+            int(config.get("spool_max_bytes", 2 * 1024 * 1024 * 1024)),
+            int(config.get("disk_safety_margin_bytes", 1024 * 1024 * 1024)),
+            int(config.get("upload_batch_limit", 10)),
+            float(config.get("upload_interval_seconds", 2)),
+        )
 
     async def collect_once(self, now: datetime | None = None) -> int:
         now = now or datetime.now(timezone.utc)
@@ -164,15 +176,24 @@ class Service:
                 self.outbox.set_diagnostic("internal_tick", "running")
                 try: await asyncio.wait_for(stopping.wait(), timeout=30)
                 except TimeoutError: pass
+        async def upload_loop() -> None:
+            # One in-flight HTTP request at a time keeps spool access bounded;
+            # draining is independent of the slower device polling cadence.
+            while not stopping.is_set():
+                if self.uploader:
+                    try:
+                        await asyncio.to_thread(self.uploader.upload_pending, self.upload_batch_limit)
+                    except Exception as exc:
+                        self.outbox.set_diagnostic("upload_error", type(exc).__name__)
+                try: await asyncio.wait_for(stopping.wait(), timeout=self.upload_interval_seconds)
+                except TimeoutError: pass
         ticker = asyncio.create_task(liveness())
+        uploader = asyncio.create_task(upload_loop())
         try:
             while not stopping.is_set():
                 await self.collect_once()
-                if self.uploader and not stopping.is_set():
-                    # One bounded blocking request per cycle; WAN cannot starve liveness.
-                    await asyncio.to_thread(self.uploader.upload_pending, 1)
                 try: await asyncio.wait_for(stopping.wait(), timeout=60)
                 except TimeoutError: pass
         finally:
             stopping.set()
-            await ticker
+            await asyncio.gather(ticker, uploader)

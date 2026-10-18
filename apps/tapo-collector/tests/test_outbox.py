@@ -40,6 +40,20 @@ def test_revisions_and_internal_liveness_are_persistent(tmp_path):
     status = outbox.status()
     assert status["collector_generation"] == 1
     assert status["last_internal_tick"] is not None
+    assert status["time_sync"] == "unknown"
+
+
+def test_time_sync_status_comes_from_host_status_file(tmp_path):
+    outbox = Outbox(tmp_path / "collector.sqlite3", "collector-1", "test")
+    status_path = tmp_path / "time-sync-status.json"
+    checked_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    status_path.write_text(json.dumps({"status": "synchronized", "checked_at": checked_at}), encoding="ascii")
+    assert outbox.status()["time_sync"] == "synchronized"
+    stale_at = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+    status_path.write_text(json.dumps({"status": "synchronized", "checked_at": stale_at}), encoding="ascii")
+    assert outbox.status()["time_sync"] == "unknown"
+    status_path.write_text("invalid\n", encoding="ascii")
+    assert outbox.status()["time_sync"] == "unknown"
 
 
 def test_hmac_locks_method_path_timestamp_batch_and_exact_body():
