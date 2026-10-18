@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh home collector host time synchronization status
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=home-collector-time-sync.service
+
+[Install]
+WantedBy=timers.target

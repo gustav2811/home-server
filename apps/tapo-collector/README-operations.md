@@ -50,13 +50,18 @@ and enable the timer. It uses internal loop health, not WAN/device success; Dock
 health alone does not restart an unhealthy container. After three restarts in one
 hour it logs an operator error and stops restarting. Tailnet host reachability,
 collector liveness, device freshness and cloud acknowledgements are separate signals.
+Install `home-collector-time-sync.service` and `.timer` under
+`/etc/systemd/system` and enable the timer. It records the host's actual
+`timedatectl` NTP synchronization result in `/var/lib/home-collector/` with a
+timestamp. The collector reads it through its existing data mount and treats
+missing or older-than-three-minute checks as unknown.
 
 ## Maintenance, update and rollback
 
 Create `/etc/home-collector/maintenance` and stop the watchdog timer before planned
 stops. Configure `BACKUP_DESTINATION` to an actual mounted separate filesystem and
 `AGE_RECIPIENT` to your public encryption recipient. Keep the private key off-device.
-Install the supplied backup service/timer and root-only `backup.env` for daily encrypted copies; run `backup-offdevice.sh` before each upgrade.
+Install the supplied backup service/timer and root-only `backup.env` for daily encrypted copies. Each upgrade starts that same systemd service and verifies its result before replacing the running release, so the root-owned environment file is loaded even from a clean deployment shell.
 A failed or stale backup must be investigated; local copies do not satisfy backup RPO.
 The retention tool keeps seven daily and four weekly encrypted copies. Preview with `python3 /opt/home-collector/retention.py "$BACKUP_DESTINATION"`. Only after a successful actual encrypted restore, create root-owned `/etc/home-collector/restore-qualified` to enable bounded automatic retention after verified backups. Never delete pending telemetry
 as a storage-retention policy.

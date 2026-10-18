@@ -4,8 +4,9 @@ set -euo pipefail
 cd /opt/home-collector
 [[ -f /etc/home-collector/maintenance ]] || { echo 'Create maintenance marker before upgrade; disable watchdog first' >&2; exit 1; }
 [[ -f release.env ]] || { echo 'Provision release.env using operator runbook first' >&2; exit 1; }
-# Every upgrade requires a successful off-device backup before replacing release.
-./backup-offdevice.sh
+# The root-owned systemd unit loads /etc/home-collector/backup.env itself.
+# Verify this invocation's unit result before replacing the running release.
+./ops/verified-backup.sh
 cp --no-clobber release.env "release-$(date -u +%Y%m%dT%H%M%SZ).env"
 image=$1
 sed "s|^COLLECTOR_IMAGE=.*|COLLECTOR_IMAGE=$image|" release.env > release.env.next
