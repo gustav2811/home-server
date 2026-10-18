@@ -1,0 +1,73 @@
+name: Tapo stack
+on:
+  pull_request:
+    paths:
+      - 'apps/tapo-collector/**'
+      - 'apps/telemetry-cloudflare/**'
+      - 'libs/source-rpc/**'
+      - 'supabase/**'
+      - '.github/workflows/tapo.yml'
+      - 'package.json'
+      - 'yarn.lock'
+  push:
+    tags: ['tapo-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  collector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.8.22'
+          python-version: '3.12'
+      - run: uv sync --frozen --extra test
+        working-directory: apps/tapo-collector
+      - run: uv run --frozen --extra test pytest
+        working-directory: apps/tapo-collector
+      - run: python -m unittest discover -s apps/tapo-collector/ops -p 'test_*.py'
+      - run: bash -n apps/tapo-collector/ops/*.sh
+  receiver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: |
+          yarn workspace @investments/telemetry-cloudflare types
+          yarn workspace @investments/telemetry-cloudflare test
+          yarn workspace @investments/telemetry-cloudflare wrangler deploy --dry-run
+  image:
+    needs: [collector, receiver]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/tapo-v')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: apps/tapo-collector
+          platforms: linux/amd64
+          push: ${{ startsWith(github.ref, 'refs/tags/tapo-v') }}
+          tags: ghcr.io/gustav2811/tapo-collector:${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+      - name: Record pinned release
+        if: startsWith(github.ref, 'refs/tags/tapo-v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "ghcr.io/gustav2811/tapo-collector@$DIGEST" >> "$GITHUB_STEP_SUMMARY"

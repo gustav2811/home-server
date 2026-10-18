@@ -6,8 +6,13 @@ Tapo assignment or physical transfer has been enabled.
 
 ## Stack
 
-The five changes are ordered: local collector; additive Supabase ingestion and
-canonical reads; separate telemetry Worker; dashboard; Linux packaging and CI.
+The five changes are ordered:
+
+1. [Local collector — PR 65](https://github.com/gustav2811/personal-finance/pull/65).
+2. [Supabase ingestion — PR 66](https://github.com/gustav2811/personal-finance/pull/66).
+3. [Telemetry Worker — PR 67](https://github.com/gustav2811/personal-finance/pull/67).
+4. [Dashboard — PR 68](https://github.com/gustav2811/personal-finance/pull/68).
+5. Linux packaging and CI (final stack PR).
 Each PR targets its predecessor. Merge in order, then retarget as GitHub requires.
 No Lenovo setup or Windows replacement is performed by this delivery.
 
@@ -18,7 +23,7 @@ persisted native observations and history in SQLite, signed exact batch bytes an
 received a committed acknowledgement from the deployed Cloudflare shadow receiver.
 The first batch contained 55 observations across all three enrolled devices. Replaying
 that identity/hash returned the same acknowledgement and left one committed batch.
-No device setters were invoked.
+No device setters were invoked. A separate fault-injected upload failure preserved another real-device batch with the exact hash; reconnecting drained it successfully. An authenticated member-role live query returned all three physical Tapo device rows, one collector health row, 108 canonical Tuya days and zero canonical Tapo days.
 
 The baseline and post-ingestion figures match: Tuya has 108 energy readings totaling
 133.901 kWh; ISMRT has 173 energy readings totaling 2,031,685 Wh. There are zero enabled
@@ -40,7 +45,7 @@ released through the guarded operator command and replayed without a new identit
 - An accelerated 72-hour collection model persists plug samples every minute and
   both bulbs every five minutes, restarts SQLite and drains exact pending batches.
   This is fault simulation, not an elapsed 72-hour physical outage.
-- Disposable PostgreSQL tests cover atomic replay/hash conflicts, rollback,
+- Forty-two top-level Tapo assertions in the disposable PostgreSQL suite cover atomic replay/hash conflicts, rollback,
   cross-household enrollment, member/nonmember reads, canonical source selection,
   complete hourly aggregation, missing periods, zero, partial cutover and restore.
 - A redacted actual-device fixture is signed by the Python collector module and

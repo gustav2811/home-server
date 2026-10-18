@@ -1,0 +1,6 @@
+[Unit]
+Description=Check internal collector liveness (bounded recovery)
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/home-collector/watchdog.sh

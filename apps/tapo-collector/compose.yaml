@@ -1,0 +1,29 @@
+name: home-collector
+services:
+  collector:
+    image: ${COLLECTOR_IMAGE:?Set a tested image@sha256 digest}
+    platform: linux/amd64
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    mem_limit: 512m
+    cpus: 1.0
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      TZ: Africa/Johannesburg
+      COLLECTOR_DATABASE: /data/collector.sqlite3
+      COLLECTOR_ID: ${COLLECTOR_ID:?Set enrolled persistent collector ID}
+      COLLECTOR_VERSION: ${COLLECTOR_IMAGE}
+    volumes:
+      - /var/lib/home-collector:/data
+      - /etc/home-collector:/etc/home-collector:ro
+    command: ["run", "--config", "/etc/home-collector/config.json"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

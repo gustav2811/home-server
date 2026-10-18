@@ -206,9 +206,10 @@ class Outbox:
 
     def reconcile_generation(self, *, expected_old: int, new: int, receipt: dict[str, object]) -> None:
         """Operator-only restore path. Old bytes/evidence remain exportable and untouched."""
-        if expected_old == new or self.collector_generation() != expected_old:
+        if new <= expected_old or expected_old < 1 or self.collector_generation() != expected_old:
             raise ValueError("persistent collector generation does not match expected old generation")
-        if receipt != {"collector_id": self.collector_id, "prior_generation": expected_old, "new_generation": new, "status": "reconciled"}:
+        expected = {"collector_id": self.collector_id, "prior_generation": expected_old, "new_generation": new, "status": "reconciled"}
+        if any(receipt.get(key) != value for key, value in expected.items()) or ("generation" in receipt and receipt["generation"] != new):
             raise ValueError("server reconciliation receipt does not match collector generations")
         # Seal old unbatched evidence under the old generation before advancing.
         self.create_pending_batches()

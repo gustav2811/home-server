@@ -1,0 +1,8 @@
+.venv
+.local
+__pycache__
+.pytest_cache
+*.sqlite*
+.env
+config.local.json
+tests

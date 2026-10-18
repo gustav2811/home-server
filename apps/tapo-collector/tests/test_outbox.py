@@ -100,7 +100,7 @@ def test_generation_reconcile_keeps_old_pending_archiveable_without_rewriting(tm
     outbox.record(observation())
     outbox.create_pending_batches()
     original = bytes(outbox.pending()[0]["body"])
-    outbox.reconcile_generation(expected_old=1, new=2, receipt={"collector_id": "collector-1", "prior_generation": 1, "new_generation": 2, "status": "reconciled"})
+    outbox.reconcile_generation(expected_old=1, new=2, receipt={"collector_id": "collector-1", "prior_generation": 1, "new_generation": 2, "generation": 2, "status": "reconciled"})
     assert outbox.collector_generation() == 2
     assert bytes(outbox.pending()[0]["body"]) == original
     with outbox._connection() as con:

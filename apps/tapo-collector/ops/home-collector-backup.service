@@ -1,0 +1,8 @@
+[Unit]
+Description=Encrypted verified off-device collector backup
+After=docker.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/home-collector/backup.env
+ExecStart=/opt/home-collector/backup-offdevice.sh
+UMask=0077
