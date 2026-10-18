@@ -1,0 +1,7 @@
+# Tapo collector
+
+`collector run --config /etc/home-collector/config.json` owns one SQLite spool and performs read-only P110/L530 polling. The JSON format is documented by `config.example.json`; use provider IDs from server enrollment and stable reserved LAN addresses. Secret fields are file paths, never inline values.
+
+P110 current power is collected every minute, its provisional counter every five minutes, hourly history every fifteen minutes, daily history after 00:10 SAST, and rechecked at 08:00 SAST. L530 state and provider usage are read every five minutes. `collector status --json` and `collector healthcheck` work without WAN access.
+
+After restoring an old spool, obtain the server reconciliation receipt, review/export retained pending evidence, then run `collector reconcile-generation --expected-old 1 --new 2 --server-receipt /etc/home-collector/reconcile.json`. The command validates SQLite, seals any unbatched old evidence into immutable generation-1 batches, and advances collection to generation 2. Old pending bytes remain uploadable for cloud archive/audit acknowledgement only; they cannot update authoritative readings. Recollect qualified device history to repair any gap.

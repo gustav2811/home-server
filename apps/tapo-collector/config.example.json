@@ -1,0 +1,13 @@
+{
+  "tapo_username_file": "/etc/home-collector/tapo_username",
+  "tapo_password_file": "/etc/home-collector/tapo_password",
+  "timeout_seconds": 15,
+  "spool_max_bytes": 2147483648,
+  "disk_safety_margin_bytes": 1073741824,
+  "devices": [
+    {"kind": "p110", "ip": "192.0.2.10", "device_id": "provider-id-from-enrollment"},
+    {"kind": "l530", "ip": "192.0.2.11", "device_id": "provider-id-from-enrollment"},
+    {"kind": "l530", "ip": "192.0.2.12", "device_id": "provider-id-from-enrollment"}
+  ],
+  "upload": {"endpoint": "https://telemetry.example.invalid/v1/telemetry/tapo/batches", "key_id": "current", "secret_file": "/etc/home-collector/telemetry_hmac"}
+}
