@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from .adapters import Query, ReadOnlyDevice, normalise_native_result
 from .store import Outbox
 from .transport import UploadConfig, Uploader
+from .sentry import reporter
 
 
 class Service:
@@ -48,6 +49,7 @@ class Service:
                 native = await getattr(client, item["kind"])(item["ip"])
                 devices.append({"kind": item["kind"], "reader": ReadOnlyDevice(item["device_id"], outbox), "native": native, "client": client, "ip": item["ip"], "next_retry": 0.0, "failures": 0, "last_usage": 0.0, "last_history": 0.0})
             except Exception as exc:
+                reporter().capture_exception("device_connect", exc, item["kind"])
                 outbox.set_diagnostic(f"device_error:{item['device_id']}", type(exc).__name__)
                 devices.append({"kind": item["kind"], "reader": ReadOnlyDevice(item["device_id"], outbox), "native": None, "client": client, "ip": item["ip"], "next_retry": 0.0, "failures": 1, "last_usage": 0.0, "last_history": 0.0})
         upload = config.get("upload")
@@ -82,6 +84,7 @@ class Service:
                     native = await getattr(managed["client"], kind)(managed["ip"])
                     managed["native"], managed["failures"] = native, 0
                 except Exception as exc:
+                    reporter().capture_exception("device_reconnect", exc, kind)
                     managed["failures"] += 1
                     managed["next_retry"] = monotonic + min(900, 2 ** min(managed["failures"], 9))
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
@@ -93,6 +96,7 @@ class Service:
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", "wrong_device_id")
                     continue
             except Exception as exc:
+                reporter().capture_exception("device_identity", exc, kind)
                 self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
                 managed["native"] = None
                 continue
@@ -110,12 +114,14 @@ class Service:
                     await device.run(query)
                     count += 1
                 except Exception as exc:
+                    reporter().capture_exception(f"device_query_{query.method}", exc, kind)
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
                     try:
                         await native.refresh_session()
                         await device.run(query)
                         count += 1
-                    except Exception:
+                    except Exception as retry_exc:
+                        reporter().capture_exception(f"device_query_{query.method}_retry", retry_exc, kind)
                         managed["native"] = None
                         managed["failures"] += 1
                         managed["next_retry"] = monotonic + min(900, 2 ** min(managed["failures"], 9))
@@ -132,6 +138,7 @@ class Service:
                     count += 1
                     managed["last_history"] = monotonic
                 except Exception as exc:
+                    reporter().capture_exception("device_history", exc, kind)
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
             # Daily API requires a quarter start. Close yesterday after SAST 00:10,
             # then re-read seven closed days at 08:00 for provider revisions.
@@ -152,6 +159,7 @@ class Service:
                     if due_close: self.outbox.set_diagnostic(close_key, "done")
                     if due_recheck: self.outbox.set_diagnostic(recheck_key, "done")
                 except Exception as exc:
+                    reporter().capture_exception("device_daily_history", exc, kind)
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
         health = self.health_snapshot()
         made = self.outbox.create_pending_batches(health=health)
@@ -184,6 +192,7 @@ class Service:
                     try:
                         await asyncio.to_thread(self.uploader.upload_pending, self.upload_batch_limit)
                     except Exception as exc:
+                        reporter().capture_exception("upload_loop", exc)
                         self.outbox.set_diagnostic("upload_error", type(exc).__name__)
                 try: await asyncio.wait_for(stopping.wait(), timeout=self.upload_interval_seconds)
                 except TimeoutError: pass

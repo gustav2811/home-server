@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .store import Outbox
 from .wire import sign_headers
+from .sentry import reporter
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,22 @@ class UploadConfig:
     key_id: str
     secret: str
     timeout_seconds: float = 20
+
+
+class UploadConflictError(Exception):
+    pass
+
+
+class UploadPermanentError(Exception):
+    pass
+
+
+class UploadUnexpectedStatusError(Exception):
+    pass
+
+
+class UploadAcknowledgementError(Exception):
+    pass
 
 
 class Uploader:
@@ -37,16 +54,20 @@ class Uploader:
                     status, raw = response.status, response.read(16 * 1024)
             except urllib.error.HTTPError as error:
                 status, raw = error.code, error.read(16 * 1024)
-            except (urllib.error.URLError, TimeoutError, OSError):
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                reporter().capture_exception("upload_transport", error)
                 self.outbox.retry_later(batch_id, self._backoff(attempts))
                 continue
             if status == 409:
+                reporter().capture_exception(f"upload_http_{status}", UploadConflictError())
                 self.outbox.quarantine(batch_id, "receiver reported batch identity/hash conflict")
                 continue
             if status in (400, 401, 403, 422):
+                reporter().capture_exception(f"upload_http_{status}", UploadPermanentError())
                 self.outbox.quarantine(batch_id, f"receiver permanent status {status}")
                 continue
             if status != 200:
+                reporter().capture_exception(f"upload_http_{status}", UploadUnexpectedStatusError())
                 self.outbox.retry_later(batch_id, self._backoff(attempts))
                 continue
             try:
@@ -57,7 +78,8 @@ class Uploader:
                     raise ValueError("unexpected acknowledgement")
                 self.outbox.mark_delivered(batch_id, expected_hash)
                 sent += 1
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+                reporter().capture_exception("upload_ack", error)
                 self.outbox.retry_later(batch_id, self._backoff(attempts))
         return sent
 

@@ -18,6 +18,7 @@ services:
       COLLECTOR_DATABASE: /data/collector.sqlite3
       COLLECTOR_ID: ${COLLECTOR_ID:?Set enrolled persistent collector ID}
       COLLECTOR_VERSION: ${COLLECTOR_IMAGE}
+      SENTRY_DSN_FILE: /etc/home-collector/sentry_dsn
     volumes:
       - /var/lib/home-collector:/data
       - /etc/home-collector:/etc/home-collector:ro
