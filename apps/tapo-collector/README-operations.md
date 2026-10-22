@@ -34,6 +34,14 @@ See the collector README/config example for the current validated configuration.
 Tag names or `latest` are not deployment identifiers. The image workflow runs tests
 and builds amd64 on each PR; a `tapo-v*` release tag publishes and records its digest.
 
+## Collector image releases: GHCR required
+
+- Every agent must publish production collector images through the repository's `.github/workflows/tapo.yml` release workflow. Commit and push the source, create a unique `tapo-v*` release tag on that commit, and wait for the workflow's tests and linux/amd64 image publication to succeed.
+- Deploy only `ghcr.io/gustav2811/tapo-collector@sha256:<published digest>`, using the digest recorded by the successful workflow. Pull that exact reference on the Lenovo before replacing the container. Record the source commit, workflow run, registry digest and previous release for rollback.
+- Never deploy a local build, bare `sha256:` image ID, mutable tag or `latest`. Never transfer images with `docker save`/`docker load`, SCP, SSH streams or tar archives. Local builds are for testing only. A previous local-image deployment is historical state, not permission to repeat it.
+- If GHCR publication, authentication or pulling fails, stop the deployment and report the blocker. Do not bypass GHCR. An exception requires an explicit user instruction authorizing that specific alternative.
+- Preserve the existing collector identity, SQLite spool, secrets and source assignments. Follow the current backup/watchdog runbook, then verify container health, fresh durable observations and cloud acknowledgements after replacement; verify Sentry receipt when changing reporting.
+
 ## Start and inspect
 
 ```sh

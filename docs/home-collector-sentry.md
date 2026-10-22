@@ -1,7 +1,10 @@
 # Collector Sentry error reporting
 
 Deployed image: `sha256:93b802ae2643f511e97572a273dd7fcdcf368546772fc77c847b0fd937b3020b`
-(amd64; built locally and loaded onto Lenovo, not published to GHCR).
+(amd64; built locally and loaded onto Lenovo, not published to GHCR). This records
+the historical deployment only. All future releases must use the tested `tapo-v*`
+GHCR workflow and a published registry digest; local-image transfers are prohibited
+by [AGENTS.md](../AGENTS.md#collector-image-releases-ghcr-required).
 
 Enabled and verified on the Lenovo on 2026-10-22 in the existing Sentry project
 `gustav2811/personal-finance-cloudflare`. Filter events by
