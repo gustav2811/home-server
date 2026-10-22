@@ -14,3 +14,10 @@ value only while it is at most three minutes old; absent, malformed or stale
 status remains `unknown`. Development environments may omit the file.
 
 After restoring an old spool, obtain the server reconciliation receipt, review/export retained pending evidence, then run `collector reconcile-generation --expected-old 1 --new 2 --server-receipt /etc/home-collector/reconcile.json`. The command validates SQLite, seals any unbatched old evidence into immutable generation-1 batches, and advances collection to generation 2. Old pending bytes remain uploadable for cloud archive/audit acknowledgement only; they cannot update authoritative readings. Recollect qualified device history to repair any gap.
+
+Delivery health includes both `pending_batches` and `quarantined_batches`. Zero
+pending batches does not prove delivery: rejected uploads remain quarantined
+until an operator investigates and uses the guarded retry method. The quarantine
+count is also sent in health snapshots for Sources → Telemetry. Old snapshots
+can lag the local status, especially while uploads are being rejected. Deploy
+a receiver that accepts the optional counter before upgrading the collector.

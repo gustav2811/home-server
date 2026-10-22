@@ -221,6 +221,7 @@ class Outbox:
     def status(self) -> dict[str, object]:
         with self._connection() as con:
             pending = con.execute("SELECT count(*),coalesce(sum(length(body)),0),min(created_at) FROM batches WHERE status='pending'").fetchone()
+            quarantined = con.execute("SELECT count(*) FROM batches WHERE status='quarantined'").fetchone()[0]
             latest = con.execute("SELECT max(observed_at) FROM observations").fetchone()[0]
             ack = con.execute("SELECT max(delivered_at) FROM batches WHERE status='delivered'").fetchone()[0]
         stat = os.statvfs(self.path.parent)
@@ -242,7 +243,7 @@ class Outbox:
             time_sync = "unknown"
         if time_sync not in {"synchronized", "unsynchronized"}:
             time_sync = "unknown"
-        return {"collector_id": self.collector_id, "collector_generation": self.collector_generation(), "latest_durable_observation": latest, "pending_batches": pending[0], "pending_bytes": pending[1], "oldest_pending_at": pending[2], "oldest_pending_age_seconds": oldest_pending_age, "last_cloud_acknowledgement": ack, "disk_free_bytes": stat.f_bavail * stat.f_frsize, "spool_bytes": self.spool_bytes(), "spool_utilization": spool_utilization[0] if spool_utilization else None, "last_internal_tick": tick[1] if tick else None, "time_sync": time_sync, "offdevice_backup": backup[0] if backup else "unknown", "offdevice_backup_updated_at": backup[1] if backup else None, "offdevice_backup_error": backup_error[0] if backup_error else None, "offdevice_backup_age_seconds": backup_age, "offdevice_backup_healthy": bool(backup and not backup_error and backup[0] == "verified" and backup_age is not None and backup_age <= 86400)}
+        return {"collector_id": self.collector_id, "collector_generation": self.collector_generation(), "latest_durable_observation": latest, "pending_batches": pending[0], "quarantined_batches": quarantined, "pending_bytes": pending[1], "oldest_pending_at": pending[2], "oldest_pending_age_seconds": oldest_pending_age, "last_cloud_acknowledgement": ack, "disk_free_bytes": stat.f_bavail * stat.f_frsize, "spool_bytes": self.spool_bytes(), "spool_utilization": spool_utilization[0] if spool_utilization else None, "last_internal_tick": tick[1] if tick else None, "time_sync": time_sync, "offdevice_backup": backup[0] if backup else "unknown", "offdevice_backup_updated_at": backup[1] if backup else None, "offdevice_backup_error": backup_error[0] if backup_error else None, "offdevice_backup_age_seconds": backup_age, "offdevice_backup_healthy": bool(backup and not backup_error and backup[0] == "verified" and backup_age is not None and backup_age <= 86400)}
 
     def spool_bytes(self) -> int:
         total = 0

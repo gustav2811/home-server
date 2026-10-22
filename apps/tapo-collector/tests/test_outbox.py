@@ -145,3 +145,23 @@ def test_zero_observation_health_batch_is_immutable_and_bounded(tmp_path):
     assert body["batch_id"] == batch_id
     assert body["observations"] == []
     assert body["health"] == health
+
+
+def test_quarantined_batches_remain_visible_when_pending_is_zero(tmp_path):
+    from tapo_collector.service import Service
+    outbox = Outbox(tmp_path / "collector.sqlite3", "collector-1", "test")
+    assert outbox.status()["quarantined_batches"] == 0
+    outbox.record(observation())
+    [batch_id] = outbox.create_pending_batches()
+    outbox.quarantine(batch_id, "receiver permanent status 400")
+    assert outbox.status()["pending_batches"] == 0
+    assert outbox.status()["quarantined_batches"] == 1
+    service = Service(outbox, None, [], 10_000_000, 0)
+    health = service.health_snapshot()
+    assert health["quarantined_batches"] == 1
+    health_id = outbox.create_health_batch(health)
+    health_batch = next(batch for batch in outbox.pending() if batch["batch_id"] == health_id)
+    assert json.loads(bytes(health_batch["body"]))["health"]["quarantined_batches"] == 1
+    outbox.retry_quarantined(batch_id, "receiver fixed")
+    assert outbox.status()["quarantined_batches"] == 0
+    assert outbox.status()["pending_batches"] == 2
