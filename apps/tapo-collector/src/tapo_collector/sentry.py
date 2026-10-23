@@ -31,7 +31,7 @@ def _release(value: str | None) -> str:
 
 
 def _redact_event(event: dict[str, Any], hint: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Keep a stack trace and type, but remove values and all ambient data."""
+    """Keep exception text and stack traces, but remove ambient and frame-local data."""
     for key in ("breadcrumbs", "request", "extra", "contexts", "user", "transaction_info", "modules"):
         event.pop(key, None)
     exception = event.get("exception")
@@ -41,8 +41,6 @@ def _redact_event(event: dict[str, Any], hint: dict[str, Any] | None = None) -> 
             for value in values:
                 if not isinstance(value, dict):
                     continue
-                type_name = str(value.get("type") or "Exception")
-                value["value"] = f"<redacted {type_name}>"
                 stacktrace = value.get("stacktrace")
                 if isinstance(stacktrace, dict):
                     frames = stacktrace.get("frames")

@@ -17,9 +17,10 @@ alert rule or external missed-heartbeat monitor.
   Compose passes its path through `SENTRY_DSN_FILE`. Never print or commit the value.
 - Reports caught device/API, upload/network, receiver HTTP, malformed acknowledgement,
   and fatal CLI exceptions. Retry, backoff and quarantine behavior is unchanged.
-- Stack traces and exception types are retained; exception text, locals, source-line
-  context, request data, breadcrumbs, user data and ambient contexts/extras are removed.
-  No enrolled hardware IDs or provider payloads are added to events.
+- Stack traces, exception types and exception text are retained. Exception text is sent
+  verbatim for debugging and may contain details supplied by the device library. Locals,
+  source-line context, request data, breadcrumbs, user data and ambient contexts/extras
+  are removed; device IDs and provider payloads are not attached as separate event data.
 - Repeated operation/type errors are limited to one report per 15 minutes per process.
   Reporting is best-effort; absent/unreadable DSN or SDK failures do not stop collection.
 - Sentry cannot report a powerless/offline host; local watchdog and status checks still matter.

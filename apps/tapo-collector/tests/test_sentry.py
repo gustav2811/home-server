@@ -9,7 +9,7 @@ from tapo_collector.store import Outbox
 from tapo_collector.transport import UploadConfig, Uploader
 
 
-def test_redaction_removes_ambient_data_and_exception_values():
+def test_redaction_preserves_exception_text_and_removes_ambient_data():
     event = {
         "request": {"url": "https://private.example/?token=secret"},
         "breadcrumbs": [{"message": "secret"}],
@@ -20,8 +20,10 @@ def test_redaction_removes_ambient_data_and_exception_values():
     result = _redact_event(event)
     assert all(key not in result for key in ("request", "breadcrumbs", "extra", "contexts"))
     value = result["exception"]["values"][0]
-    assert value["value"] == "<redacted RuntimeError>"
-    assert "vars" not in value["stacktrace"]["frames"][0]
+    assert value["value"] == "password=secret"
+    frame = value["stacktrace"]["frames"][0]
+    assert "vars" not in frame
+    assert "context_line" not in frame
 
 
 def test_missing_dsn_disables_reporting(tmp_path):
@@ -48,7 +50,7 @@ def test_capture_is_rate_limited_by_operation_and_type(monkeypatch):
     assert len(calls) == 2
 
 
-def test_sdk_event_is_sanitized_before_transport():
+def test_sdk_event_preserves_exception_text_and_removes_ambient_data():
     import sentry_sdk
     from sentry_sdk.transport import Transport
     import tapo_collector.sentry as sentry
@@ -69,9 +71,9 @@ def test_sdk_event_is_sanitized_before_transport():
     payload = next(item.get_bytes() for item in envelopes[-1].items if item.type == "event")
     event = __import__("json").loads(payload)
     value = event["exception"]["values"][0]
-    assert value["value"] == "<redacted RuntimeError>"
+    assert value["value"] == "password=do-not-send"
     assert value["stacktrace"]["frames"]
-    assert b"do-not-send" not in payload
+    assert b"password=do-not-send" in payload
     assert event["tags"] == {"component": "tapo-collector", "operation": "device"}
     assert "request" not in event and "breadcrumbs" not in event and "extra" not in event
 
