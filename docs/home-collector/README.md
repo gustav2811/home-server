@@ -238,3 +238,183 @@ PY
 6. **Know the actual backup system.** Host `backup-r2.sh` overrides the earlier mounted-volume backup runbook. Do not silently revert the service to the old non-existent `backup-offdevice.sh`.
 7. **Home-scale operations.** Network segmentation and elaborate enterprise observability were consciously deferred. Do not block normal progress on optional hardening.
 8. **Outdated document cleanup.** Earlier `docs/tapo-delivery.md` and `apps/tapo-collector/README-operations.md` still describe pre-commissioning status. Treat this deployment record as current; update those older documents only when their content is next maintained.
+
+## Read-only diagnostics (implementation 2026-10-23)
+
+**Current status: deployed and accepted on 2026-10-23.** The owner enrolled cloud
+tasks using a Reusable/Ephemeral auth key carrying `tag:codex-diagnostics` and
+replaced the original single-IP source rule with that dedicated tag. The
+endpoint remains `http://100.65.165.88:8766`; the destination IP remains
+configuration, not permanent identity. The historical single-IP activation and
+pending-test notes below are superseded by this status and the final acceptance
+record at the end of this section. No keys are stored in the repository.
+
+
+The collector can export a reduced atomic snapshot once per minute to
+`/run/home-collector/diagnostics/status.json` (container `/diagnostics`), enabled
+by `COLLECTOR_DIAGNOSTICS_DIRECTORY`. Export failures are contained in an
+independent task; collection and uploading do not depend on the observer or
+Tailscale. Tick, durable observation and cloud acknowledgement are distinct
+nullable UTC timestamps. Unknown backup/time-sync state is preserved.
+
+The host observer source and systemd/tmpfiles definitions live in
+`apps/tapo-collector/ops/diagnostics.py` and `home-collector-diagnostics.*`.
+Install the script root-owned at `/usr/local/lib/home-collector/diagnostics.py`.
+Create a system user/group `home-collector-diagnostics` with no login, home,
+Docker membership, or collector group membership. Install the unit and tmpfiles
+configuration into `/etc/systemd/system/` and `/etc/tmpfiles.d/` respectively.
+The snapshot directory is UID 10001, observer group, mode **2750**; atomic files
+are **0640**. The observer cannot write there. Boot tmpfiles setup precedes
+Docker; it must run before the first Compose deployment mounts this directory.
+
+The observer binds `127.0.0.1:8765` only. `/healthz` describes HTTP liveness;
+`/v1/status` validates the full allowlist, caps reads/responses at 16 KiB, marks
+snapshots older than 180 seconds stale and rejects future skew over 30 seconds.
+Missing/corrupt/unsupported snapshots produce fixed 503 errors. Other routes
+return 404, non-GET methods 405. There are no logs, commands or file routes.
+The systemd sandbox hides spool/config/Docker paths and makes the filesystem
+read-only. The collector has only the new snapshot bind mount; no published port
+or Docker socket is introduced.
+
+**Tailnet rollout gate:** `codex-environment` was verified as `100.86.93.50`;
+server address is currently `100.65.165.88`. Before enabling Serve, inspect the
+current tailnet policy and allow only that device to the chosen diagnostics
+port. Existing broad grants must not accidentally include this port. Preserve
+owner SSH/Cockpit management. Tailscale 1.104.2 supports
+`tailscale serve --bg --http=<port> http://127.0.0.1:8765`; no Funnel. Port and
+numeric-IP proxy URL remain **unverified until tested from the authorized
+Codex environment**. Do not claim rollout completion from a localhost test.
+
+Verify missing/malformed/stale responses using an isolated test snapshot, never
+editing the collector spool. As the observer user and within its sandbox,
+verify denial of config/spool/Docker reads and snapshot writes. Stop the
+observer and compare durable observation and cloud ACK timestamps across a
+collection cycle. Reboot and separately verify tmpfiles modes, snapshot
+freshness, observer readiness and tailnet numeric-IP access. An offline Codex
+device prevents end-to-end proxy acceptance. A second unauthorized device is
+needed for the negative access test.
+
+Rollback: disable only the diagnostics Serve port, stop/disable
+`home-collector-diagnostics.service`, restore the saved Compose/release pair if
+rolling back the collector, and start the previous GHCR digest. Keep identity,
+SQLite, pending/quarantined batches, secrets and existing host timers. Do not
+reset all Serve configuration or change the host management policy.
+
+### Diagnostics deployment record
+
+- Source: `0a6f980` (feature branch `feature/collector-read-only-diagnostics`).
+- Release tag: `tapo-v0.1.0-diagnostics-20261023-2`.
+- Successful tests and GHCR publication: [run 39909482057](https://github.com/gustav2811/personal-finance/actions/runs/39909482057).
+- Deployed image: `ghcr.io/gustav2811/tapo-collector@sha256:9f1a665d1245d71058c1a96978375285addd55876b3fbf6d9b657df806e83dd7`.
+- Previous image: `ghcr.io/gustav2811/tapo-collector@sha256:60a889ea126ae4e766b3dac3ec7d034e37cddae3eec2dd180f1a869fc10afebd`.
+- Root-only rollback files: `/opt/home-collector/{compose.yaml,release.env}.before-diagnostics-20261023`.
+- Pre-deployment R2 backup service: `Result=success`, `ExecMainStatus=0`.
+- Snapshot ownership verified: directory `2750 10001:982`, file `0640 10001:982`;
+  observer `home-collector-diagnostics` UID 999/GID 982 with no supplementary groups.
+- Live loopback status returned 660 bytes, current, synchronized clock, verified
+  backup, zero pending/quarantined batches. Response reviewed: allowlisted fields
+  only; no device identifiers, addresses, errors, credentials, or logs.
+- Observer account was denied reads of SQLite/config/Docker socket and writes
+  to the snapshot directory. Collector is healthy with zero published ports.
+- Tailscale Serve and endpoint ACL are **not enabled**; numeric-IP proxy access
+  and unauthorized-device rejection remain acceptance gates.
+
+A candidate policy matching the owner's default-only policy screenshots is in
+`apps/tapo-collector/ops/tailscale-diagnostics-policy.example.json`. It reserves
+port **8766** from the existing broad grant, grants only Codex's exact device
+IP to server TCP 8766, preserves the default SSH check rule, and adds accept/deny
+tests for Codex and the owner's iPhone. This is **prepared, not applied**. Review
+against the complete live policy before replacing it. Existing broad access on
+other ports is retained; this feature does not turn the whole tailnet into a
+least-privilege administration network. Candidate private exposure command after
+policy verification: `sudo -n tailscale serve --bg --http=8766 http://127.0.0.1:8765`.
+Candidate environment URL: `http://100.65.165.88:8766/v1/status` (unverified).
+
+Additional live acceptance:
+
+- With the observer stopped, durable observations advanced from `06:08:33Z`
+  to `06:09:45Z`, and cloud ACK from `06:08:34Z` to `06:09:49Z`, with pending
+  batches remaining zero. HTTP service failure did not stop collection/uploads.
+- Reboot at `2026-10-23 08:10:54 SAST`: Docker, Tailscale and the observer started
+  without login. A new current snapshot appeared at `06:11:11Z`; setgid runtime
+  directory ownership survived boot recreation. Fresh post-boot device/cloud
+  progress is checked separately from this initial HTTP readiness.
+- Post-boot device/cloud recovery confirmed: observation `06:11:21Z`, cloud ACK
+  `06:11:22Z`, with current snapshot `06:12:11Z`, zero pending/quarantined batches.
+- Tailscale visual validator requires a positive lower port bound: use `1-8765`
+  and `8767-65535` (port zero is not a valid grant range endpoint).
+
+### Private endpoint activation
+
+The owner applied the corrected visual policy: the broad grant permits ports
+`1-8765` and `8767-65535`, with a separate exact-device grant
+`100.86.93.50 → 100.65.165.88 tcp:8766`. Lenovo's live compiled packet filter
+was inspected and confirmed this exact source/destination/protocol restriction
+on 8766; the general rule excludes that port for both address families.
+
+**Numeric-IP compatibility:** Tailscale 1.104.2's `--http=8766` proxy answered
+404 for a numeric-IP Host header while accepting its tailnet hostname. The live
+configuration therefore uses Tailscale Serve's private TCP forwarding to the
+loopback HTTP service:
+
+```bash
+sudo -n tailscale serve --bg --tcp=8766 tcp://127.0.0.1:8765
+# Undo only this endpoint:
+sudo -n tailscale serve --tcp=8766 off
+```
+
+This forwards only the existing read-only HTTP listener. It adds no SSH,
+Docker, arbitrary upstream selection, public listener or Funnel. The caller
+continues to use HTTP through its inherited proxy, with no TLS/proxy verification
+change and no application token. The listener was verified bound exclusively
+to the server's IPv4/IPv6 Tailscale addresses on port 8766; the observer itself
+remains at 127.0.0.1:8765. An ordinary Mac-to-LAN-IP connection on 8766 failed.
+
+Actual numeric-IP paths, verified **from Lenovo itself**:
+
+- `http://100.65.165.88:8766/healthz` → 200
+- `http://100.65.165.88:8766/v1/status` → 200 current snapshot
+- POST status → 405; unknown path → 404
+
+Self-originated requests do not prove external tailnet authorization. The Codex
+device was offline during activation, so proxy-origin acceptance and a live
+unauthorized-iPhone rejection remain pending. Do not claim those tests passed
+from the compiled-policy inspection alone.
+
+Final Serve persistence reboot: host booted at `2026-10-23 08:16:28 SAST`.
+Docker, Tailscale and diagnostics were active without login; Serve's 8766 TCP
+forward survived, and the numeric-IP health route returned 200 with a fresh
+snapshot generated at `06:16:39Z`. Earlier reboot verification separately proved
+post-boot device observations and cloud acknowledgements. External proxy and
+unauthorized-device tests remain pending owner follow-up.
+
+### Final external acceptance (owner-reported, 2026-10-23 SAST)
+
+Cloud requests used the inherited HTTP proxy with bypass disabled. The endpoint
+uses HTTP over the private Tailscale path; no TLS or proxy verification was
+disabled. At 09:07:31–09:07:34, health and status returned 200. Status was 662 B,
+schema 1, current, generated at 09:06:40. Unknown-path GET returned 404 (21 B) at
+09:07:45–09:07:47; empty-body POST status returned 405 (30 B) at 09:07:47.
+The second status at 09:09:20 was current, generated at 09:08:40.
+
+Tick and durable observation advanced from 09:06:27 to 09:08:34; cloud ACK
+advanced from 09:06:29 to 09:08:37. Both snapshots had zero pending and
+quarantined batches. All bodies were under 16 KiB. The health response carried
+`Cache-Control: no-store`; the cloud report did not separately transcribe that
+header for each status/error response (the local contract checks cover it).
+No CORS or server-version header was observed; the intermediary sent
+`Server: envoy` without a version. The response scan found no credentials,
+device identities/addresses, raw logs or exception text. The cloud observer
+could not independently attribute the JSON 404/405 bodies to Envoy versus the
+backend; the matching backend behavior was independently verified on Lenovo.
+
+The owner then tested the exact health URL in Safari with iPhone Tailscale
+connected and reported a long wait followed by failure to open the page.
+Authorized cloud access and unauthorized iPhone denial therefore both passed.
+
+Deployment reconciliation before merge: live observer script, systemd service
+and tmpfiles config SHA-256 hashes match repository files. The running image
+matches the successful GHCR release recorded above, with fresh cloud ACK and
+zero backlog. Runtime files have not changed since that release; the remaining
+commits update tests, policy examples and operational evidence. No further
+production deployment or restart is needed for this feature.

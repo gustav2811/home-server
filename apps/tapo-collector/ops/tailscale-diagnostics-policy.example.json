@@ -1,0 +1,59 @@
+{
+  "grants": [
+    {
+      "src": [
+        "*"
+      ],
+      "dst": [
+        "*"
+      ],
+      "ip": [
+        "1-8765",
+        "8767-65535"
+      ]
+    },
+    {
+      "src": [
+        "tag:codex-diagnostics"
+      ],
+      "dst": [
+        "100.65.165.88"
+      ],
+      "ip": [
+        "tcp:8766"
+      ]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": [
+        "autogroup:member"
+      ],
+      "dst": [
+        "autogroup:self"
+      ],
+      "users": [
+        "autogroup:nonroot",
+        "root"
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "src": "100.82.249.27",
+      "accept": [
+        "100.65.165.88:22",
+        "100.65.165.88:9090"
+      ],
+      "deny": [
+        "100.65.165.88:8766"
+      ]
+    }
+  ],
+  "tagOwners": {
+    "tag:codex-diagnostics": [
+      "gustav@klingbiel.org"
+    ]
+  }
+}

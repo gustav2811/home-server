@@ -1,0 +1,2 @@
+d /run/home-collector 0755 root root -
+d /run/home-collector/diagnostics 2750 10001 home-collector-diagnostics -

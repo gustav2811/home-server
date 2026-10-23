@@ -14,12 +14,14 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     environment:
+      COLLECTOR_DIAGNOSTICS_DIRECTORY: /diagnostics
       TZ: Africa/Johannesburg
       COLLECTOR_DATABASE: /data/collector.sqlite3
       COLLECTOR_ID: ${COLLECTOR_ID:?Set enrolled persistent collector ID}
       COLLECTOR_VERSION: ${COLLECTOR_IMAGE}
       SENTRY_DSN_FILE: /etc/home-collector/sentry_dsn
     volumes:
+      - /run/home-collector/diagnostics:/diagnostics
       - /var/lib/home-collector:/data
       - /etc/home-collector:/etc/home-collector:ro
     command: ["run", "--config", "/etc/home-collector/config.json"]

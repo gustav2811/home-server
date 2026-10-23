@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import signal
 import json
+import os
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -196,6 +197,15 @@ class Service:
                         self.outbox.set_diagnostic("upload_error", type(exc).__name__)
                 try: await asyncio.wait_for(stopping.wait(), timeout=self.upload_interval_seconds)
                 except TimeoutError: pass
+        async def diagnostics_loop() -> None:
+            # Export is optional and independent of collection/upload scheduling.
+            from .diagnostics import publish
+            directory = os.environ.get("COLLECTOR_DIAGNOSTICS_DIRECTORY")
+            while directory and not stopping.is_set():
+                await asyncio.to_thread(publish, self.outbox, directory)
+                try: await asyncio.wait_for(stopping.wait(), timeout=60)
+                except TimeoutError: pass
+        diagnostics = asyncio.create_task(diagnostics_loop())
         ticker = asyncio.create_task(liveness())
         uploader = asyncio.create_task(upload_loop())
         try:
@@ -205,4 +215,4 @@ class Service:
                 except TimeoutError: pass
         finally:
             stopping.set()
-            await asyncio.gather(ticker, uploader)
+            await asyncio.gather(ticker, uploader, diagnostics)
