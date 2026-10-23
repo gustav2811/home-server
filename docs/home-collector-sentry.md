@@ -1,10 +1,11 @@
 # Collector Sentry error reporting
 
-Deployed image: `sha256:93b802ae2643f511e97572a273dd7fcdcf368546772fc77c847b0fd937b3020b`
-(amd64; built locally and loaded onto Lenovo, not published to GHCR). This records
-the historical deployment only. All future releases must use the tested `tapo-v*`
-GHCR workflow and a published registry digest; local-image transfers are prohibited
-by [AGENTS.md](../AGENTS.md#collector-image-releases-ghcr-required).
+Current deployed image: `ghcr.io/gustav2811/tapo-collector@sha256:60a889ea126ae4e766b3dac3ec7d034e37cddae3eec2dd180f1a869fc10afebd`
+(linux/amd64), released from commit `46ec112fedac4501535b3042c53f4afa1a8ac2ae`
+with tag `tapo-v0.1.2-sentry-exception-text`. [Workflow run 39904771669](https://github.com/gustav2811/personal-finance/actions/runs/39904771669)
+passed its checks and published the image. The previous deployed image was
+`sha256:93b802ae2643f511e97572a273dd7fcdcf368546772fc77c847b0fd937b3020b`, a
+historical local build; future rollback must also use a published GHCR digest.
 
 Enabled and verified on the Lenovo on 2026-10-22 in the existing Sentry project
 `gustav2811/personal-finance-cloudflare`. Filter events by
