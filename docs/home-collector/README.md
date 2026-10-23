@@ -1,0 +1,240 @@
+# Home Collector — deployment and operator README
+
+> **Agent context.** This file describes the **actual deployed home telemetry stack**, verified on **2026-10-22**. It is operational context, not an installation tutorial and not a source of credentials. Read alongside [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the Mermaid data-flow diagram and short command cheat sheet.
+>
+> The existing repository PRDs and `apps/tapo-collector/README-operations.md` describe earlier plans, including a mounted-filesystem backup. **The live host uses Cloudflare R2 and `/opt/home-collector/backup-r2.sh` instead.** Some old docs may still say Tapo is shadow-only or the Lenovo is not commissioned; those deployment claims are superseded by this record.
+
+## 1. What it does
+
+A small, headless Lenovo laptop polls a Tapo P110 smart plug on the Lelit Bianca espresso machine and two Tapo L530 bulbs. It saves native observations in a persistent SQLite outbox and uploads signed batches to a Cloudflare Worker. The Worker validates them and calls Supabase ingestion; the household energy dashboard reads canonical daily readings from Supabase. Each morning an independently verified, **age-encrypted off-site backup** is copied to Cloudflare R2. The decryption identity is on the owner's Mac, **not** the Lenovo.
+
+**Design principle:** this is a small home server. Preserve working collection, safe recovery and straightforward operations. Do not introduce a larger orchestration/monitoring stack without a concrete reason.
+
+## 2. Deployed components
+
+| Component | Actual location / identity | Purpose |
+|---|---|---|
+| Host | Lenovo Yoga 730-13IWL, Ubuntu Server 26.04.1 LTS, `home-server` | Always-on headless Linux host |
+| LAN | `192.168.10.78`, Wi-Fi `wlp107s0` | Reaches Tapo devices on home Wi-Fi |
+| Tailnet | `100.65.165.88`, Tailscale SSH enabled | Private remote administration |
+| Collector | Docker Compose service `collector`; container `home-collector-collector-1` | Tapo polling, durable spool, signed uploads |
+| Collector enrollment | `lenovo-home-server-01`, generation `1` at commissioning | Persistent identity bound to local SQLite spool |
+| Image | `sha256:93b802ae2643f511e97572a273dd7fcdcf368546772fc77c847b0fd937b3020b` | Sentry image loaded locally on 2026-10-22; historical exception, superseded by mandatory GHCR policy below. See `release.env` for current value. |
+| Telemetry receiver | Cloudflare Worker `investments-telemetry-mac-acceptance` | HMAC verification and synchronous Supabase RPC ingest |
+| Receiver endpoint | `https://investments-telemetry-mac-acceptance.gustav-klingbiel.workers.dev/v1/telemetry/tapo/batches` | POST-only signed batch endpoint |
+| Signing key ID | `lenovo-20261022` | Cloudflare `COLLECTOR_HMAC_KEYS` entry for Lenovo (never commit key material) |
+| Supabase | Project `finance-data` (`irykogsfzzoexmnnthgc`), schema `consumption` | Device enrollment, evidence, readings |
+| Dashboard | `apps/dashboard/features/utilities/` and `apps/dashboard/domain/consumption/` | Household utilities and energy views |
+| Backup destination | Private R2 bucket `home-collector-backups` | Encrypted off-site archives |
+| R2 client | Host root `rclone` remote `r2backup` | Upload/download backup objects via S3-compatible API |
+| Recovery identity | Mac `~/.config/home-collector/identity.txt` | `age` private decryption identity, **not on server** |
+
+**Naming caveat:** the Cloudflare Worker retains the old `mac-acceptance` name, but it is currently receiving **Lenovo** telemetry. The *Mac collector* itself is disabled in Supabase. The Worker name does not imply that the laptop is still collecting on the Mac.
+
+### Tapo LAN devices
+
+| Device | Supabase measurement target |
+|---|---|
+| Bianca P110 | `lelit-bianca` |
+| Tapo L530 1 | `tapo-bulb-1` |
+| Tapo L530 2 | `tapo-bulb-2` |
+
+Private device addresses and provider IDs remain in the host-only configuration; do not copy them into tracked documentation. The collector validates each stable provider ID while polling. P110 reports meter readings (including current power and daily/hourly energy). The bulbs report provider usage, which should **not** be represented as independent physical metering.
+
+## 3. Architecture and source code
+
+```
+Tapo P110 + L530 bulbs --LAN--> Docker collector on Lenovo
+                                     |
+                                persistent SQLite
+                                     |
+                             signed HTTPS/HMAC
+                                     v
+                    Cloudflare telemetry Worker
+                                     |
+                             Supabase ingest RPC
+                                     v
+               consumption raw evidence + readings
+                                     |
+                       canonical_daily_energy_v1
+                                     v
+                  Household utilities dashboard
+
+Lenovo snapshot + config --age encrypt--> Cloudflare R2
+                                 R2 --> Mac (decrypt + integrity test)
+```
+
+Important repository paths (source-of-truth for code, **not necessarily the same as the deployed host files**):
+
+- `apps/tapo-collector/src/tapo_collector/service.py`: poll scheduling and device collection.
+- `apps/tapo-collector/src/tapo_collector/adapters.py`: Tapo API normalization.
+- `apps/tapo-collector/src/tapo_collector/store.py`: persistent SQLite spool, immutable pending batches, collector identity and diagnostics.
+- `apps/tapo-collector/src/tapo_collector/transport.py` and `wire.py`: HTTPS upload and HMAC signing.
+- `apps/tapo-collector/src/tapo_collector/cli.py`: `collector` CLI (`run`, `collect-once`, `status`, `healthcheck`, etc.).
+- `apps/tapo-collector/Dockerfile`, `apps/tapo-collector/compose.yaml`: image and Compose definitions.
+- `apps/tapo-collector/ops/backup.py`: online SQLite snapshot/verify logic **included in the container image**.
+- `apps/tapo-collector/README-operations.md`: original operations runbook; its mounted-filesystem backup instructions are **not** the current R2 deployment.
+- `apps/telemetry-cloudflare/src/index.ts`: HMAC authentication, validation and Supabase RPC call.
+- `apps/telemetry-cloudflare/wrangler.toml`: Worker configuration; explicitly enabled `mac-acceptance` environment.
+- `supabase/migrations/20261018042937_tapo_atomic_ingestion.sql` and follow-up `tapo_*` migrations: database ingestion, enrollment, reading eligibility and reporting semantics.
+- `apps/dashboard/lib/supabase/read.ts`: calls `canonical_daily_energy_v1` and `tapo_collector_status_v1`.
+- `apps/dashboard/features/utilities/queries.ts`: loads the energy panel data.
+- `apps/dashboard/domain/consumption/energy-model.ts`: utilities computations and presentation model.
+- `docs/tapo-consumption-prd.md`, `docs/home-collector-prd.md`, `docs/tapo-delivery.md`: design/background; **some deployment status is outdated**.
+
+## 4. Paths on the Lenovo (actual deployment)
+
+| Host path | Contents / owner |
+|---|---|
+| `/opt/home-collector/compose.yaml` | Docker Compose service definition |
+| `/opt/home-collector/release.env` | `COLLECTOR_ID`, digest-pinned `COLLECTOR_IMAGE` (root only) |
+| `/opt/home-collector/backup-r2.sh` | **Live R2 backup wrapper**, manually installed on the host |
+| `/opt/home-collector/watchdog.sh` | **Live watchdog**, manually installed on the host |
+| `/etc/home-collector/config.json` | Devices, LAN IPs, upload endpoint, key ID and secret-file paths |
+| `/etc/home-collector/tapo_username` | Tapo login; sensitive |
+| `/etc/home-collector/tapo_password` | Tapo password; sensitive |
+| `/etc/home-collector/telemetry_hmac` | Raw collector HMAC signing secret; sensitive |
+| `/etc/home-collector/backup.env` | R2 remote name and public `age` recipient |
+| `/var/lib/home-collector/collector.sqlite3` | **Durable telemetry database; do not delete or blindly copy while active** |
+| `/var/lib/home-collector/time-sync-status.json` | Host NTP status evidence |
+| `/root/.config/rclone/rclone.conf` | R2 S3 endpoint and access credentials, root mode `0600`; sensitive |
+| `/etc/systemd/system/home-collector-{time-sync,watchdog,backup}.{service,timer}` | Three systemd service/timer pairs |
+
+On the host, `/etc/home-collector` is `root:10001` mode `0750`; config and Tapo/HMAC credentials are `root:10001` mode `0640`. Collector container runs unprivileged as `10001:10001`, read-only root filesystem, no privileged ports or Docker socket. `/var/lib/home-collector` is owned by UID/GID `10001:10001`.
+
+**Do not commit secrets, `.env` files, rclone credentials or a restored tarball containing these files.** The operational backup script is currently host-only. If incorporating it into the repo, review and sanitize it and keep the deployed variant aligned with source.
+
+## 5. Supabase: enrollment, source cutover and data ownership
+
+- `consumption.devices`: physical device records, current names `Bianca P110`, `Tapo L530 1`, `Tapo L530 2`.
+- `consumption.tapo_collectors`: `lenovo-home-server-01` is **active**; historical `mac-acceptance-20261017` is **disabled** (2026-10-22).
+- `consumption.tapo_collector_devices`: which devices each collector may submit observations for.
+- `consumption.tapo_committed_batches`: immutable ingestion receipts/deduplication identities.
+- `consumption.tapo_observations`, `consumption.tapo_reading_revisions`: native evidence and revision trail.
+- `consumption.readings`: normalized readings; historic Tuya and new Tapo records coexist.
+- `consumption.device_source_assignments`: explicit, effective-dated canonical source selection.
+- `public.ingest_tapo_batch_v1`: service-only ingest RPC used by Worker.
+- `public.canonical_daily_energy_v1`: daily consumption queried by the dashboard.
+- `public.tapo_collector_status_v1`: dashboard collector status RPC.
+
+**Verified canonical change on 2026-10-22** (the owner confirmed the Tapo app's P110 energy readings exactly matched):
+
+- Target `lelit-bianca` uses **Tapo P110 from 2026-10-18 00:00 SAST** (`2026-10-17 22:00 UTC`), enforced by an enabled `device_source_assignments` record.
+- Historical **Tuya** readings remain untouched and canonical before the switch (108 historic Tuya energy rows retained).
+- **2026-10-17** is intentionally a partial hardware-transition day and not reported as a complete canonical day.
+- Canonical query verified: 2026-10-15 / 16 use **Tuya**; 2026-10-18 / 19 / 20 / 21 use **Tapo**. No duplicate source totals.
+- Bulb observations/readings are ingested but **no canonical-source assignments were enabled for the bulbs** by this change.
+- ISMRT remains the whole-home meter/usage-charge source. Tapo does not become financial authority.
+
+**Remaining optional cleanup:** retire or disable stale upstream Tuya **poll scheduling/health checks** if that job still runs. The physical BNeta/Tuya plug was decommissioned; no Cloudflare ingest-job configuration was changed during the canonical assignment update. Keep its historical rows.
+
+## 6. Operating commands
+
+On your **Mac**, `ssh home-server` uses the preconfigured LAN SSH alias when the Mac can reach the home LAN. Remote access without a Tailscale client on the Mac used the **Tailscale admin web SSH Console**; do not assume the Mac's SSH alias works from every external network. Tailscale on the Lenovo is enabled, and an iPhone Tailscale connection was verified.
+
+On the **Lenovo**, use `sudo -i` to enter a root shell for admin operations; `/opt/home-collector` is `root:root 0750` and intentionally inaccessible to the normal account by `cd`.
+
+All Compose examples below use absolute file paths, so they work from any directory:
+
+```bash
+# Container health and status
+sudo docker compose -f /opt/home-collector/compose.yaml \
+  --env-file /opt/home-collector/release.env ps
+
+# Collector's durable status counters / cloud acknowledgement / backup health
+sudo docker compose -f /opt/home-collector/compose.yaml \
+  --env-file /opt/home-collector/release.env \
+  exec -T collector collector status --json
+
+# Application logs
+sudo docker compose -f /opt/home-collector/compose.yaml \
+  --env-file /opt/home-collector/release.env logs --tail 80 collector
+
+# All three scheduled host services
+systemctl list-timers --all | grep home-collector
+
+# Review last daily R2 backup job
+systemctl status home-collector-backup.service --no-pager
+journalctl -u home-collector-backup.service -n 50 --no-pager
+
+# List encrypted off-site archives (root's rclone remote)
+sudo rclone lsl r2backup:home-collector-backups
+
+# Manual encrypted backup (when needed)
+sudo systemctl start home-collector-backup.service
+
+# Docker auto-start policy
+systemctl is-enabled docker
+sudo docker inspect home-collector-collector-1 \
+  --format '{{.HostConfig.RestartPolicy.Name}}'
+```
+
+Useful status fields: `latest_durable_observation`, `last_cloud_acknowledgement`, `pending_batches` (normally 0 or transiently nonzero), `time_sync` (normally `synchronized`), `offdevice_backup` (`verified`), `offdevice_backup_healthy` (true while recent), `collector_generation` (initially 1). A healthy Docker container alone does **not** prove fresh Tapo readings or cloud delivery.
+
+## 7. Timers and continuity
+
+| Unit | Trigger / role | State after commissioning |
+|---|---|---|
+| `home-collector-time-sync.timer` | ~Every 60 s; records Ubuntu NTP health | Enabled |
+| `home-collector-watchdog.timer` | ~Every 60 s; restarts genuinely unhealthy collector loops, max 3/hour | Enabled |
+| `home-collector-backup.timer` | Daily `06:00 SAST` with up to 5 minutes randomized delay | Enabled, first scheduled run 2026-10-23 |
+
+Docker Compose uses restart policy `unless-stopped`; no public ports are published. Cloud upload retry and local SQLite persist across transient WAN failures. **Do not repeatedly restart the collector to fix a Cloudflare or Tapo outage.** Investigate `pending_batches`, request errors and device reachability first.
+
+## 8. Encrypted Cloudflare R2 backups
+
+- Bucket: `home-collector-backups`, private; rclone remote: `r2backup`.
+- Bucket S3 endpoint: `https://0975bb8e042b737788a61583e2ec6cfc.r2.cloudflarestorage.com` (no bucket suffix in endpoint config).
+- Host rclone config: `/root/.config/rclone/rclone.conf`, mode `0600`.
+- rclone compatibility settings: `no_check_bucket = true` and `no_head = true` (used with bucket-scoped Cloudflare R2 token).
+- Systemd executes `/opt/home-collector/backup-r2.sh`, not the repo's `backup-offdevice.sh` designed for a mounted drive.
+- Script obtains an online SQLite snapshot **inside the container** using `/opt/ops/backup.py`, archives snapshot + `/etc/home-collector` configuration + release metadata, encrypts with the Mac's **public age recipient**, uploads via rclone, re-downloads the encrypted object and verifies **byte-for-byte** using `cmp`.
+- The local script writes `offdevice_backup=verified` in the collector diagnostics only after the remote round trip passes.
+- Backup naming: `home-collector-YYYYMMDDTHHMMSSZ.tar.age` (timestamp in UTC).
+- First backup: `home-collector-20261022T140026Z.tar.age` (~953 KB), uploaded and independently downloaded/compared successfully.
+- Restore proof: on the Mac, that R2 object was decrypted with `~/.config/home-collector/identity.txt` and SQLite reported `PRAGMA integrity_check=ok`, identity `lenovo-home-server-01`, **529 observations and 63 batches**.
+
+**Important limitations:**
+
+1. The actual encrypted *database* restore/decryption was tested; a full new-host replacement/reconciliation was **not** rehearsed.
+2. R2 automated retention/deletion is **not configured**. Archives accumulate; revisit if required.
+3. The bucket-scoped R2 token currently allows object writes and deletes. Optional bucket locking / immutability is a future hardening item, **not** a deployment prerequisite.
+4. The collector's local SQLite store retains delivered evidence. Monitor if storage grows materially before considering local pruning.
+5. The **private** age key must be kept on the Mac plus a separate secure recovery copy; it must never be deployed to the Lenovo.
+
+### Recovery cautions
+
+A backup includes **sensitive configuration and credentials**. Decrypt only onto a trusted machine into a private (`0700`) directory, ideally extracting only `collector.sqlite3` when verifying. Do **not** publish the archive or any extracted secrets. For a true host replacement, keep the old collector stopped, verify the recovered database, follow the repository's **server-generation reconciliation** procedure before cloud egress, and never start two copies of the same persistent collector identity.
+
+For offline SQLite integrity check on the Mac after extracting only the SQLite file:
+
+```bash
+python3 - <<'PY'
+import sqlite3
+from pathlib import Path
+p = Path.home() / '.config/home-collector/restore-test/collector.sqlite3'
+with sqlite3.connect(f'file:{p}?mode=ro', uri=True) as db:
+    assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+    assert db.execute("SELECT value FROM collector_state WHERE key='collector_id'").fetchone()[0] == 'lenovo-home-server-01'
+print('Restore verification OK')
+PY
+```
+
+## Collector image releases: GHCR required
+
+- Every agent must publish production collector images through the repository's `.github/workflows/tapo.yml` release workflow. Commit and push the source, create a unique `tapo-v*` release tag on that commit, and wait for the workflow's tests and linux/amd64 image publication to succeed.
+- Deploy only `ghcr.io/gustav2811/tapo-collector@sha256:<published digest>`, using the digest recorded by the successful workflow. Pull that exact reference on the Lenovo before replacing the container. Record the source commit, workflow run, registry digest and previous release for rollback.
+- Never deploy a local build, bare `sha256:` image ID, mutable tag or `latest`. Never transfer images with `docker save`/`docker load`, SCP, SSH streams or tar archives. Local builds are for testing only. A previous local-image deployment is historical state, not permission to repeat it.
+- If GHCR publication, authentication or pulling fails, stop the deployment and report the blocker. Do not bypass GHCR. An exception requires an explicit user instruction authorizing that specific alternative.
+- Preserve the existing collector identity, SQLite spool, secrets and source assignments. Follow the current backup/watchdog runbook, then verify container health, fresh durable observations and cloud acknowledgements after replacement; verify Sentry receipt when changing reporting.
+
+## 9. Agent rules / future changes
+
+1. **Inspect before changing.** The collector is already live. Distinguish repo source, host deployment, Cloudflare Worker and Supabase database mutations.
+2. **Never reveal secrets.** Avoid printing `tapo_password`, `telemetry_hmac`, the actual R2 secret access key or the Mac's age private key. Nothing under `/etc/home-collector` or `/root/.config/rclone` belongs in git without sanitization.
+3. **Preserve SQLite identity, outbox and dedup state.** Do not delete the database to fix a connection problem. Do not use a fresh `COLLECTOR_ID` to work around a restore error.
+4. **GHCR releases are mandatory.** Follow the collector image release policy above. Publishing a GHCR image does not deploy to the Lenovo. A rollback may require schema compatibility and documented generation reconciliation.
+5. **Preserve source boundaries.** The canonical Bianca switch was explicitly approved and applied; Tuya historical evidence stays intact. Do not infer that all Tapo devices are canonical, or that ISMRT should be replaced.
+6. **Know the actual backup system.** Host `backup-r2.sh` overrides the earlier mounted-volume backup runbook. Do not silently revert the service to the old non-existent `backup-offdevice.sh`.
+7. **Home-scale operations.** Network segmentation and elaborate enterprise observability were consciously deferred. Do not block normal progress on optional hardening.
+8. **Outdated document cleanup.** Earlier `docs/tapo-delivery.md` and `apps/tapo-collector/README-operations.md` still describe pre-commissioning status. Treat this deployment record as current; update those older documents only when their content is next maintained.
