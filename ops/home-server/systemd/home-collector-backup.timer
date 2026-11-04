@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily home collector backup
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Africa/Johannesburg
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

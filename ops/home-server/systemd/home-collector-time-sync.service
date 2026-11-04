@@ -1,0 +1,6 @@
+[Unit]
+Description=Record host NTP synchronization status for the home collector
+
+[Service]
+Type=oneshot
+ExecStart=/opt/home-collector/ops/time-sync-status.sh

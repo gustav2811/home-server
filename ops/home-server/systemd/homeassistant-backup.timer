@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Home Assistant backup
+
+[Timer]
+OnCalendar=*-*-* 06:15:00
+Persistent=true
+RandomizedDelaySec=3m
+Unit=homeassistant-backup.service
+
+[Install]
+WantedBy=timers.target

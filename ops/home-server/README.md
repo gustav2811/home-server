@@ -1,0 +1,245 @@
+# Home server infrastructure baseline
+
+Captured from the deployed Lenovo by read-only inspection on 2026-11-04. This is
+a sanitized record of the working configuration, not a migration or permission
+to apply changes to the running host. The baseline leaves application data,
+credentials, device addresses, Tailscale identity and production services on
+their existing systems.
+
+## Tracked configuration
+
+| Area | Baseline source |
+| --- | --- |
+| Home Assistant Compose | homeassistant/compose.yaml |
+| Collector Compose | ../../apps/tapo-collector/compose.yaml |
+| Collector release variables | env/collector-release.env.example |
+| R2 backup variables | env/backup.env.example |
+| Deployed systemd services and timers | systemd/ |
+| Diagnostics runtime directory | tmpfiles.d/home-collector-diagnostics.conf |
+| Deployed collector backup, watchdog and time-sync scripts | scripts/ |
+| Home Assistant backup script | ../homeassistant/backup-r2.sh |
+| Home Assistant image pin for a replacement host | env/homeassistant.env.example |
+| Home Assistant firewall service and nftables rule | systemd/homeassistant-firewall.service and nftables/homeassistant.nft |
+| Tailscale Serve routes and replacement instructions | tailscale-serve.md |
+| Recovery evidence and restore gates | ../../docs/home-server-recovery.md |
+
+The host's collector Compose file matched the tracked app file byte-for-byte.
+The deployed Home Assistant backup script also matched its tracked source.
+The current collector diagnostics observer and its systemd unit matched tracked
+source. The live collector backup service and wrapper differ materially from the
+app-level mounted-drive backup flow: the host service runs the R2 wrapper. The
+deployed watchdog service/script and time-sync script are also not byte-identical
+to app-level operations files. Their deployed versions and timers are captured
+here so a rebuild does not silently substitute different behavior.
+
+The systemd files here are a deployment snapshot. Review and reconcile any
+future edits to the app-level operations files before updating this baseline.
+
+## Running service inventory
+
+| Service | Current role and boundary |
+| --- | --- |
+| Home Assistant container | Image ghcr.io/home-assistant/home-assistant:stable; host network; privileged; restart unless-stopped; config mounted from /opt/homeassistant/config; local port 8123 guarded by UFW and nftables |
+| Tapo collector container | Digest-pinned GHCR image; linux/amd64; UID/GID 10001; read-only container root; no published ports; restart unless-stopped; persistent spool mounted from /var/lib/home-collector |
+| home-collector-diagnostics.service | Read-only observer on 127.0.0.1:8765; reads a bounded status snapshot from /run/home-collector/diagnostics |
+| homeassistant-firewall.service | Loads the Home Assistant nftables rule at boot |
+| home-collector-time-sync.timer | Runs about every 60 seconds and records host NTP status |
+| home-collector-watchdog.timer | Runs about every 60 seconds; restarts only an unhealthy collector loop, with a three-per-hour limit and maintenance marker |
+| home-collector-backup.timer | Daily at 06:00 Africa/Johannesburg with up to 300 seconds randomized delay |
+| homeassistant-backup.timer | Daily at 06:15 with up to three minutes randomized delay |
+| docker.service and tailscaled.service | Enabled host services required for containers and private remote access |
+
+The running collector image reference observed in Docker was
+ghcr.io/gustav2811/tapo-collector@sha256:9f1a665d1245d71058c1a96978375285addd55876b3fbf6d9b657df806e83dd7.
+Future production releases must still follow the repository's GHCR release
+workflow and record its successful run and published digest.
+
+The running Home Assistant image was version 2026.10.4, with repo digest
+ghcr.io/home-assistant/home-assistant@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133.
+The host Compose file uses the mutable stable tag. This baseline keeps stable
+as its default but allows HOMEASSISTANT_IMAGE to pin a tested digest; the
+replacement-host example pins the version used for the verified 2026-11-04
+restore. For a different recovery point, confirm and test its matching Core
+version before starting it.
+
+## Persistent data and configuration
+
+| Host location | Contents and recovery handling |
+| --- | --- |
+| /opt/homeassistant/config | Home Assistant configuration, .storage state and Recorder SQLite database; production state, never replace from Git |
+| /var/backups/homeassistant | Root-only local encrypted Home Assistant archives |
+| /var/lib/home-collector/collector.sqlite3 | Durable collector spool, identity and delivery evidence; preserve and verify before restore |
+| /var/lib/home-collector/time-sync-status.json | Latest host time-sync evidence |
+| /opt/homeassistant/compose.yaml | Home Assistant Compose definition, captured here |
+| /opt/home-collector/compose.yaml | Collector Compose definition; identical to the tracked app Compose file at capture |
+| /opt/home-collector/release.env | Root-only collector ID and image digest; reconstruct from the template and verified restore/release information |
+| /etc/home-collector/config.json | Private device configuration, endpoint and secret-file references; do not copy into Git |
+| /etc/home-collector/tapo_username, tapo_password, telemetry_hmac, sentry_dsn | Sensitive credentials; provision from the owner's secure source |
+| /etc/home-collector/backup.env | R2 remote name and public age recipient; template is in env/backup.env.example |
+| /root/.config/rclone/rclone.conf | Root-only R2 credentials and endpoint configuration; never include in backups or Git |
+| /etc/systemd/system and /etc/nftables.d | Host service definitions and firewall rule; sanitized versions are captured here |
+| /etc/ufw | Host UFW policy; effective defaults and rules are recorded in tailscale-serve.md |
+| /var/lib/tailscale/tailscaled.state and /etc/default/tailscaled | Private node identity, Serve state and daemon flags; do not copy the state to a replacement host |
+| /var/lib/docker | Re-fetchable image and container storage, not application backup data |
+
+The Home Assistant Compose bind mounts are /opt/homeassistant/config,
+/etc/localtime (read-only) and /run/dbus (read-only). The collector bind mounts
+are /var/lib/home-collector, /run/home-collector/diagnostics and
+/etc/home-collector (read-only). There are no named Compose volumes for these
+services.
+
+## Install map
+
+Use this map only on a replacement host with empty configuration destinations.
+On the active Lenovo, compare files read-only and stop on any difference.
+
+| Source | Destination | Owner and mode |
+| --- | --- | --- |
+| homeassistant/compose.yaml | /opt/homeassistant/compose.yaml | root:root 0644 |
+| env/homeassistant.env.example, after selecting a tested Core digest | /opt/homeassistant/homeassistant.env | root:root 0600 |
+| ../../apps/tapo-collector/compose.yaml | /opt/home-collector/compose.yaml | root:root 0644 |
+| env/collector-release.env.example, after provisioning values | /opt/home-collector/release.env | root:root 0600 |
+| env/backup.env.example, after provisioning values | /etc/home-collector/backup.env | root:root 0600 |
+| scripts/collector-backup-r2.sh | /opt/home-collector/backup-r2.sh | root:root 0750 |
+| scripts/collector-watchdog.sh | /opt/home-collector/watchdog.sh | root:root 0750 |
+| scripts/collector-time-sync-status.sh | /opt/home-collector/ops/time-sync-status.sh | root:root 0750 |
+| ../homeassistant/backup-r2.sh | /opt/homeassistant/backup-r2.sh | root:root 0750 |
+| ../../apps/tapo-collector/ops/diagnostics.py | /usr/local/lib/home-collector/diagnostics.py | root:root 0644 |
+| systemd/*.service and systemd/*.timer | /etc/systemd/system/ with the same basename | root:root 0644 |
+| tmpfiles.d/home-collector-diagnostics.conf | /etc/tmpfiles.d/home-collector-diagnostics.conf | root:root 0644 |
+| nftables/homeassistant.nft | /etc/nftables.d/homeassistant.nft | root:root 0644 |
+
+The diagnostics service also requires the system account and private group
+home-collector-diagnostics with no home directory or login shell. Its tmpfiles
+rule creates the runtime directory before Compose mounts it. Recreate the
+existing UID/GID ownership and modes for application data and /etc/home-collector
+from the operational README; do not copy the live database or credentials from
+the Lenovo.
+
+## Replacement-host prerequisites
+
+Before installing services, confirm the replacement host has:
+
+- A supported Ubuntu release with `docker.io` and the Docker Compose v2 plugin,
+  `systemd`, `nftables`, `ufw`, `rclone`, `age`, `curl`, and `sqlite3` available.
+- Working DNS and time synchronization, outbound access to GHCR, Cloudflare R2,
+  the telemetry receiver and Supabase, plus owner-authorized Tailscale enrollment.
+- Empty service destinations listed in the install map, with `/opt`, `/etc`,
+  `/var/lib` and `/var/backups` space planned for restored data and backups.
+- The `home-collector-diagnostics` system user and group, and the existing
+  collector UID/GID 10001 ownership for `/var/lib/home-collector`.
+- Secure access to the age identity, R2 credentials, Tailscale enrollment,
+  collector device credentials and HMAC/Sentry secrets. Provision them directly
+  on the host with root-only permissions; never put their values in Git or logs.
+- A verified Home Assistant recovery archive and collector archive, the
+  published collector GHCR digest, a tested Home Assistant image digest, and
+  the server-approved collector generation receipt before collector egress.
+
+Do not enable the collector until its offline restore, identity/generation
+checks and receipt reconciliation have succeeded. The age identity must be
+available to decrypt on the trusted Mac; do not install the private key on the
+server.
+
+## Backup and recovery dependencies
+
+Both backup jobs create encrypted archives and verify the R2 object by reading
+it back and comparing ciphertext bytes. The collector takes an online SQLite
+snapshot inside the container, then archives the snapshot, /etc/home-collector
+and release.env. Home Assistant stops briefly to create a consistent archive of
+its config. The deployed scripts are the source for their exact behavior.
+
+The archives do not contain host Compose/systemd configuration, the collector
+image, root's rclone credentials, Tailscale identity, or server-side Supabase
+enrollment and source assignments. The recovery procedure is in
+../../docs/home-server-recovery.md.
+
+The private age identity stays on the owner's Mac. The audit confirmed that key
+was used for decryption but did not verify a separate secure recovery copy.
+Replacement-host recovery therefore depends on first confirming that second
+copy. R2 credentials must be provisioned separately from the owner's secure
+credential source; neither the access key nor secret is in the templates.
+
+For collector recovery, keep the previous host stopped and the restored
+collector offline. Verify the SQLite database, persistent collector identity,
+generation, pending batches and query revisions. Obtain the server-issued
+generation reconciliation receipt and reconcile to the server-approved
+generation before allowing cloud egress. Preserve server-side enrollment and
+source assignments; do not invent a receipt or start two collectors with the
+same identity.
+
+## Deployment procedure
+
+This procedure is for a replacement host after a separate recovery decision.
+It is not an instruction to rebuild or synchronize the active Lenovo.
+
+1. Record the source commit, Home Assistant and collector image digests, and
+   recovery points. Confirm the old collector is stopped and will stay offline.
+2. Prepare a supported Ubuntu host, Docker Compose, root-owned deployment
+   directories and the approved Tailscale access path. Create the diagnostics
+   system account/group if that service will be restored. Enroll this host as a
+   new Tailscale node; do not copy the old node state.
+3. Provision secrets from the owner's secure sources. Replace every template
+   placeholder before use. Set the existing collector ID from the verified
+   restored database and use a collector digest published by the GHCR workflow.
+   Set the Home Assistant image to a digest tested with the selected recovery
+   point. Configure root's rclone remote separately.
+4. Review the captured Compose, systemd, firewall and script files. Install them
+   only into empty destinations with the documented owner and modes. If any
+   target path already exists, stop and compare it. Keep identical files in
+   place; resolve differences separately before proceeding. Never use rsync
+   deletion or replace a live database.
+5. Restore Home Assistant into a private staging directory. Check Recorder
+   integrity and config, then start a disposable instance without network or
+   published ports. Install it at the service path only after those checks pass.
+6. Restore the collector into private staging. Run its offline restore and
+   verification, inspect identity/generation and evidence counts, then obtain
+   and apply the server-issued generation receipt while collection and network
+   egress remain disabled.
+7. Rebuild firewall policy from reviewed values for the replacement host. First
+   confirm the LAN interface, IPv4 subnet, IPv6 policy and remote access path
+   from a local console or a second, independently verified Tailscale session.
+   Set `IPV6=yes` in `/etc/default/ufw` when IPv6 filtering is required; the UFW
+   rules must cover IPv6 as deliberately as IPv4. Keep the default inbound deny
+   and outbound allow policy, then add only the needed SSH/Tailscale and LAN
+   access rules. Validate with `sudo ufw show added`, `sudo ufw status verbose`
+   and `sudo nft list ruleset` before enabling or reloading either firewall.
+   Never apply the captured `wlp107s0`/`192.168.10.0/24` rule without checking
+   that it matches the replacement host. A mistaken UFW or nftables change can
+   lock out SSH and Tailscale; keep console access available and do not close
+   the verified session until reconnection succeeds. Install the tmpfiles rule
+   and systemd units, then activate the required host services:
+
+       sudo systemd-tmpfiles --create /etc/tmpfiles.d/home-collector-diagnostics.conf
+       sudo systemctl daemon-reload
+       sudo systemctl enable --now docker.service tailscaled.service
+       sudo systemctl enable --now homeassistant-firewall.service home-collector-diagnostics.service home-collector-time-sync.timer
+
+   Do this only after reviewing the host-specific firewall rules.
+8. Start Home Assistant with the staged, digest-pinned image and its restored
+   config using the homeassistant.env image pin. Verify the local API and
+   configure Tailscale Serve using tailscale-serve.md. Run the backup service
+   once and verify its R2 round trip before enabling the Home Assistant timer:
+
+       sudo docker compose -f /opt/homeassistant/compose.yaml --env-file /opt/homeassistant/homeassistant.env up -d
+       sudo systemctl start homeassistant-backup.service
+       sudo systemctl enable --now homeassistant-backup.timer
+9. Start exactly one collector only after generation reconciliation passes and
+   the old host is confirmed offline. Then enable the watchdog timer. Run the
+   backup service once and verify its R2 round trip before enabling the collector
+   backup timer:
+
+       sudo docker compose -f /opt/home-collector/compose.yaml --env-file /opt/home-collector/release.env up -d
+       sudo systemctl enable --now home-collector-watchdog.timer
+       sudo systemctl start home-collector-backup.service
+       sudo systemctl enable --now home-collector-backup.timer
+
+   Verify health, new durable observations, cloud acknowledgement, pending and
+   quarantined batches, backup jobs and Tailscale routes.
+10. Record the recovery point, resulting generation, source commit, image
+    digests, GHCR workflow run, observed service health and remaining gaps.
+
+For the active Lenovo, baseline adoption is read-only: compare deployed files
+with this source and review differences. Make no production file, service,
+network, database, backup-retention or Tailscale change as part of capturing
+this baseline. Any later deployment or reconciliation is a separate reviewed
+operation.

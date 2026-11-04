@@ -1,0 +1,10 @@
+[Unit]
+Description=Home collector liveness timer
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
