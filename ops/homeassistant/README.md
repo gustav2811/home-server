@@ -23,7 +23,8 @@ The separate household HA account, the wife's Tailscale membership, and both iOS
 - The archive is age-encrypted to the public recipient already configured at `/etc/home-collector/backup.env`.
 - The encrypted archive is kept root-only under `/var/backups/homeassistant/` and uploaded to the separate `homeassistant/` prefix in the existing private `home-collector-backups` R2 bucket.
 - Uploads are read back and compared byte-for-byte. The private age identity stays on the owner's Mac.
-- `homeassistant-backup.timer` runs daily at 06:15 SAST, after the collector's 06:00 backup window. No retention deletion is configured.
+- `homeassistant-backup.timer` runs daily at 06:15 SAST, after the collector's 06:00 backup window. Cloudflare lifecycle deletes objects under `homeassistant/` after 30 days; local archives in `/var/backups/homeassistant/` are not pruned.
+- The backup script now calls the shared R2 budget guard before upload, and that guard is installed on the Lenovo. Its root-only, read-only `r2ingest` alias successfully listed the separate `investments-ingest` bucket. The guard warns at 5 GB and refuses a new upload if projected current object size reaches 7 GB or total usage cannot be verified. It has not yet been exercised by a backup run since installation.
 - First verified archive: `homeassistant-20261103T075511Z.tar.gz.age`.
 - On 2026-11-04, the latest R2 object was `homeassistant-20261104T041559Z.tar.gz.age` (28,564,336 bytes). Its age decryption, Recorder integrity check, Core 2026.10.4 `check_config`, and isolated startup all passed.
 

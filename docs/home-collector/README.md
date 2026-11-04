@@ -196,15 +196,16 @@ Docker Compose uses restart policy `unless-stopped`; no public ports are publish
 - Backup naming: `home-collector-YYYYMMDDTHHMMSSZ.tar.age` (timestamp in UTC).
 - First backup: `home-collector-20261022T140026Z.tar.age` (~953 KB), uploaded and independently downloaded/compared successfully.
 - Restore proof: on 2026-11-04, that R2 object was downloaded read-only, matched byte-for-byte with the preserved test sample, decrypted on the Mac with `~/.config/home-collector/identity.txt`, and restored to a new SQLite file using `ops/backup.py restore`. `verify` and `PRAGMA integrity_check` passed; identity was `lenovo-home-server-01`, generation `1`, with **529 observations, 63 batches and 0 pending batches**. The collector was not started.
-- Current R2 inventory on 2026-11-04: 15 collector archives were present in the bucket root; the newest was `home-collector-20261104T040030Z.tar.age` (183,515,064 bytes). The bucket contained 17 objects totaling 1.176 GiB, including two Home Assistant archives. No automatic R2 pruning is configured.
+- Current R2 inventory on 2026-11-04: 15 collector archives were present in the bucket root; the newest was `home-collector-20261104T040030Z.tar.age` (183,515,064 bytes). At 09:00 UTC, the bucket contained 17 objects totaling 1,262,579,672 bytes (about 1.176 GiB), including two Home Assistant archives. Cloudflare lifecycle rules now delete `home-collector-` objects after 21 days and `homeassistant/` objects after 30 days, and abort incomplete multipart uploads after 7 days. Expiration may take up to 24 hours; no current collector archive was yet at the 21-day age.
 
 **Important limitations:**
 
 1. An encrypted database restore/decryption was tested from the 2026-10-22 recovery point. The latest 183 MB object was listed but not restored; a full new-host replacement/reconciliation was **not** rehearsed.
-2. R2 automated retention/deletion is **not configured**. Archives accumulate; revisit if required.
+2. The lifecycle rules are deletion policies, not immutability; local Home Assistant archives are not pruned. The separate `investments-ingest` bucket has no retention rule pending a data-ownership decision.
 3. The bucket-scoped R2 token currently allows object writes and deletes. Optional bucket locking / immutability is a future hardening item, **not** a deployment prerequisite.
-4. The collector's local SQLite store retains delivered evidence. Monitor if storage grows materially before considering local pruning.
-5. The **private** age key must be kept on the Mac plus a separate secure recovery copy; it must never be deployed to the Lenovo.
+4. The shared pre-upload budget guard is installed on the Lenovo and the root-only, read-only `r2ingest` remote successfully lists `investments-ingest`. The next scheduled collector backup will exercise the guard; no manual backup was triggered during installation.
+5. The collector's local SQLite store retains delivered evidence. Monitor if storage grows materially before considering local pruning.
+6. The **private** age key must be kept on the Mac plus a separate secure recovery copy; it must never be deployed to the Lenovo.
 
 ### Recovery cautions
 

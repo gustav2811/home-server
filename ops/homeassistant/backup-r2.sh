@@ -20,6 +20,7 @@ source "$ENV_FILE"
   echo 'AGE_RECIPIENT is not a valid age recipient' >&2
   exit 1
 }
+source /usr/local/lib/home-server/r2-budget.sh
 
 install -d -o root -g root -m 0700 "$BACKUP_DIR"
 exec 9>/run/lock/homeassistant-backup.lock
@@ -80,6 +81,6 @@ stopped=0
 
 chmod 0600 "$tmp_file"
 mv -- "$tmp_file" "$backup_file"
-"$RCLONE" copyto "$backup_file" "$remote_object"
+r2_budget_guarded_copyto "$backup_file" "$remote_object"
 "$RCLONE" cat "$remote_object" | cmp - "$backup_file"
 printf 'Home Assistant backup verified: %s\n' "$remote_object"

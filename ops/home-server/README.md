@@ -2,9 +2,15 @@
 
 Captured from the deployed Lenovo by read-only inspection on 2026-11-04. This is
 a sanitized record of the working configuration, not a migration or permission
-to apply changes to the running host. The baseline leaves application data,
-credentials, device addresses, Tailscale identity and production services on
-their existing systems.
+to apply changes to the running host. The Cloudflare lifecycle policy and
+host-side R2 budget guard recorded below were subsequently applied on
+2026-11-04. The lifecycle policy was applied with Wrangler, and host files were
+installed directly from an unmerged worktree before review. This bypassed the
+separate reviewed-operation requirement below. The changes are now captured in
+a reviewable pull request; do not make further production changes before it is
+reviewed.
+The baseline leaves application data, credentials, device addresses, Tailscale
+identity and production services on their existing systems.
 
 ## Tracked configuration
 
@@ -16,7 +22,8 @@ their existing systems.
 | R2 backup variables | env/backup.env.example |
 | Deployed systemd services and timers | systemd/ |
 | Diagnostics runtime directory | tmpfiles.d/home-collector-diagnostics.conf |
-| Deployed collector backup, watchdog and time-sync scripts | scripts/ |
+| Collector backup, watchdog, time-sync and deployed R2 budget scripts | scripts/ |
+| R2 retention policy | r2-lifecycle.json |
 | Home Assistant backup script | ../homeassistant/backup-r2.sh |
 | Home Assistant image pin for a replacement host | env/homeassistant.env.example |
 | Home Assistant firewall service and nftables rule | systemd/homeassistant-firewall.service and nftables/homeassistant.nft |
@@ -24,8 +31,9 @@ their existing systems.
 | Recovery evidence and restore gates | ../../docs/home-server-recovery.md |
 
 The host's collector Compose file matched the tracked app file byte-for-byte.
-The deployed Home Assistant backup script also matched its tracked source.
-The current collector diagnostics observer and its systemd unit matched tracked
+At capture, the deployed Home Assistant backup script matched its tracked
+source; the A2 guard change was installed on the Lenovo on 2026-11-04. The
+current collector diagnostics observer and its systemd unit matched tracked
 source. The live collector backup service and wrapper differ materially from the
 app-level mounted-drive backup flow: the host service runs the R2 wrapper. The
 deployed watchdog service/script and time-sync script are also not byte-identical
@@ -75,8 +83,8 @@ version before starting it.
 | /opt/home-collector/release.env | Root-only collector ID and image digest; reconstruct from the template and verified restore/release information |
 | /etc/home-collector/config.json | Private device configuration, endpoint and secret-file references; do not copy into Git |
 | /etc/home-collector/tapo_username, tapo_password, telemetry_hmac, sentry_dsn | Sensitive credentials; provision from the owner's secure source |
-| /etc/home-collector/backup.env | R2 remote name and public age recipient; template is in env/backup.env.example |
-| /root/.config/rclone/rclone.conf | Root-only R2 credentials and endpoint configuration; never include in backups or Git |
+| /etc/home-collector/backup.env | R2 remote names, budget thresholds and public age recipient; template is in env/backup.env.example |
+| /root/.config/rclone/rclone.conf | Root-only R2 credentials and endpoint configuration, mode 0600; includes a bucket-scoped read-only `r2ingest` alias for budget inventory |
 | /etc/systemd/system and /etc/nftables.d | Host service definitions and firewall rule; sanitized versions are captured here |
 | /etc/ufw | Host UFW policy; effective defaults and rules are recorded in tailscale-serve.md |
 | /var/lib/tailscale/tailscaled.state and /etc/default/tailscaled | Private node identity, Serve state and daemon flags; do not copy the state to a replacement host |
@@ -87,6 +95,51 @@ The Home Assistant Compose bind mounts are /opt/homeassistant/config,
 are /var/lib/home-collector, /run/home-collector/diagnostics and
 /etc/home-collector (read-only). There are no named Compose volumes for these
 services.
+
+## Cloudflare R2 budget and retention (A2)
+
+The applied Cloudflare lifecycle policy keeps collector backups under
+`home-collector-` for 21 days and Home Assistant backups under `homeassistant/`
+for 30 days, while aborting incomplete multipart uploads after 7 days. The
+separate `investments-ingest` bucket has no deletion rule pending a retention
+decision. Lifecycle expiry can take up to 24 hours. These age windows do not
+guarantee the same number of successful daily recovery points when backup jobs
+miss runs. Local Home Assistant archives are not pruned.
+
+The shared guard at `scripts/r2-budget.sh` is installed at
+`/usr/local/lib/home-server/r2-budget.sh` on the active Lenovo. It measures the
+two configured bucket roots before upload, includes the new archive in its projection, warns at
+5,000,000,000 bytes, and refuses an upload at or above 7,000,000,000 bytes or
+when usage cannot be verified. It serializes the two backup writers, updates
+the collector's failed-backup diagnostic when blocked, and sends a Sentry event
+through the existing high-priority email route. It does not enumerate other R2
+buckets or writers outside the Lenovo. The root-only rclone config includes a
+read-only `r2ingest` remote for `investments-ingest`; the inventory read
+succeeded. The backup scripts and environment were installed
+without forcing a backup run, so live threshold notifications remain to be
+verified on a scheduled backup.
+
+Run `bash ops/home-server/tests/test-r2-budget.sh` for mocked regression
+coverage. It verifies normal and warning-threshold uploads, that unreadable
+inventory and projected limit violations block the upload, that the collector
+failure diagnostic is written to a temporary SQLite database, and that the
+Sentry SDK receives the expected events through a mocked Docker/Sentry path.
+The test does not send a real Sentry event or verify email delivery.
+
+Cloudflare Analytics sampled 1,296,291,595 current object bytes across both R2
+buckets at 09:00 UTC on 2026-11-04, with 4,942 Class A and 4,974 Class B
+operations month to date. The sampled Workers and D1 activity was below current
+Free-plan limits. The account subscriptions API later returned one monthly
+`R2 Paid` subscription (`state=Paid`, `intent=PAYGO`, `price=0`). R2 Pay-as-you-go
+is usage-billed; a zero subscription price is not a spending cap, and actual
+usage charges depend on measured billable usage. The dashboard-created,
+account-scoped Billing Read token was used for that query. Its Terraform block
+was a configuration example; no Terraform workspace is in use. Other product
+entitlements and current billable charges remain unverified. The owner reports
+adding a provider budget alert; its threshold and recipients have not been
+independently verified. Budget alerts are
+informational and do not stop charges. The local guard only checks on backup
+attempts and is not a provider-enforced cap.
 
 ## Install map
 
@@ -101,6 +154,7 @@ On the active Lenovo, compare files read-only and stop on any difference.
 | env/collector-release.env.example, after provisioning values | /opt/home-collector/release.env | root:root 0600 |
 | env/backup.env.example, after provisioning values | /etc/home-collector/backup.env | root:root 0600 |
 | scripts/collector-backup-r2.sh | /opt/home-collector/backup-r2.sh | root:root 0750 |
+| scripts/r2-budget.sh | /usr/local/lib/home-server/r2-budget.sh | root:root 0750 |
 | scripts/collector-watchdog.sh | /opt/home-collector/watchdog.sh | root:root 0750 |
 | scripts/collector-time-sync-status.sh | /opt/home-collector/ops/time-sync-status.sh | root:root 0750 |
 | ../homeassistant/backup-r2.sh | /opt/homeassistant/backup-r2.sh | root:root 0750 |

@@ -16,7 +16,7 @@ The sanitized host configuration captured for E1 is in
 | Encryption and destination | `tar.gz` encrypted to the age public recipient; private R2 bucket prefix `homeassistant/` | `tar` encrypted to the same age public recipient; private R2 bucket root |
 | Schedule | Daily at 06:15 SAST, persistent systemd timer, up to 3 minutes randomized delay | Daily at 06:00 SAST, persistent systemd timer, up to 5 minutes randomized delay |
 | Verification in the live job | R2 object is downloaded and compared byte-for-byte with the local ciphertext | R2 object is downloaded and compared byte-for-byte; only then does the job set `offdevice_backup=verified` |
-| Retention | No local or R2 pruning configured | No R2 pruning configured; the deployed R2 wrapper does not invoke the repository's old mounted-drive retention flow |
+| Retention | No local pruning; R2 expires `homeassistant/` objects after 30 days | R2 expires `home-collector-` objects after 21 days; the deployed wrapper does not invoke the old mounted-drive retention flow |
 
 The jobs do not back up a whole host. Home Assistant's archive does not include
 Docker, its service definition, host network/access configuration or its image.
@@ -26,14 +26,62 @@ root's R2 credentials. Its Supabase enrollment and canonical source assignments
 remain server-side and are not backed up in the SQLite spool.
 
 At the audit, both timers were enabled and active. Both services had `Result=success`
-and exit status 0 on 2026-11-04. The R2 listing contained 17 objects totaling
-1.176 GiB: 15 collector archives and two Home Assistant archives. The latest
-collector object was `home-collector-20261104T040030Z.tar.age` (183,515,064 bytes);
-the latest Home Assistant object was
-`homeassistant-20261104T041559Z.tar.gz.age` (28,564,336 bytes). No automatic
-retention was configured. Object-lock status was not independently checked. The
+and exit status 0 on 2026-11-04. The latest collector object was
+`home-collector-20261104T040030Z.tar.age` (183,515,064 bytes); the latest Home
+Assistant object was `homeassistant-20261104T041559Z.tar.gz.age`
+(28,564,336 bytes). Object-lock status was not independently checked. The
 collector README documents the R2 token as allowing writes and deletes; its live
 permissions were not inspected because the credential must remain private.
+
+## Cloudflare usage and safeguards (A2)
+
+At 09:00 UTC on 2026-11-04, R2 Analytics reported 1,262,579,672 bytes across 17
+objects in `home-collector-backups` and 33,711,923 bytes across 421 objects in
+`investments-ingest` (1,296,291,595 bytes total). The R2 month-to-date totals were
+4,942 Class A and 4,974 Class B operations. The same audit observed 82,662
+Workers requests over 30 days across four scripts, 159,259 D1 rows read, 645
+rows written and a largest D1 database size of 233,472 bytes. These observations
+were below current Free-plan limits. The Wrangler OAuth grant did not include
+Billing Read at the time of the usage snapshot. A later account-scoped
+Billing Read query returned one monthly `R2 Paid` subscription
+(`state=Paid`, `intent=PAYGO`, `price=0`); its zero subscription price does not
+cap usage-based charges. No other subscriptions were returned. Current object
+bytes are not the billable monthly R2 storage average; other product
+entitlements and current billable charges remain unverified.
+
+On 2026-11-04, the Cloudflare lifecycle policy was configured to expire
+`home-collector-` objects after 21 days, `homeassistant/` objects after 30 days,
+and abort incomplete multipart uploads after 7 days. The separate
+`investments-ingest` bucket has no deletion policy pending a data ownership and
+retention decision. Cloudflare may take up to 24 hours to expire matching
+objects; the oldest collector archive was about 13 days old when the rule was
+applied.
+
+The shared pre-upload check is installed for both Lenovo backup jobs. It
+accounts for both configured buckets plus the next archive, warns at 5 GB,
+blocks at a projected 7 GB, fails closed when usage is unreadable, and records a
+blocked collector backup as failed. The new root-only, read-only `r2ingest`
+remote successfully listed 421 `investments-ingest` objects totaling
+33,680,547 bytes. Both backup timers remain active; the collector is healthy
+with a fresh observation and cloud acknowledgement and zero pending batches.
+Threshold events are routed to the local journal and existing Sentry email rule,
+but the guard has not been exercised by a real backup run since installation.
+The mocked regression check at `ops/home-server/tests/test-r2-budget.sh` passes
+the normal, warning, and blocked upload paths, verifies the collector diagnostic in a
+temporary SQLite database, and captures the event at a mocked Sentry SDK. It
+does not verify real email delivery. The guard checks the two configured bucket
+roots on Lenovo backup attempts; it does not
+enumerate other R2 buckets or account writers and is not a continuous
+account-wide monitor. The owner reports adding a Cloudflare budget alert; its
+threshold and recipients have not been independently verified. The account
+scoped Billing Read token was created in the dashboard; its Terraform block was
+a configuration example, not evidence of a Terraform workspace. Cloudflare
+budget alerts are informational, not spending caps.
+
+The 21-day and 30-day lifecycle settings are age-based expiration windows, not
+guarantees of 21 or 30 successful daily recovery points. If scheduled backups
+miss several days, the lifecycle rules still expire objects when they reach
+their configured age.
 
 ## Restore checks performed
 
@@ -140,10 +188,12 @@ Ordered by recovery impact:
    or bucket loss could remove all recovery points. Restrict upload credentials to
    the minimum needed and add an independently controlled immutable copy or
    equivalent protection.
-4. **Medium — archives grow without retention.** The bucket held 1.176 GiB across
-   17 objects, and the newest collector archive was 183 MB. Neither R2 prefix nor
-   the local Home Assistant backup directory is pruned. Set a deliberate retention
-   window and monitor capacity before enabling deletion.
+4. **Medium — R2 safeguard execution needs scheduled-run verification.**
+   Backup-prefix retention and the host pre-upload guard are configured. Mocked
+   regression checks pass, but a real scheduled backup and Sentry email receipt
+   remain unverified. The owner reports adding a provider budget alert; its
+   threshold and recipients have not been independently verified, and actual
+   charges remain unchecked.
 5. **Medium — replacement-host recovery is not rehearsed.** The sanitized
    Compose, systemd, firewall, routing and host-script baseline is now in Git, but
    it has not been applied to a replacement host. The live collector backup
@@ -153,8 +203,8 @@ Ordered by recovery impact:
    backup as healthy for up to 24 hours, while Home Assistant relies on systemd
    status and logs. No external missed-backup alert was verified.
 
-Minimal next steps are to verify separate age-key custody, rehearse collector
-generation reconciliation on a disposable non-production host, add a periodic
-restore exercise, and agree on R2 retention and independent deletion protection.
-Do not configure pruning until the retention period and recovery-point
-requirements are agreed.
+Minimal next steps are to review actual billable usage and the reported budget
+alert's threshold and recipients, observe a scheduled backup through the
+deployed guard, verify separate age-key custody,
+rehearse collector generation reconciliation on a disposable non-production
+host, and add a periodic restore exercise.

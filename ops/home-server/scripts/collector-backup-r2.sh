@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 umask 077
 
+source /usr/local/lib/home-server/r2-budget.sh
+
 : "${R2_REMOTE:?R2_REMOTE is required}"
 : "${AGE_RECIPIENT:?AGE_RECIPIENT is required}"
 
@@ -17,21 +19,7 @@ work=$(mktemp -d /var/lib/home-collector/backup.XXXXXXXX)
 cleanup() { rm -rf -- "$work"; }
 trap cleanup EXIT
 
-mark_failed() {
-  docker compose --env-file release.env exec -T collector python -c '
-import sqlite3, datetime
-db = sqlite3.connect("/data/collector.sqlite3")
-now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-db.execute(
-    "INSERT INTO diagnostics(key,value,updated_at) VALUES(?,?,?) "
-    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-    ("offdevice_backup_error", "backup_failed", now)
-)
-db.commit()
-db.close()
-' >/dev/null 2>&1 || true
-}
-trap mark_failed ERR
+trap r2_budget_mark_collector_failed ERR
 
 # Allow the unprivileged container to write its snapshot.
 chown 10001:10001 "$work"
@@ -57,7 +45,7 @@ remote="${R2_REMOTE%/}/$name"
 
 echo "Uploading encrypted archive to R2..."
 
-rclone copyto --immutable "$work/backup.tar.age" "$remote"
+r2_budget_guarded_copyto "$work/backup.tar.age" "$remote" --immutable
 
 echo "Downloading independent copy for verification..."
 
