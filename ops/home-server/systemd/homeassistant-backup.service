@@ -1,0 +1,14 @@
+[Unit]
+Description=Encrypted Home Assistant backup to Cloudflare R2
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/opt/homeassistant/backup-r2.sh
+NoNewPrivileges=true
+PrivateTmp=true

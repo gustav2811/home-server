@@ -1,0 +1,15 @@
+[Unit]
+Description=Restrict Home Assistant access to the home LAN and Tailscale
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/homeassistant.nft
+ExecStop=/usr/sbin/nft delete table inet homeassistant
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

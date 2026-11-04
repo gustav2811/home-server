@@ -4,6 +4,8 @@
 Tapo collector backup paths and the restore checks performed for A1. The deployed
 collector description in [Home Collector README](home-collector/README.md) remains
 authoritative for its identity, source assignments and operating boundaries.
+The sanitized host configuration captured for E1 is in
+[Home server infrastructure baseline](../ops/home-server/README.md).
 
 ## Audit findings
 
@@ -72,7 +74,8 @@ collector identity. Never start two collectors with the same persistent identity
 
 1. **Prepare the host without collector egress.** Install a supported Ubuntu host,
    Docker Compose and the approved private administration path. Recreate the
-   directory ownership and service definitions from reviewed, sanitized source.
+   directory ownership and service definitions from the reviewed, sanitized
+   [infrastructure baseline](../ops/home-server/README.md).
    Provision R2 read credentials and other host secrets from the owner's secure
    credential source; these are not in either application archive.
 2. **Retrieve and decrypt on the trusted Mac.** Check the R2 listing and select the
@@ -141,16 +144,17 @@ Ordered by recovery impact:
    17 objects, and the newest collector archive was 183 MB. Neither R2 prefix nor
    the local Home Assistant backup directory is pruned. Set a deliberate retention
    window and monitor capacity before enabling deletion.
-5. **Medium — deployed infrastructure is not fully reproducible from Git.** The
-   actual collector backup wrapper is host-only; Compose/systemd and Home
-   Assistant run definitions are not a complete reviewed deployment set. The
-   collector's older repository `backup-offdevice.sh` targets a mounted drive and
-   must not be installed as a replacement for the live R2 script.
+5. **Medium — replacement-host recovery is not rehearsed.** The sanitized
+   Compose, systemd, firewall, routing and host-script baseline is now in Git, but
+   it has not been applied to a replacement host. The live collector backup
+   wrapper is captured separately from the older app-level mounted-drive backup
+   flow; never install that older script in place of the live R2 wrapper.
 6. **Medium — backup success is not a restore alert.** Collector status records a
    backup as healthy for up to 24 hours, while Home Assistant relies on systemd
    status and logs. No external missed-backup alert was verified.
 
-Minimal next steps are to verify separate age-key custody, capture sanitized and
-versioned deployment artifacts, add a periodic restore exercise, and agree on R2
-retention and independent deletion protection. Do not configure pruning until the
-retention period and recovery-point requirements are agreed.
+Minimal next steps are to verify separate age-key custody, rehearse collector
+generation reconciliation on a disposable non-production host, add a periodic
+restore exercise, and agree on R2 retention and independent deletion protection.
+Do not configure pruning until the retention period and recovery-point
+requirements are agreed.

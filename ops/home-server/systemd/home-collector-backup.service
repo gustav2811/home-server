@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted Cloudflare R2 collector backup
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/home-collector/backup.env
+ExecStart=/opt/home-collector/backup-r2.sh
+UMask=0077
+TimeoutStartSec=15min

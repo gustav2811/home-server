@@ -11,7 +11,7 @@ The server should be able to run routine operations unattended, provide clear an
 ## Current foundation
 
 - Lenovo laptop running Ubuntu Server, Docker, Home Assistant, the Tapo telemetry collector, and Tailscale.
-- Encrypted offsite backups already run to Cloudflare R2 for the collector and Home Assistant. The collector backup creates and verifies a consistent SQLite snapshot and verifies its R2 round trip. The Home Assistant job also reports successful verification; the exact verification behavior should be confirmed during the backup audit.
+- Encrypted offsite backups already run to Cloudflare R2 for the collector and Home Assistant. The collector job creates and verifies a consistent SQLite snapshot, then checks its R2 round trip. The Home Assistant job stops cleanly for a consistent config snapshot and checks its R2 round trip. Both restore checks and remaining gaps are recorded in [home server backup and recovery](home-server-recovery.md).
 - A collector archive has been decrypted and its SQLite integrity checked. A full replacement-host recovery has not yet been rehearsed.
 - A Western Digital WD40NMZW USB HDD reports 4 TB (about 3.6 TiB), with existing NTFS and exFAT partitions. It is currently not mounted. Its contents and health are not yet established; preserve the partitions and data until inspected.
 - The laptop has a battery that may provide short power-loss protection. Battery condition and shutdown behavior need review; the router may still lose power.
@@ -189,7 +189,7 @@ Defer photo libraries and password managers until storage, backup, restore, and 
 The stages below are sequencing guidance, not release gates. An agent can be asked to implement any named section or a smaller item within it.
 
 1. **A1 — Verify existing recovery:** audit the R2 backups, test isolated restores, and document recovery requirements. Read-only investigation only; no live service changes, WD changes, new backup tools, or infrastructure migration.
-2. **E1 — Capture the infrastructure baseline:** version-control sanitized existing Compose files, systemd units, scripts, and procedures before changing them.
+2. **E1 — Capture the infrastructure baseline:** version-control sanitized existing Compose files, systemd units, scripts, and procedures before changing them. Captured 2026-11-04; see [home server infrastructure baseline](../ops/home-server/README.md).
 3. **A2 — Protect Cloudflare free-tier usage:** audit account usage, define backup retention, add fail-closed storage-budget checks, and configure usage warnings.
 4. **A3 — Prepare local backup storage:** inspect the WD contents and SMART health, then choose a storage layout and configure local backups if appropriate.
 5. **B — Audit host security and health:** review ports, firewall, container privileges, battery, and disk health.
@@ -223,6 +223,23 @@ modified. The replacement-host runbook and remaining risks are in
 [home-server-recovery.md](home-server-recovery.md). A full collector
 replacement-host exercise remains open because it requires server-side generation
 reconciliation and a second host.
+
+### E1 infrastructure baseline — 2026-11-04
+
+The observed Home Assistant and collector Compose definitions, systemd services
+and timers, host-only collector backup/watchdog/time-sync scripts, firewall rule,
+Tailscale Serve routes, non-secret environment templates, service/data inventory
+and a no-overwrite replacement-host procedure are recorded in
+[ops/home-server](../ops/home-server/README.md). The Lenovo was inspected
+read-only; no production service, file, database, route or backup setting changed.
+
+The deployed collector backup and watchdog support files differ from some
+app-level operations files. Both deployed behavior and the drift are documented
+so the baseline cannot silently replace the live R2 backup path. Recovery still
+depends on confirming a second secure copy of the age identity and obtaining a
+server-issued generation reconciliation receipt before a restored collector can
+send data. Neither the separate key copy nor full replacement-host recovery has
+been verified.
 
 ## Operating principles
 

@@ -1,0 +1,9 @@
+table inet homeassistant {
+  chain input {
+    type filter hook input priority -10; policy accept;
+    iifname "lo" tcp dport 8123 counter accept
+    iifname "wlp107s0" ip saddr 192.168.10.0/24 tcp dport 8123 counter accept
+    iifname "tailscale0" tcp dport 8123 counter accept
+    tcp dport 8123 counter drop
+  }
+}

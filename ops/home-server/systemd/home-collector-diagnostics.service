@@ -1,0 +1,40 @@
+[Unit]
+Description=Home collector read-only diagnostics observer
+After=local-fs.target
+
+[Service]
+Type=simple
+User=home-collector-diagnostics
+Group=home-collector-diagnostics
+ExecStart=/usr/bin/python3 /usr/local/lib/home-collector/diagnostics.py --snapshot-path=/run/home-collector/diagnostics/status.json --host=127.0.0.1 --port=8765
+Restart=on-failure
+UMask=0077
+MemoryMax=64M
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadOnlyPaths=/run/home-collector/diagnostics
+InaccessiblePaths=-/data /etc/home-collector /var/lib/home-collector /var/lib/docker -/run/docker.sock -/run/containerd
+
+[Install]
+WantedBy=multi-user.target
