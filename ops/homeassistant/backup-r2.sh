@@ -81,7 +81,6 @@ stopped=0
 
 chmod 0600 "$tmp_file"
 mv -- "$tmp_file" "$backup_file"
-r2_budget_check "$backup_file" "$remote_object"
-"$RCLONE" copyto "$backup_file" "$remote_object"
+r2_budget_guarded_copyto "$backup_file" "$remote_object"
 "$RCLONE" cat "$remote_object" | cmp - "$backup_file"
 printf 'Home Assistant backup verified: %s\n' "$remote_object"

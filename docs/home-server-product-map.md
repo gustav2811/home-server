@@ -58,15 +58,16 @@ The host pre-upload guard is deployed on the Lenovo. It sums the two configured 
 **Work map:**
 
 - Review the account's Billable Usage for actual/projected charges and confirm which other products are enabled; the subscription query confirmed one R2 Pay-as-you-go subscription only.
-- Verify the deployed guard, journal/Sentry notifications and failed-backup marker on a scheduled run without changing the production thresholds.
+- The mocked regression check at `bash ops/home-server/tests/test-r2-budget.sh` passes; verify the deployed guard and alert/failed-backup path on a scheduled run without changing production thresholds.
 - The owner reports adding a budget alert. Record its threshold and recipients and review actual/projected usage under Manage Account > Billing > Billable Usage. Pay-as-you-go budget alerts are email-only and [do not pause or cap usage](https://developers.cloudflare.com/billing/manage/budget-alerts/).
 - Review `investments-ingest` data ownership and retention before configuring deletion there. Continue tracking billable monthly R2 storage and operation usage separately from current object size.
+- Add a lightweight daily account-level R2 usage check as a follow-up; the Lenovo guard only runs during backup attempts and covers the two configured bucket roots.
 - Keep Workers and D1 on their Free plans when usage remains within limits; review other enabled Cloudflare products and their billing behavior.
 
 **Acceptance criteria:**
 
-- The Cloudflare lifecycle rules preserve 21 daily collector and 30 daily Home Assistant recovery points; the separate ingest bucket has no deletion rule pending an ownership/retention decision.
-- The deployed guard is configured to refuse Lenovo uploads when storage cannot be verified or the projected ceiling would be exceeded, and to alert without recording success; a scheduled run and live alert delivery still need verification.
+- The Cloudflare lifecycle rules apply 21-day and 30-day age-based expiration to the collector and Home Assistant prefixes; they do not guarantee 21 or 30 successful daily recovery points if backup jobs fail. The separate ingest bucket has no deletion rule pending an ownership/retention decision.
+- The deployed guard is configured to warn, refuse Lenovo uploads when storage cannot be verified or the projected ceiling would be exceeded, and alert without recording success. The mocked regression check covers the normal/warning/blocked upload paths, collector diagnostic update, and Sentry SDK handoff; a scheduled backup and actual Sentry email delivery still need verification.
 - The R2 Pay-as-you-go subscription is confirmed; actual billing usage and other product entitlements still need review. The owner reports a budget alert added; its threshold and recipients are not independently verified. Neither application checks nor provider alerts are a guaranteed charge cap.
 
 ### B. Security and host baseline

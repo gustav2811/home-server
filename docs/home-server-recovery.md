@@ -65,14 +65,23 @@ remote successfully listed 421 `investments-ingest` objects totaling
 33,680,547 bytes. Both backup timers remain active; the collector is healthy
 with a fresh observation and cloud acknowledgement and zero pending batches.
 Threshold events are routed to the local journal and existing Sentry email rule,
-but the guard has not been exercised by a backup run since installation. It
-checks the two configured bucket roots on Lenovo backup attempts; it does not
+but the guard has not been exercised by a real backup run since installation.
+The mocked regression check at `ops/home-server/tests/test-r2-budget.sh` passes
+the normal, warning, and blocked upload paths, verifies the collector diagnostic in a
+temporary SQLite database, and captures the event at a mocked Sentry SDK. It
+does not verify real email delivery. The guard checks the two configured bucket
+roots on Lenovo backup attempts; it does not
 enumerate other R2 buckets or account writers and is not a continuous
 account-wide monitor. The owner reports adding a Cloudflare budget alert; its
 threshold and recipients have not been independently verified. The account
 scoped Billing Read token was created in the dashboard; its Terraform block was
 a configuration example, not evidence of a Terraform workspace. Cloudflare
 budget alerts are informational, not spending caps.
+
+The 21-day and 30-day lifecycle settings are age-based expiration windows, not
+guarantees of 21 or 30 successful daily recovery points. If scheduled backups
+miss several days, the lifecycle rules still expire objects when they reach
+their configured age.
 
 ## Restore checks performed
 
@@ -180,10 +189,11 @@ Ordered by recovery impact:
    the minimum needed and add an independently controlled immutable copy or
    equivalent protection.
 4. **Medium — R2 safeguard execution needs scheduled-run verification.**
-   Backup-prefix retention and the host pre-upload guard are configured, but the
-   guard's alert and failure-record paths have not yet been exercised. The
-   owner reports adding a provider budget alert; its threshold and recipients
-   have not been independently verified, and actual charges remain unchecked.
+   Backup-prefix retention and the host pre-upload guard are configured. Mocked
+   regression checks pass, but a real scheduled backup and Sentry email receipt
+   remain unverified. The owner reports adding a provider budget alert; its
+   threshold and recipients have not been independently verified, and actual
+   charges remain unchecked.
 5. **Medium — replacement-host recovery is not rehearsed.** The sanitized
    Compose, systemd, firewall, routing and host-script baseline is now in Git, but
    it has not been applied to a replacement host. The live collector backup

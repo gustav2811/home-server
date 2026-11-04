@@ -102,8 +102,9 @@ The applied Cloudflare lifecycle policy keeps collector backups under
 `home-collector-` for 21 days and Home Assistant backups under `homeassistant/`
 for 30 days, while aborting incomplete multipart uploads after 7 days. The
 separate `investments-ingest` bucket has no deletion rule pending a retention
-decision. Lifecycle expiry can take up to 24 hours. Local Home Assistant
-archives are not pruned.
+decision. Lifecycle expiry can take up to 24 hours. These age windows do not
+guarantee the same number of successful daily recovery points when backup jobs
+miss runs. Local Home Assistant archives are not pruned.
 
 The shared guard at `scripts/r2-budget.sh` is installed at
 `/usr/local/lib/home-server/r2-budget.sh` on the active Lenovo. It measures the
@@ -117,6 +118,13 @@ read-only `r2ingest` remote for `investments-ingest`; the inventory read
 succeeded. The backup scripts and environment were installed
 without forcing a backup run, so live threshold notifications remain to be
 verified on a scheduled backup.
+
+Run `bash ops/home-server/tests/test-r2-budget.sh` for mocked regression
+coverage. It verifies normal and warning-threshold uploads, that unreadable
+inventory and projected limit violations block the upload, that the collector
+failure diagnostic is written to a temporary SQLite database, and that the
+Sentry SDK receives the expected events through a mocked Docker/Sentry path.
+The test does not send a real Sentry event or verify email delivery.
 
 Cloudflare Analytics sampled 1,296,291,595 current object bytes across both R2
 buckets at 09:00 UTC on 2026-11-04, with 4,942 Class A and 4,974 Class B
