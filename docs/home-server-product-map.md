@@ -66,18 +66,44 @@ The server should be able to run routine operations unattended, provide clear an
 
 **Work map:**
 
-- Add lightweight host and container visibility, with Beszel as a candidate for CPU, memory, disk, Docker use, and history.
-- Add endpoint and notification monitoring, with Uptime Kuma as a candidate.
+- Add lightweight host and container visibility with Beszel.
 - Monitor meaningful signals: Home Assistant availability, telemetry observation freshness and cloud acknowledgements, unhealthy/restarting containers, backup freshness, disk capacity and health, and reboot completion.
 - Add a basic dashboard or status view for the signals that matter; Homepage is an optional private entry point, not a prerequisite.
 - Add an external heartbeat for host-wide outages that local monitoring cannot report. Send success only after the monitored job or reboot recovery has actually completed.
 - Choose notification channels and thresholds that are actionable and avoid noisy alerts.
+
+#### Server observability — Beszel
+
+**Objective:** Add a lightweight, read-only monitoring dashboard to the Lenovo home server, providing at-a-glance visibility into host health, Docker containers, and resource usage.
+
+**Implementation:**
+
+- Deploy Beszel using Docker Compose, with configuration version-controlled in Git.
+- Monitor CPU, RAM, temperatures, disk usage, network activity, and individual Docker container metrics.
+- Expose Beszel privately through the existing Tailscale Serve setup:
+  - **URL:** `https://home-server.tail26188d.ts.net:8443`
+  - **Backend:** `127.0.0.1:8090`
+- Preserve existing Home Assistant (HTTPS 443) and TCP (8766) routes.
+- Keep Beszel authentication enabled.
+- Optionally surface key server-health metrics in Home Assistant.
+
+**Guardrails:**
+
+- Read-only observability; do not grant Docker administration capabilities.
+- No public internet exposure or unnecessary privileged access.
+- Keep resource overhead low on the 8 GB Lenovo.
+- Do not disrupt existing Home Assistant or telemetry services.
+
+**Future expansion:** Add Uptime Kuma for service availability and alerts, plus application-level monitoring for backup freshness and telemetry delivery.
+
+**Success criteria:** A private dashboard is accessible over Tailscale and shows current and historical server metrics, individual container resource usage, and useful health indicators without changing existing service behavior.
 
 **Acceptance criteria:**
 
 - A stopped collector and stale telemetry are detected as distinct failures and produce actionable notifications.
 - Backup freshness and critical host/service health are visible.
 - A host-wide outage or missed maintenance completion is detectable through an external heartbeat independent of the Lenovo.
+- Beszel provides private, read-only host and per-container monitoring without disrupting existing routes or services.
 
 ### D. Controlled maintenance and updates
 
@@ -161,6 +187,19 @@ The stages below are sequencing guidance, not release gates. An agent can be ask
 **Definition of done:** The backups have demonstrated recoverable application data, and the remaining obstacles to restoring the services on replacement hardware are documented.
 
 **Out of scope:** WD inspection or repartitioning, new backup tools, live service changes, and infrastructure migration. Those are separate work packages.
+
+### A1 audit status — 2026-11-04
+
+The R2 jobs and deployed wrappers were inspected read-only. Both latest backups
+were present and both systemd jobs succeeded on the audit date. The latest Home
+Assistant archive passed decryption, Recorder integrity, Core config validation
+and an isolated no-network startup test. A collector R2 recovery point was
+decrypted and restored to a new SQLite database; identity and spool contents
+survived verification. No production service, database, R2 object or WD drive was
+modified. The replacement-host runbook and remaining risks are in
+[home-server-recovery.md](home-server-recovery.md). A full collector
+replacement-host exercise remains open because it requires server-side generation
+reconciliation and a second host.
 
 ## Operating principles
 

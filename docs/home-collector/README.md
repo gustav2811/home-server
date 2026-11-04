@@ -1,8 +1,11 @@
 # Home Collector — deployment and operator README
 
-> **Agent context.** This file describes the **actual deployed home telemetry stack**, verified on **2026-10-22**. It is operational context, not an installation tutorial and not a source of credentials. Read alongside [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the Mermaid data-flow diagram and short command cheat sheet.
+> **Agent context.** This file describes the **actual deployed home telemetry stack**, initially verified on **2026-10-22**, with recovery audit updates through **2026-11-04**. It is operational context, not an installation tutorial and not a source of credentials. Read alongside [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the Mermaid data-flow diagram and short command cheat sheet.
 >
 > The existing repository PRDs and `apps/tapo-collector/README-operations.md` describe earlier plans, including a mounted-filesystem backup. **The live host uses Cloudflare R2 and `/opt/home-collector/backup-r2.sh` instead.** Some old docs may still say Tapo is shadow-only or the Lenovo is not commissioned; those deployment claims are superseded by this record.
+
+For the 2026-11-04 backup audit, restore evidence and replacement-host procedure,
+see [Home server backup and recovery baseline](../home-server-recovery.md).
 
 ## 1. What it does
 
@@ -192,11 +195,12 @@ Docker Compose uses restart policy `unless-stopped`; no public ports are publish
 - The local script writes `offdevice_backup=verified` in the collector diagnostics only after the remote round trip passes.
 - Backup naming: `home-collector-YYYYMMDDTHHMMSSZ.tar.age` (timestamp in UTC).
 - First backup: `home-collector-20261022T140026Z.tar.age` (~953 KB), uploaded and independently downloaded/compared successfully.
-- Restore proof: on the Mac, that R2 object was decrypted with `~/.config/home-collector/identity.txt` and SQLite reported `PRAGMA integrity_check=ok`, identity `lenovo-home-server-01`, **529 observations and 63 batches**.
+- Restore proof: on 2026-11-04, that R2 object was downloaded read-only, matched byte-for-byte with the preserved test sample, decrypted on the Mac with `~/.config/home-collector/identity.txt`, and restored to a new SQLite file using `ops/backup.py restore`. `verify` and `PRAGMA integrity_check` passed; identity was `lenovo-home-server-01`, generation `1`, with **529 observations, 63 batches and 0 pending batches**. The collector was not started.
+- Current R2 inventory on 2026-11-04: 15 collector archives were present in the bucket root; the newest was `home-collector-20261104T040030Z.tar.age` (183,515,064 bytes). The bucket contained 17 objects totaling 1.176 GiB, including two Home Assistant archives. No automatic R2 pruning is configured.
 
 **Important limitations:**
 
-1. The actual encrypted *database* restore/decryption was tested; a full new-host replacement/reconciliation was **not** rehearsed.
+1. An encrypted database restore/decryption was tested from the 2026-10-22 recovery point. The latest 183 MB object was listed but not restored; a full new-host replacement/reconciliation was **not** rehearsed.
 2. R2 automated retention/deletion is **not configured**. Archives accumulate; revisit if required.
 3. The bucket-scoped R2 token currently allows object writes and deletes. Optional bucket locking / immutability is a future hardening item, **not** a deployment prerequisite.
 4. The collector's local SQLite store retains delivered evidence. Monitor if storage grows materially before considering local pruning.
@@ -205,6 +209,12 @@ Docker Compose uses restart policy `unless-stopped`; no public ports are publish
 ### Recovery cautions
 
 A backup includes **sensitive configuration and credentials**. Decrypt only onto a trusted machine into a private (`0700`) directory, ideally extracting only `collector.sqlite3` when verifying. Do **not** publish the archive or any extracted secrets. For a true host replacement, keep the old collector stopped, verify the recovered database, follow the repository's **server-generation reconciliation** procedure before cloud egress, and never start two copies of the same persistent collector identity.
+
+The recovery archive does not include the host's Compose file, systemd units,
+host-only R2 wrapper or Docker image. Replacement-host preparation and the
+generation-reconciliation gate are documented in the [home server recovery
+baseline](../home-server-recovery.md). Preserve the enrolled identity and existing
+server-side device/source assignments.
 
 For offline SQLite integrity check on the Mac after extracting only the SQLite file:
 

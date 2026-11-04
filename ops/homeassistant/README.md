@@ -25,6 +25,7 @@ The separate household HA account, the wife's Tailscale membership, and both iOS
 - Uploads are read back and compared byte-for-byte. The private age identity stays on the owner's Mac.
 - `homeassistant-backup.timer` runs daily at 06:15 SAST, after the collector's 06:00 backup window. No retention deletion is configured.
 - First verified archive: `homeassistant-20261103T075511Z.tar.gz.age`.
+- On 2026-11-04, the latest R2 object was `homeassistant-20261104T041559Z.tar.gz.age` (28,564,336 bytes). Its age decryption, Recorder integrity check, Core 2026.10.4 `check_config`, and isolated startup all passed.
 
 Install the script at `/opt/homeassistant/backup-r2.sh` with mode `0750`, and install the systemd service and timer under `/etc/systemd/system/`. Enable the timer with `systemctl enable --now homeassistant-backup.timer`.
 
@@ -40,4 +41,7 @@ sudo rclone size r2backup:home-collector-backups/homeassistant
 
 Copy an encrypted archive to a private temporary directory on the Mac, decrypt it there with `~/.config/home-collector/identity.txt`, and extract only into a mode-0700 scratch directory. Check `config/home-assistant_v2.db` with SQLite `PRAGMA integrity_check` and run Home Assistant's `check_config` against the restored directory using the matching Core version. Never decrypt the archive on the Lenovo or replace the live `/opt/homeassistant/config` during a restore exercise.
 
-The first restore exercise was completed on 2026-11-03: the archive was decrypted on the Mac, the restored Recorder database passed `PRAGMA integrity_check`, `check_config` passed using Core 2026.10.4, and the restored instance started in a `--network none` test container with no published ports. The disposable test container was removed afterward.
+The restore exercise was repeated on 2026-11-04 using the latest R2 object. The archive was decrypted on the Mac into a private scratch directory; the Recorder database passed `PRAGMA integrity_check`, and `check_config` passed with Core 2026.10.4. A disposable instance reached its loopback API in a `--network none` container with no published ports. The container and scratch files were removed afterward. No live Home Assistant service or config was changed.
+
+The host replacement procedure, including collector generation reconciliation,
+is in the [home server backup and recovery baseline](../../docs/home-server-recovery.md).
