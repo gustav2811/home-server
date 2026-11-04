@@ -1,0 +1,43 @@
+# Home Assistant operations
+
+This folder holds the host backup job for the Home Assistant Container running on the Lenovo. It is separate from `home-collector` and does not change the collector image, SQLite spool, or backup timer.
+
+## Network boundary and remote access
+
+- The `homeassistant` container uses host networking and listens on port `8123` on all host addresses.
+- UFW is enabled with inbound deny and outbound allow. It permits the home LAN IPv4 subnet (`192.168.10.0/24`), home LAN IPv6 ULA/link-local traffic, and traffic arriving through `tailscale0`. Other inbound sources are denied.
+- The chosen Home Assistant name is `jarvis.household.klingbiel.org`; the deployed dashboard remains at `household.klingbiel.org`. The public DNS zone is hosted by Google Cloud DNS, but the current `gcloud` login needs reauthentication. A public record for `jarvis.household.klingbiel.org` does not exist.
+- Preferred internal URL: `http://jarvis.household.klingbiel.org:8123`, backed by a router local-DNS override and a DHCP reservation for the Lenovo. Neither router setting has been applied yet. Until then, `http://192.168.10.78:8123` works on the LAN.
+- Preferred remote URL: `https://home-server.tail26188d.ts.net`, using Tailscale Serve to proxy to `http://127.0.0.1:8123`. The owner enabled HTTPS and the HA route was added on 2026-11-03; the existing diagnostics mapping on port `8766` remains intact. TLS validates from the host, but Home Assistant currently returns HTTP 400 because its reverse-proxy trust setting is not configured yet. Keep access tailnet-only; do not create a public port forward.
+- Tailscale's HTTPS certificate is issued for the `home-server.tail26188d.ts.net` name. Enabling it publishes that name in public certificate-transparency logs. The custom `jarvis.household.klingbiel.org` name needs its own certificate and local DNS plan before it can safely replace the Tailscale URL remotely; a plain CNAME would leave the browser certificate name mismatched.
+- A live read of the Lenovo's compiled Tailscale packet filter on 2026-11-03 showed all tailnet address ranges allowed to ports `1-8765` and `8767-65535`, with `8766` excluded. This currently permits direct access to HA's HTTP port `8123` from tailnet devices. Before adding another household member, review the full policy and scope her device to the HTTPS HA Serve port while preserving owner SSH and the existing diagnostics policy. Host UFW allows inbound traffic on `tailscale0`, so the tailnet ACL is the peer-level boundary.
+- Home Assistant Core 2026.10.4 manages reverse-proxy trust under Settings > System > Network > HTTP server. Keep the trusted proxy limited to Tailscale Serve's observed loopback source (`127.0.0.1`); the Home Assistant UI applies this setting and restarts the container.
+- Router port forwarding, UPnP, DHCP reservation, and local-DNS support still need review in the router console. UFW blocks non-LAN/non-tailnet source addresses at the host, but external reachability has not been tested from a non-tailnet connection.
+
+The separate household HA account, the wife's Tailscale membership, and both iOS Companion app setups still need owner setup.
+
+## Encrypted backups
+
+- Source: `/opt/homeassistant/config`, including `.storage` and the Recorder database.
+- A clean container stop is used briefly so the SQLite database and configuration files form one consistent snapshot.
+- The archive is age-encrypted to the public recipient already configured at `/etc/home-collector/backup.env`.
+- The encrypted archive is kept root-only under `/var/backups/homeassistant/` and uploaded to the separate `homeassistant/` prefix in the existing private `home-collector-backups` R2 bucket.
+- Uploads are read back and compared byte-for-byte. The private age identity stays on the owner's Mac.
+- `homeassistant-backup.timer` runs daily at 06:15 SAST, after the collector's 06:00 backup window. No retention deletion is configured.
+- First verified archive: `homeassistant-20261103T075511Z.tar.gz.age`.
+
+Install the script at `/opt/homeassistant/backup-r2.sh` with mode `0750`, and install the systemd service and timer under `/etc/systemd/system/`. Enable the timer with `systemctl enable --now homeassistant-backup.timer`.
+
+Check the last run with:
+
+```sh
+sudo systemctl status homeassistant-backup.service --no-pager
+sudo journalctl -u homeassistant-backup.service -n 30 --no-pager
+sudo rclone size r2backup:home-collector-backups/homeassistant
+```
+
+## Restore check
+
+Copy an encrypted archive to a private temporary directory on the Mac, decrypt it there with `~/.config/home-collector/identity.txt`, and extract only into a mode-0700 scratch directory. Check `config/home-assistant_v2.db` with SQLite `PRAGMA integrity_check` and run Home Assistant's `check_config` against the restored directory using the matching Core version. Never decrypt the archive on the Lenovo or replace the live `/opt/homeassistant/config` during a restore exercise.
+
+The first restore exercise was completed on 2026-11-03: the archive was decrypted on the Mac, the restored Recorder database passed `PRAGMA integrity_check`, `check_config` passed using Core 2026.10.4, and the restored instance started in a `--network none` test container with no published ports. The disposable test container was removed afterward.
