@@ -41,6 +41,28 @@ The server should be able to run routine operations unattended, provide clear an
 - The recovery notes identify required data, credentials, dependencies, and any remaining obstacle to restoring on replacement hardware.
 - Backup freshness and integrity can be established from the actual recovery points, not just a successful systemd result.
 
+#### A2 — Cloudflare free-tier protection
+
+**Objective:** Keep offsite backups reliable while reducing the chance of unexpected Cloudflare charges. Application-side safeguards reduce risk; they do not provide a provider-enforced spending cap.
+
+**Usage snapshot:** The recovery audit on 4 November 2026 reported about 1.26 GB in R2 against the 10 GB-month Standard storage free allowance. The latest collector archive was about 183 MB; at a constant daily size, stored objects would reach 10 GB in roughly 48 days, before additional Home Assistant backups. This is a storage-growth estimate, while R2 storage is measured as average GB-month usage. Recheck account usage and archive sizes before setting retention or budgets. See [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
+
+**Work map:**
+
+- Audit account-wide Cloudflare usage, billing plan, active paid subscriptions, and enabled products. Check actual Workers and D1 usage; the backup audit alone does not establish those figures. Current Free plan references: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/).
+- Define retention for each backup prefix, preserving enough verified recovery points. A provisional target is about 21 daily collector backups, subject to archive-size and recovery review; define Home Assistant retention separately. Cloudflare supports prefix-scoped [R2 lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
+- Add a pre-upload storage-budget check that accounts for existing usage and the new archive, with a conservative operational ceiling of 7 GB and 3 GB of headroom. Account for all relevant buckets and writers; this local check cannot constrain other clients or guarantee a hard cap.
+- If the budget check cannot establish that an upload is within the limit, fail the upload closed, alert, and record backup freshness as stale. Never report a skipped or failed upload as a successful offsite backup.
+- Monitor account R2 storage with warnings at 5 GB and 7 GB, and track monthly storage and operation usage separately.
+- Configure a low-dollar Cloudflare budget alert as a secondary warning where available. It is informational and [does not pause or cap usage](https://developers.cloudflare.com/billing/manage/budget-alerts/).
+- Keep Workers and D1 on their Free plans when their usage fits the enforced limits; review other enabled Cloudflare products and their billing behavior.
+
+**Acceptance criteria:**
+
+- Retention is documented and leaves the agreed number of usable recovery points for each backup type.
+- The backup path refuses an upload when the storage budget cannot be verified or would be exceeded, and raises an actionable alert without recording a successful backup.
+- Account usage warnings and the provider budget alert are configured where available, with documentation that neither application checks nor budget alerts are a guaranteed account-wide charge cap.
+
 ### B. Security and host baseline
 
 **Outcome:** Network access and container privileges are understood and limited to what the existing services need.
@@ -168,11 +190,12 @@ The stages below are sequencing guidance, not release gates. An agent can be ask
 
 1. **A1 — Verify existing recovery:** audit the R2 backups, test isolated restores, and document recovery requirements. Read-only investigation only; no live service changes, WD changes, new backup tools, or infrastructure migration.
 2. **E1 — Capture the infrastructure baseline:** version-control sanitized existing Compose files, systemd units, scripts, and procedures before changing them.
-3. **A2 — Prepare local backup storage:** inspect the WD contents and SMART health, then choose a storage layout and configure local backups if appropriate.
-4. **B — Audit host security and health:** review ports, firewall, container privileges, battery, and disk health.
-5. **C — Deploy monitoring and alerts:** add service and data freshness checks, backup visibility, and an independent external heartbeat.
-6. **D — Automate maintenance:** add weekly preflight, approved updates, conditional reboot, and recovery verification only after A recovery confidence and C external heartbeat prerequisites are met.
-7. **F — Add useful household applications:** consider one service at a time, starting with Mealie if the household recipe workflow warrants it.
+3. **A2 — Protect Cloudflare free-tier usage:** audit account usage, define backup retention, add fail-closed storage-budget checks, and configure usage warnings.
+4. **A3 — Prepare local backup storage:** inspect the WD contents and SMART health, then choose a storage layout and configure local backups if appropriate.
+5. **B — Audit host security and health:** review ports, firewall, container privileges, battery, and disk health.
+6. **C — Deploy monitoring and alerts:** add service and data freshness checks, backup visibility, and an independent external heartbeat.
+7. **D — Automate maintenance:** add weekly preflight, approved updates, conditional reboot, and recovery verification only after A recovery confidence and C external heartbeat prerequisites are met.
+8. **F — Add useful household applications:** consider one service at a time, starting with Mealie if the household recipe workflow warrants it.
 
 ### First work package: A1 — Recovery baseline
 
