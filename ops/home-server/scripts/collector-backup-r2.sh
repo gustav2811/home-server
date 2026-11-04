@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 umask 077
 
+source /usr/local/lib/home-server/r2-budget.sh
+
 : "${R2_REMOTE:?R2_REMOTE is required}"
 : "${AGE_RECIPIENT:?AGE_RECIPIENT is required}"
 
@@ -18,14 +20,21 @@ cleanup() { rm -rf -- "$work"; }
 trap cleanup EXIT
 
 mark_failed() {
-  docker compose --env-file release.env exec -T collector python -c '
-import sqlite3, datetime
+  docker compose --env-file release.env exec -T \
+    -e "R2_BUDGET_FAILURE_CODE=${R2_BUDGET_FAILURE_CODE:-backup_failed}" \
+    collector python -c '
+import os, sqlite3, datetime
 db = sqlite3.connect("/data/collector.sqlite3")
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 db.execute(
     "INSERT INTO diagnostics(key,value,updated_at) VALUES(?,?,?) "
     "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-    ("offdevice_backup_error", "backup_failed", now)
+    ("offdevice_backup", "failed", now)
+)
+db.execute(
+    "INSERT INTO diagnostics(key,value,updated_at) VALUES(?,?,?) "
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+    ("offdevice_backup_error", os.environ.get("R2_BUDGET_FAILURE_CODE") or "backup_failed", now)
 )
 db.commit()
 db.close()
@@ -56,6 +65,8 @@ name="home-collector-${stamp}.tar.age"
 remote="${R2_REMOTE%/}/$name"
 
 echo "Uploading encrypted archive to R2..."
+
+r2_budget_check "$work/backup.tar.age" "$remote"
 
 rclone copyto --immutable "$work/backup.tar.age" "$remote"
 
