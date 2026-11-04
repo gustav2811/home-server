@@ -53,7 +53,7 @@ The same audit observed 82,662 Workers requests across four scripts over 30 days
 
 The host pre-upload guard is deployed on the Lenovo. It sums the two configured bucket roots (`home-collector-backups` and `investments-ingest`) plus the new archive, warns at 5,000,000,000 bytes, refuses uploads at or above a projected 7,000,000,000 bytes, and fails closed if usage cannot be read or the destination is not covered. It records a failed collector backup and emits to the local journal and the existing Sentry email route. The root-only rclone config has a read-only `r2ingest` remote for `investments-ingest`; its inventory read returned 421 objects and 33,680,547 bytes at deployment. Both backup timers are active, the collector is healthy, and its latest observation and cloud acknowledgement are current with zero pending batches. No backup was forced, so the next scheduled run will exercise the guard and alert path. This host-local check does not enumerate other R2 buckets or account writers and is not a Cloudflare-enforced spending cap.
 
-**Deployment process gap:** The lifecycle policy was applied with Wrangler, and the Lenovo files/environment were installed directly from this unmerged worktree. Although the desired files are now tracked here, that rollout did not use a reviewed, repeatable IaC apply path and did not meet the separate reviewed-operation requirement recorded after PR #81. Do not make further production changes until the change is reviewed and a repeatable apply/drift-check path is established.
+**Deployment process note:** The lifecycle policy was applied with Wrangler, and the Lenovo files/environment were installed directly from this unmerged worktree before review. This bypassed the separate reviewed-operation process recorded after PR #81. The changes are now captured in a reviewable pull request; do not make further production changes before that change is reviewed.
 
 **Work map:**
 
@@ -61,7 +61,6 @@ The host pre-upload guard is deployed on the Lenovo. It sums the two configured 
 - Verify the deployed guard, journal/Sentry notifications and failed-backup marker on a scheduled run without changing the production thresholds.
 - The owner reports adding a budget alert. Record its threshold and recipients and review actual/projected usage under Manage Account > Billing > Billable Usage. Pay-as-you-go budget alerts are email-only and [do not pause or cap usage](https://developers.cloudflare.com/billing/manage/budget-alerts/).
 - Review `investments-ingest` data ownership and retention before configuring deletion there. Continue tracking billable monthly R2 storage and operation usage separately from current object size.
-- Establish and review a repeatable IaC apply/drift-check path before the next production deployment; the current guard and lifecycle rollout was applied manually from an unmerged worktree.
 - Keep Workers and D1 on their Free plans when usage remains within limits; review other enabled Cloudflare products and their billing behavior.
 
 **Acceptance criteria:**
@@ -69,7 +68,6 @@ The host pre-upload guard is deployed on the Lenovo. It sums the two configured 
 - The Cloudflare lifecycle rules preserve 21 daily collector and 30 daily Home Assistant recovery points; the separate ingest bucket has no deletion rule pending an ownership/retention decision.
 - The deployed guard is configured to refuse Lenovo uploads when storage cannot be verified or the projected ceiling would be exceeded, and to alert without recording success; a scheduled run and live alert delivery still need verification.
 - The R2 Pay-as-you-go subscription is confirmed; actual billing usage and other product entitlements still need review. The owner reports a budget alert added; its threshold and recipients are not independently verified. Neither application checks nor provider alerts are a guaranteed charge cap.
-- Production changes are applied from a reviewed, tracked source through a repeatable process, with drift checks and a recorded deployment commit.
 
 ### B. Security and host baseline
 

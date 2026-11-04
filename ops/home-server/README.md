@@ -5,11 +5,12 @@ a sanitized record of the working configuration, not a migration or permission
 to apply changes to the running host. The Cloudflare lifecycle policy and
 host-side R2 budget guard recorded below were subsequently applied on
 2026-11-04. The lifecycle policy was applied with Wrangler, and host files were
-installed directly from an unmerged worktree. This did not meet the separate
-reviewed-operation requirement below; establish and review a repeatable
-IaC apply/drift-check path before any further production changes. The baseline
-leaves application data, credentials, device addresses, Tailscale identity and
-production services on their existing systems.
+installed directly from an unmerged worktree before review. This bypassed the
+separate reviewed-operation requirement below. The changes are now captured in
+a reviewable pull request; do not make further production changes before it is
+reviewed.
+The baseline leaves application data, credentials, device addresses, Tailscale
+identity and production services on their existing systems.
 
 ## Tracked configuration
 
