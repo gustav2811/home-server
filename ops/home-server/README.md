@@ -116,6 +116,30 @@ existing UID/GID ownership and modes for application data and /etc/home-collecto
 from the operational README; do not copy the live database or credentials from
 the Lenovo.
 
+## Replacement-host prerequisites
+
+Before installing services, confirm the replacement host has:
+
+- A supported Ubuntu release with `docker.io` and the Docker Compose v2 plugin,
+  `systemd`, `nftables`, `ufw`, `rclone`, `age`, `curl`, and `sqlite3` available.
+- Working DNS and time synchronization, outbound access to GHCR, Cloudflare R2,
+  the telemetry receiver and Supabase, plus owner-authorized Tailscale enrollment.
+- Empty service destinations listed in the install map, with `/opt`, `/etc`,
+  `/var/lib` and `/var/backups` space planned for restored data and backups.
+- The `home-collector-diagnostics` system user and group, and the existing
+  collector UID/GID 10001 ownership for `/var/lib/home-collector`.
+- Secure access to the age identity, R2 credentials, Tailscale enrollment,
+  collector device credentials and HMAC/Sentry secrets. Provision them directly
+  on the host with root-only permissions; never put their values in Git or logs.
+- A verified Home Assistant recovery archive and collector archive, the
+  published collector GHCR digest, a tested Home Assistant image digest, and
+  the server-approved collector generation receipt before collector egress.
+
+Do not enable the collector until its offline restore, identity/generation
+checks and receipt reconciliation have succeeded. The age identity must be
+available to decrypt on the trusted Mac; do not install the private key on the
+server.
+
 ## Backup and recovery dependencies
 
 Both backup jobs create encrypted archives and verify the R2 object by reading
@@ -171,10 +195,19 @@ It is not an instruction to rebuild or synchronize the active Lenovo.
    verification, inspect identity/generation and evidence counts, then obtain
    and apply the server-issued generation receipt while collection and network
    egress remain disabled.
-7. Check the nftables rule and UFW rules against the replacement host's actual
-   LAN interface and subnet. Adjust and review them if the hardware/network
-   differs. Install the tmpfiles rule and systemd units, then activate the
-   required host services:
+7. Rebuild firewall policy from reviewed values for the replacement host. First
+   confirm the LAN interface, IPv4 subnet, IPv6 policy and remote access path
+   from a local console or a second, independently verified Tailscale session.
+   Set `IPV6=yes` in `/etc/default/ufw` when IPv6 filtering is required; the UFW
+   rules must cover IPv6 as deliberately as IPv4. Keep the default inbound deny
+   and outbound allow policy, then add only the needed SSH/Tailscale and LAN
+   access rules. Validate with `sudo ufw show added`, `sudo ufw status verbose`
+   and `sudo nft list ruleset` before enabling or reloading either firewall.
+   Never apply the captured `wlp107s0`/`192.168.10.0/24` rule without checking
+   that it matches the replacement host. A mistaken UFW or nftables change can
+   lock out SSH and Tailscale; keep console access available and do not close
+   the verified session until reconnection succeeds. Install the tmpfiles rule
+   and systemd units, then activate the required host services:
 
        sudo systemd-tmpfiles --create /etc/tmpfiles.d/home-collector-diagnostics.conf
        sudo systemctl daemon-reload
