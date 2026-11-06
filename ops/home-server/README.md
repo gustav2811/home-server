@@ -192,15 +192,22 @@ monitoring directory on or mount either WD partition.
 
 ### Pre-deployment review
 
-Before any privileged deployment command, the owner must unlock the existing
-sudo timestamp interactively from the Mac terminal:
+Before any privileged deployment command, the owner must authenticate sudo
+inside the same persistent SSH session that will run the deployment commands.
+From the Mac terminal, open an interactive shell:
 
 ```bash
-ssh -tt home-server 'sudo -v'
+ssh -tt home-server
+# In the Lenovo shell:
+sudo -v
 ```
 
-Agent-run privileged commands then use `sudo -n`. If that fails, stop and ask
-the owner to unlock sudo; never read, request, or store the password.
+Run the privileged commands below from that same SSH shell, using `sudo -n`.
+Do not assume a sudo timestamp carries across SSH sessions. If the connection
+is closed or a new session is opened, authenticate with `sudo -v` inside that
+new session before continuing. The owner enters the password; the agent must
+never request, receive, store, or type it. If `sudo -n` fails, stop privileged
+work and ask the owner to authenticate in the active session.
 
 1. Confirm the PR and this procedure are reviewed. Record the source commit and
    the two image digests from `monitoring/compose.yaml`.
@@ -210,7 +217,7 @@ the owner to unlock sudo; never read, request, or store the password.
 3. Compare the current Home Assistant/collector states and Tailscale Serve
    routes using read-only commands. If unprivileged Docker access is denied and
    `sudo -n` is unavailable, stop privileged inspection and ask the owner to
-   unlock sudo using the step above.
+   authenticate in the same active SSH session before continuing.
 4. Confirm the `docker` group exists and that the systemd proxy service can
    join it. The Beszel agent itself must not join that group and must not mount
    the Docker socket.
@@ -325,9 +332,11 @@ Cron monitor incidents before enabling the timers.
 
 ### Deploy C2 after C1 verification and review
 
-1. Unlock sudo interactively from the owner's Mac terminal with
-   `ssh -tt home-server 'sudo -v'`. Use `sudo -n` for every privileged command
-   below; stop and ask the owner to unlock sudo again if it expires.
+1. Authenticate sudo with `sudo -v` inside the persistent deployment SSH
+   session before running any privileged command. Use `sudo -n` below from
+   that same session. If a new SSH session is opened, authenticate within it;
+   never assume sudo credentials carry across sessions. If `sudo -n` fails,
+   stop and ask the owner to authenticate in the active session.
 2. Confirm `/var/lib/home-server-monitoring` and `/opt/home-server-monitoring`
    remain on `/` using `findmnt -T /var/lib/home-server-monitoring` and
    `df -h /`. Do not inspect WD devices, mounts, contents, or the hash job.
