@@ -403,7 +403,12 @@ the root-owned C1 Beszel state.
 
    ```bash
    sudo -n apt-get install -y --no-install-recommends python3.14-venv
-   sudo -n install -d -o root -g root -m 0755 /opt/home-server-monitoring /etc/home-server-monitoring
+   sudo -n install -d -o root -g root -m 0755 /opt/home-server-monitoring
+   if sudo -n test -d /etc/home-server-monitoring; then
+     sudo -n stat -c '%A %U:%G %n' /etc/home-server-monitoring
+   else
+     sudo -n install -d -o root -g root -m 0700 /etc/home-server-monitoring
+   fi
    sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/home_server_monitor.py /opt/home-server-monitoring/home_server_monitor.py
    sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/nvme_probe.py /opt/home-server-monitoring/nvme_probe.py
    sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/kernel_health.py /opt/home-server-monitoring/kernel_health.py
@@ -432,6 +437,9 @@ the root-owned C1 Beszel state.
    sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/tmpfiles.d/home-server-monitoring.conf /etc/tmpfiles.d/home-server-monitoring.conf
    ```
 
+   The current Lenovo's `/etc/home-server-monitoring` is root-only and already
+   contains `monitoring.env`; preserve that directory's ownership, mode, and
+   contents. In particular, do not apply mode 0755 to this existing directory.
    Keep `health.env` secret-free, root-owned, and mode 0644. Its thresholds
    must agree with the observed cadence before activation. The reconciled
    baseline is only for the root controller identified in step 5. Create the

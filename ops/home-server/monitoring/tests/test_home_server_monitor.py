@@ -85,6 +85,18 @@ class HostChecksTests(unittest.TestCase):
             self.assertEqual(monitor.homeassistant_check(backup_active=False), ["homeassistant_unavailable"])
             get.assert_called_once()
 
+    def test_ha_availability_accepts_a_bounded_homepage_response(self) -> None:
+        body = b"x" * 8717
+
+        def bounded_get(port: int, path: str, limit: int) -> tuple[int, bytes]:
+            self.assertEqual((port, path), (8123, "/"))
+            if len(body) > limit:
+                raise monitor.CheckFailure("local_response_too_large")
+            return 200, body
+
+        with patch.object(monitor, "local_get", side_effect=bounded_get):
+            self.assertEqual(monitor.homeassistant_check(backup_active=False), [])
+
     def test_ha_backup_requires_success_and_fresh_verified_round_trip_unit(self) -> None:
         completed = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nActiveEnterTimestamp=n/a\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=Fri 2026-11-06 13:55:00 SAST\n", "")
         self.assertEqual(monitor.homeassistant_backup_check(NOW, lambda *a, **kw: completed), [])

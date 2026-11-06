@@ -14,7 +14,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_STATUS_BYTES = 16 * 1024
-MAX_HA_RESPONSE_BYTES = 1024
+MAX_HA_RESPONSE_BYTES = 16 * 1024
 FUTURE_TOLERANCE = timedelta(seconds=30)
 GIB = 1024**3
 MAINTENANCE_MONITOR = "home-server-maintenance"
