@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Read-only local health checks and Sentry Cron check-ins for the home server."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+MAX_STATUS_BYTES = 16 * 1024
+MAX_HA_RESPONSE_BYTES = 16 * 1024
+FUTURE_TOLERANCE = timedelta(seconds=30)
+GIB = 1024**3
+MAINTENANCE_MONITOR = "home-server-maintenance"
+MONITORS = (
+    "home-server-applications",
+    "home-server-data-freshness",
+    "home-server-backups",
+    "home-server-storage",
+    MAINTENANCE_MONITOR,
+)
+HEARTBEAT_MONITOR = "home-server-heartbeat"
+SAFE_FAILURE_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+class CheckFailure(Exception):
+    """A sanitized health failure code, safe for a Sentry tag."""
+
+    def __init__(self, code: str) -> None:
+        if not SAFE_FAILURE_CODE.fullmatch(code):
+            raise ValueError("invalid health failure code")
+        super().__init__(code)
+        self.code = code
+
+
+def int_setting(name: str, default: int, minimum: int = 1) -> int:
+    raw = os.environ.get(name)
+    try:
+        value = default if raw is None else int(raw)
+    except ValueError as exc:
+        raise CheckFailure("monitor_configuration_invalid") from exc
+    if value < minimum:
+        raise CheckFailure("monitor_configuration_invalid")
+    return value
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_timestamp(value: Any, now: datetime | None = None) -> datetime:
+    if not isinstance(value, str) or len(value) > 64:
+        raise CheckFailure("collector_timestamp_invalid")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise CheckFailure("collector_timestamp_invalid") from exc
+    if parsed.tzinfo is None:
+        raise CheckFailure("collector_timestamp_invalid")
+    parsed = parsed.astimezone(timezone.utc)
+    current = now or now_utc()
+    if parsed > current + FUTURE_TOLERANCE:
+        raise CheckFailure("collector_timestamp_in_future")
+    return parsed
+
+
+def age_seconds(value: Any, now: datetime | None = None) -> float:
+    return max(0.0, ((now or now_utc()) - parse_timestamp(value, now)).total_seconds())
+
+
+def validate_collector_status(payload: Any, now: datetime | None = None) -> dict[str, Any]:
+    """Accept only the diagnostics v1 fields used by C2."""
+    required = {"schema_version", "generated_at", "freshness", "collector", "delivery", "storage", "host_checks"}
+    collector_keys = {"version", "last_internal_tick", "latest_durable_observation_at", "last_cloud_acknowledgement_at"}
+    delivery_keys = {"pending_batches", "quarantined_batches", "oldest_pending_age_seconds"}
+    storage_keys = {"spool_bytes", "spool_utilization", "disk_free_bytes"}
+    host_check_keys = {"time_sync", "offdevice_backup", "offdevice_backup_age_seconds"}
+    if not isinstance(payload, dict) or set(payload) != required:
+        raise CheckFailure("collector_status_schema_invalid")
+    if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+        raise CheckFailure("collector_status_schema_invalid")
+    if payload["freshness"] != "current":
+        raise CheckFailure("collector_snapshot_stale")
+    for key, expected in (
+        ("collector", collector_keys),
+        ("delivery", delivery_keys),
+        ("storage", storage_keys),
+        ("host_checks", host_check_keys),
+    ):
+        if not isinstance(payload[key], dict) or set(payload[key]) != expected:
+            raise CheckFailure("collector_status_schema_invalid")
+    generated_age = age_seconds(payload["generated_at"], now)
+    if generated_age > int_setting("COLLECTOR_TICK_MAX_AGE_SECONDS", 180):
+        raise CheckFailure("collector_snapshot_stale")
+    for key in ("last_internal_tick", "latest_durable_observation_at", "last_cloud_acknowledgement_at"):
+        value = payload["collector"][key]
+        if value is not None:
+            parse_timestamp(value, now)
+    backup_age = payload["host_checks"]["offdevice_backup_age_seconds"]
+    if backup_age is not None and (type(backup_age) is not int or backup_age < 0):
+        raise CheckFailure("collector_status_schema_invalid")
+    backup_state = payload["host_checks"]["offdevice_backup"]
+    if not isinstance(backup_state, str) or backup_state not in {"verified", "failed", "unknown"}:
+        raise CheckFailure("collector_status_schema_invalid")
+    return payload
+
+
+def check_collector_data(payload: dict[str, Any], now: datetime | None = None) -> list[str]:
+    failures: list[str] = []
+    fields = (
+        ("last_internal_tick", int_setting("COLLECTOR_TICK_MAX_AGE_SECONDS", 180), "collector_tick_stale"),
+        ("latest_durable_observation_at", int_setting("COLLECTOR_OBSERVATION_MAX_AGE_SECONDS", 600), "collector_observation_stale"),
+        ("last_cloud_acknowledgement_at", int_setting("COLLECTOR_ACK_MAX_AGE_SECONDS", 900), "collector_acknowledgement_stale"),
+    )
+    for field, threshold, failure in fields:
+        timestamp = payload["collector"][field]
+        if timestamp is None or age_seconds(timestamp, now) > threshold:
+            failures.append(failure)
+    return failures
+
+
+def check_collector_backup(payload: dict[str, Any]) -> list[str]:
+    host_checks = payload["host_checks"]
+    if host_checks["offdevice_backup"] != "verified":
+        return ["collector_backup_not_verified"]
+    age = host_checks["offdevice_backup_age_seconds"]
+    if age is None or age > int_setting("BACKUP_MAX_AGE_SECONDS", 108000):
+        return ["collector_backup_stale"]
+    return []
+
+
+def local_get(port: int, path: str, limit: int, timeout: float = 3.0) -> tuple[int, bytes]:
+    """GET a fixed loopback endpoint and read at most limit + 1 bytes."""
+    if not 1 <= port <= 65535 or not path.startswith("/") or "\r" in path or "\n" in path:
+        raise CheckFailure("monitor_configuration_invalid")
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
+        response = connection.getresponse()
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise CheckFailure("local_response_too_large")
+        return response.status, body
+    except (OSError, TimeoutError, http.client.HTTPException) as exc:
+        raise CheckFailure("local_service_unavailable") from exc
+    finally:
+        connection.close()
+
+
+def fetch_collector_status(now: datetime | None = None) -> dict[str, Any]:
+    status, body = local_get(int_setting("COLLECTOR_PORT", 8765), "/v1/status", MAX_STATUS_BYTES)
+    if status != 200:
+        raise CheckFailure("collector_status_unavailable")
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CheckFailure("collector_status_invalid") from exc
+    return validate_collector_status(payload, now)
+
+
+def collector_process_check() -> list[str]:
+    try:
+        status, body = local_get(int_setting("COLLECTOR_PORT", 8765), "/healthz", 1024)
+    except CheckFailure:
+        return ["collector_process_unavailable"]
+    if status != 200 or body != b'{"status":"ok"}':
+        return ["collector_process_unavailable"]
+    return []
+
+
+def systemd_properties(unit: str, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> dict[str, str]:
+    if unit not in {"homeassistant-backup.service"}:
+        raise CheckFailure("monitor_configuration_invalid")
+    try:
+        result = runner(
+            ["/usr/bin/systemctl", "show", unit, "--property=ActiveState", "--property=ActiveEnterTimestamp", "--property=Result", "--property=ExecMainStatus", "--property=ExecMainExitTimestamp"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CheckFailure("homeassistant_backup_status_unavailable") from exc
+    if result.returncode != 0:
+        raise CheckFailure("homeassistant_backup_status_unavailable")
+    values: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            values[key] = value
+    return values
+
+
+def parse_systemd_timestamp(value: str, timezone_name: str | None = None) -> datetime:
+    match = re.fullmatch(r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: [A-Z0-9+_-]+)?", value.strip())
+    if not match:
+        raise CheckFailure("homeassistant_backup_timestamp_invalid")
+    try:
+        zone = ZoneInfo(timezone_name or os.environ.get("MONITOR_TIMEZONE", "Africa/Johannesburg"))
+        return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=zone).astimezone(timezone.utc)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise CheckFailure("homeassistant_backup_timestamp_invalid") from exc
+
+
+def homeassistant_backup_check(now: datetime | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> list[str]:
+    try:
+        values = systemd_properties("homeassistant-backup.service", runner)
+    except CheckFailure as exc:
+        return [exc.code]
+    current = now or now_utc()
+    if values.get("ActiveState") == "active":
+        try:
+            active_age = age_seconds(parse_systemd_timestamp(values.get("ActiveEnterTimestamp", "")), current)
+        except CheckFailure as exc:
+            return [exc.code]
+        if active_age > int_setting("HOMEASSISTANT_BACKUP_MAX_RUNTIME_SECONDS", 1200):
+            return ["homeassistant_backup_running_too_long"]
+        # The existing backup briefly stops Home Assistant, then waits for its
+        # HTTP endpoint before declaring success. Suppress availability only
+        # while that exact systemd service is active.
+        return []
+    if values.get("Result") != "success" or values.get("ExecMainStatus") != "0":
+        return ["homeassistant_backup_not_successful"]
+    try:
+        completed_at = parse_systemd_timestamp(values.get("ExecMainExitTimestamp", ""))
+    except CheckFailure as exc:
+        return [exc.code]
+    if (current - completed_at).total_seconds() > int_setting("BACKUP_MAX_AGE_SECONDS", 108000):
+        return ["homeassistant_backup_stale"]
+    return []
+
+
+def homeassistant_check(backup_active: bool) -> list[str]:
+    if backup_active:
+        return []
+    try:
+        status, _ = local_get(int_setting("HOMEASSISTANT_PORT", 8123), "/", MAX_HA_RESPONSE_BYTES)
+    except CheckFailure:
+        return ["homeassistant_unavailable"]
+    if status != 200:
+        return ["homeassistant_unavailable"]
+    return []
+
+
+def root_free_space_failure(statvfs: Any, min_free_percent: int | None = None, min_free_bytes: int | None = None) -> bool:
+    total = int(statvfs.f_blocks) * int(statvfs.f_frsize)
+    available = int(statvfs.f_bavail) * int(statvfs.f_frsize)
+    if total <= 0 or available < 0:
+        raise CheckFailure("root_filesystem_stats_invalid")
+    percent = (available * 100.0) / total
+    min_percent = min_free_percent if min_free_percent is not None else int_setting("ROOT_MIN_FREE_PERCENT", 15, minimum=0)
+    threshold_bytes = min_free_bytes if min_free_bytes is not None else int_setting("ROOT_MIN_FREE_BYTES", 20 * GIB, minimum=0)
+    return percent < min_percent or available < threshold_bytes
+
+
+def read_probe_state(path: Path, max_age_seconds: int, now: datetime | None = None) -> list[str]:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return ["host_health_probe_unavailable"]
+    if len(raw) > 4096:
+        return ["host_health_probe_invalid"]
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return ["host_health_probe_invalid"]
+    if not isinstance(value, dict) or set(value) != {"checked_at", "ok", "failure_codes"}:
+        return ["host_health_probe_invalid"]
+    try:
+        age = age_seconds(value["checked_at"], now)
+    except CheckFailure:
+        return ["host_health_probe_invalid"]
+    if age > max_age_seconds:
+        return ["host_health_probe_stale"]
+    if type(value["ok"]) is not bool or not isinstance(value["failure_codes"], list):
+        return ["host_health_probe_invalid"]
+    if any(not isinstance(code, str) or not SAFE_FAILURE_CODE.fullmatch(code) for code in value["failure_codes"]):
+        return ["host_health_probe_invalid"]
+    return [] if value["ok"] and not value["failure_codes"] else list(value["failure_codes"] or ["host_health_probe_failed"])
+
+
+def perform_health_checks(now: datetime | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run, statvfs: Callable[[str], Any] = os.statvfs, probe_dir: Path = Path("/run/home-server-monitoring"), maintenance_path: Path | None = None) -> dict[str, list[str]]:
+    """Collect bounded checks without invoking Docker or reading any disk device."""
+    try:
+        backup_state = systemd_properties("homeassistant-backup.service", runner)
+    except CheckFailure:
+        backup_state = {}
+    backup_active = backup_state.get("ActiveState") == "active"
+    applications = collector_process_check() + homeassistant_check(backup_active)
+    data_failures: list[str] = []
+    backup_failures: list[str] = []
+    try:
+        payload = fetch_collector_status(now)
+        data_failures.extend(check_collector_data(payload, now))
+        backup_failures.extend(check_collector_backup(payload))
+    except CheckFailure as exc:
+        data_failures.append(exc.code)
+        backup_failures.append("collector_backup_status_unavailable")
+    backup_failures.extend(homeassistant_backup_check(now, runner))
+    storage_failures: list[str] = []
+    try:
+        if root_free_space_failure(statvfs("/")):
+            storage_failures.append("root_filesystem_free_space_low")
+    except (OSError, CheckFailure):
+        storage_failures.append("root_filesystem_stats_unavailable")
+    storage_failures.extend(read_probe_state(probe_dir / "nvme-health.json", int_setting("NVME_STATUS_MAX_AGE_SECONDS", 900), now))
+    storage_failures.extend(read_probe_state(probe_dir / "kernel-health.json", int_setting("KERNEL_STATUS_MAX_AGE_SECONDS", 900), now))
+    return {
+        "home-server-applications": sorted(set(applications)),
+        "home-server-data-freshness": sorted(set(data_failures)),
+        "home-server-backups": sorted(set(backup_failures)),
+        "home-server-storage": sorted(set(storage_failures)),
+        MAINTENANCE_MONITOR: maintenance_state_failures(maintenance_path, now),
+    }
+
+
+def monitor_config() -> dict[str, Any]:
+    interval = int_setting("MONITOR_INTERVAL_SECONDS", 300)
+    if interval % 60:
+        raise CheckFailure("monitor_configuration_invalid")
+    return {
+        "schedule": {"type": "interval", "value": interval // 60, "unit": "minute"},
+        "timezone": os.environ.get("MONITOR_TIMEZONE", "Africa/Johannesburg"),
+        "checkin_margin": int_setting("MONITOR_CHECKIN_MARGIN_MINUTES", 3),
+        "max_runtime": int_setting("MONITOR_MAX_RUNTIME_MINUTES", 2),
+        "failure_issue_threshold": int_setting("MONITOR_FAILURE_ISSUE_THRESHOLD", 2),
+        "recovery_threshold": int_setting("MONITOR_RECOVERY_THRESHOLD", 1),
+    }
+
+
+def load_sentry() -> Any:
+    try:
+        path = Path(os.environ.get("SENTRY_DSN_FILE", ""))
+        dsn = path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as exc:
+        raise CheckFailure("sentry_credential_unavailable") from exc
+    if len(dsn) > 4096 or not dsn.startswith("https://"):
+        raise CheckFailure("sentry_credential_invalid")
+    try:
+        import sentry_sdk
+        sentry_sdk.init(
+            dsn=dsn,
+            environment=os.environ.get("SENTRY_ENVIRONMENT", "production"),
+            send_default_pii=False,
+            default_integrations=False,
+            traces_sample_rate=0.0,
+            shutdown_timeout=5,
+        )
+    except Exception as exc:
+        # Never include the SDK exception: it can contain DSN or endpoint data.
+        raise CheckFailure("sentry_initialization_failed") from exc
+    return sentry_sdk
+
+
+def submit_checkin(sentry_sdk: Any, slug: str, failures: list[str], config: dict[str, Any] | None = None) -> bool:
+    safe_failures = sorted({code for code in failures if SAFE_FAILURE_CODE.fullmatch(code)})
+    sentry_sdk.set_tag("home_server_monitor", slug)
+    sentry_sdk.set_tag("failure_codes", ",".join(safe_failures)[:180] if safe_failures else "none")
+    try:
+        checkin_id = capture_checkin(
+            sentry_sdk,
+            monitor_slug=slug,
+            status="error" if safe_failures else "ok",
+            monitor_config=config,
+        )
+        sentry_sdk.flush(timeout=5)
+    except Exception as exc:
+        raise CheckFailure("sentry_checkin_failed") from exc
+    if checkin_id is None:
+        raise CheckFailure("sentry_checkin_failed")
+    return not safe_failures
+
+
+def capture_checkin(sentry_sdk: Any, **kwargs: Any) -> str | None:
+    """Call the SDK's supported Cron API without requiring a top-level alias."""
+    capture = getattr(sentry_sdk, "capture_checkin", None)
+    if capture is None:
+        from sentry_sdk.crons import capture_checkin as capture
+    return capture(**kwargs)
+
+
+def maintenance_state_path() -> Path:
+    return Path(os.environ.get("STATE_DIRECTORY", "/var/lib/home-server-monitoring-c2")) / "maintenance-checkin.json"
+
+
+def read_maintenance_state(path: Path, now: datetime | None = None) -> dict[str, str]:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise CheckFailure("maintenance_checkin_missing") from exc
+    except OSError as exc:
+        raise CheckFailure("maintenance_state_unavailable") from exc
+    if len(raw) > 4096:
+        raise CheckFailure("maintenance_state_invalid")
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CheckFailure("maintenance_state_invalid") from exc
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"started_at", "status"}
+        or not isinstance(value["status"], str)
+        or value["status"] not in {"in_progress", "aborted"}
+    ):
+        raise CheckFailure("maintenance_state_invalid")
+    try:
+        started_at = parse_timestamp(value["started_at"], now)
+    except CheckFailure as exc:
+        raise CheckFailure("maintenance_state_invalid") from exc
+    return {"started_at": started_at.isoformat(), "status": value["status"]}
+
+
+def write_maintenance_state(path: Path, started_at: str, status: str) -> None:
+    if not isinstance(status, str) or status not in {"in_progress", "aborted"}:
+        raise CheckFailure("maintenance_state_invalid")
+    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    temp = path.with_suffix(f".tmp-{os.getpid()}")
+    try:
+        temp.write_text(json.dumps({"started_at": started_at, "status": status}, separators=(",", ":")), encoding="utf-8")
+        temp.chmod(0o600)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def maintenance_state_failures(path: Path | None = None, now: datetime | None = None) -> list[str]:
+    state_path = path or maintenance_state_path()
+    try:
+        state = read_maintenance_state(state_path, now)
+    except CheckFailure as exc:
+        return [] if exc.code == "maintenance_checkin_missing" else [exc.code]
+    if state["status"] == "aborted":
+        return ["maintenance_aborted"]
+    try:
+        age = age_seconds(state["started_at"], now)
+        max_runtime = int_setting("MAINTENANCE_MAX_RUNTIME_SECONDS", 21600)
+    except CheckFailure as exc:
+        return [exc.code]
+    return ["maintenance_window_expired"] if age > max_runtime else []
+
+
+def maintenance_start() -> int:
+    path = maintenance_state_path()
+    if path.exists():
+        raise CheckFailure("maintenance_checkin_already_open")
+    write_maintenance_state(path, now_utc().isoformat(), "in_progress")
+    return 0
+
+
+def maintenance_finish(check_success: bool) -> int:
+    path = maintenance_state_path()
+    state = read_maintenance_state(path)
+    if not check_success:
+        write_maintenance_state(path, state["started_at"], "aborted")
+        return 0
+    try:
+        results = perform_health_checks()
+    except Exception as exc:
+        write_maintenance_state(path, state["started_at"], "aborted")
+        raise CheckFailure("maintenance_post_checks_failed") from exc
+    failures = sorted({code for slug, codes in results.items() if slug != MAINTENANCE_MONITOR for code in codes})
+    if failures:
+        write_maintenance_state(path, state["started_at"], "aborted")
+        raise CheckFailure("maintenance_post_checks_failed")
+    path.unlink(missing_ok=True)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["heartbeat"]:
+        sentry_sdk = load_sentry()
+        submit_checkin(sentry_sdk, HEARTBEAT_MONITOR, [], monitor_config())
+        return 0
+    if args == ["check"]:
+        sentry_sdk = load_sentry()
+        results = perform_health_checks()
+        ok = True
+        for slug, failures in results.items():
+            if not submit_checkin(sentry_sdk, slug, failures, monitor_config()):
+                ok = False
+                print(f"{slug}: {','.join(failures)}", file=sys.stderr)
+        return 0 if ok else 1
+    if args == ["maintenance-start"]:
+        return maintenance_start()
+    if args == ["maintenance-complete"]:
+        return maintenance_finish(True)
+    if args == ["maintenance-abort"]:
+        return maintenance_finish(False)
+    print("usage: home_server_monitor.py {heartbeat|check|maintenance-start|maintenance-complete|maintenance-abort}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except CheckFailure as exc:
+        print(exc.code, file=sys.stderr)
+        raise SystemExit(1)

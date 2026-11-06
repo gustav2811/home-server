@@ -192,56 +192,65 @@ post-migration maintenance follow-up is complete.
 
 **Outcome:** The owner can tell whether services are working, data is fresh, backups are recent, and the host recovered after maintenance.
 
-**Work map:**
+Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Beszel's native dashboard working privately, with host and per-container metrics. **C2 adds application checks and Sentry alerting** after C1 has been reviewed and verified. Do not make production changes until the implementation PR and deployment procedure have been reviewed.
 
-- Add lightweight host and container visibility with Beszel.
-- Monitor meaningful signals: Home Assistant availability, telemetry observation freshness and cloud acknowledgements, unhealthy/restarting containers, backup freshness, disk capacity and health, and reboot completion.
-- Monitor NVMe health: alert if `media_errors` becomes nonzero or increases,
-  `critical_warning` becomes nonzero, or available spare approaches the
-  controller-reported threshold (currently 10%). Track the lifetime
-  `num_err_log_entries` counter and investigate increases without alerting on
-  its existing 13,565 value. Watch kernel logs for NVMe timeouts, controller
-  resets, and I/O errors. Track `unsafe_shutdowns` as a trend; the current count
-  of 62 alone does not establish damage.
-- Add a basic dashboard or status view for the signals that matter; Homepage is an optional private entry point, not a prerequisite.
-- Add an external heartbeat for host-wide outages that local monitoring cannot report. Send success only after the monitored job or reboot recovery has actually completed.
-- Choose notification channels and thresholds that are actionable and avoid noisy alerts.
+#### C1 — Beszel observability
 
-#### Server observability — Beszel
-
-**Objective:** Add a lightweight, read-only monitoring dashboard to the Lenovo home server, providing at-a-glance visibility into host health, Docker containers, and resource usage.
+**Objective:** Provide private, lightweight host and container visibility using Beszel's native interface.
 
 **Implementation:**
 
-- Deploy Beszel using Docker Compose, with configuration version-controlled in Git.
-- Monitor CPU, RAM, temperatures, disk usage, network activity, and individual Docker container metrics.
-- Expose Beszel privately through the existing Tailscale Serve setup:
-  - **URL:** `https://home-server.tail26188d.ts.net:8443`
-  - **Backend:** `127.0.0.1:8090`
-- Preserve existing Home Assistant (HTTPS 443) and TCP (8766) routes.
-- Keep Beszel authentication enabled.
-- Optionally surface key server-health metrics in Home Assistant.
+- Keep Beszel in its own Compose project under `ops/home-server/`; persist Hub and agent data on the internal SSD.
+- Show host CPU, memory, temperature, root-filesystem capacity, network activity and history, plus per-container CPU, memory, network and state. Use the Beszel interface's native system, history and alert views at first.
+- Bind the Hub to `127.0.0.1:8090`; use the intended private URL `https://home-server.tail26188d.ts.net:8443` only after its Serve route is separately coordinated. Preserve the current Home Assistant HTTPS `443` and diagnostics TCP `8766` routes.
+- Prefer an outbound, mutually authenticated agent WebSocket to `http://127.0.0.1:8090`. Beszel's local Unix-socket setup is supported, but it is designed for Hub-to-agent communication; the host-network agent needs no inbound listener when `DISABLE_SSH=true`. The local WebSocket therefore avoids a second shared socket and an agent listener.
+- Do not mount `/var/run/docker.sock` into Beszel. A local proxy exposes exact read-only Docker API calls: `GET /version`, sanitized `GET /info` (return only `OperatingSystem` and `KernelVersion`), `GET /containers/json`, and `GET /containers/{id}/stats?stream=0&one-shot=1`. Reject all other paths and all non-GET methods. Automated tests exercise the proxy against a fake Docker Unix socket and a digest-pinned agent and assert denied requests never reach it.
+- Keep Docker container details/logs disabled in the Hub. The agent gets no Docker socket, write API, `CAP_SYS_ADMIN`, or privileged mode. Do not enable SMART probing in the agent.
+- Pin the Hub and agent to reviewed image digests. Set conservative memory/CPU limits and keep all Beszel history on the internal SSD.
 
-**Guardrails:**
+**Dashboard direction:** The supplied references inform a future integration: a compact health summary, a readable service grid, and a few useful trends. Do not build that custom layout in C1. Use Beszel's native interface initially; consider integrating a focused status view only after C2 establishes the application signals and data model.
 
-- Read-only observability; do not grant Docker administration capabilities.
-- No public internet exposure or unnecessary privileged access.
-- Keep resource overhead low on the 8 GB Lenovo.
-- Do not disrupt existing Home Assistant or telemetry services.
+**C1 guardrails:** No public exposure, no Tailscale Serve edits before coordination, no WD mounts or filesystem monitoring, no SMART access in the general agent, and no changes to Home Assistant or collector configuration. Keep the existing services and routes byte-for-byte unchanged. Add a regression check that compares those protected files with the PR base.
 
-**Future expansion:** Add Uptime Kuma for service availability and alerts, plus application-level monitoring for backup freshness and telemetry delivery.
+**C1 acceptance criteria:**
 
-**Success criteria:** A private dashboard is accessible over Tailscale and shows current and historical server metrics, individual container resource usage, and useful health indicators without changing existing service behavior.
+- Beszel is available only through the coordinated private path and requires authentication.
+- The native dashboard shows current and historical host metrics and per-container resource use.
+- The agent connects outbound and has no inbound listener; the Hub and agent do not mount the Docker socket.
+- Proxy tests demonstrate the exact permitted API methods and endpoints and reject inspect, logs, archive/export, exec, lifecycle, and all write methods.
+- A local integration test runs the actual digest-pinned Beszel agent against a disposable Docker API fixture and fails if it requests an endpoint outside the tested allowlist; do not add routes without reviewing the observed request.
+- After deployment, compare Beszel's reported root filesystem total and available capacity with `df -h /`; the agent must report the Lenovo root filesystem rather than its container overlay.
+- Regression tests show Home Assistant Compose/systemd, collector Compose/systemd, firewall rules, and the recorded Tailscale routes are unchanged.
+- Hub and agent persistent data reside on the internal SSD; no WD partition, mount, or hash job is accessed.
 
-**Acceptance criteria:**
+#### C2 — Application health checks and Sentry alerts
 
-- A stopped collector and stale telemetry are detected as distinct failures and produce actionable notifications.
-- Backup freshness and critical host/service health are visible.
-- NVMe SMART and kernel health signals are monitored with alerts based on
-  media errors, critical warnings, available-spare threshold, counter increases,
-  timeouts, resets, and I/O errors.
-- A host-wide outage or missed maintenance completion is detectable through an external heartbeat independent of the Lenovo.
-- Beszel provides private, read-only host and per-container monitoring without disrupting existing routes or services.
+**Objective:** Alert through the existing Sentry/email route when an application stops working, telemetry becomes stale, a verified backup ages out, NVMe health worsens, or maintenance recovery fails.
+
+**Work map:**
+
+- Probe Home Assistant with a bounded read-only local HTTP request. Suppress its expected brief availability gap only while the existing Home Assistant backup service is active.
+- Read the collector's documented read-only diagnostics endpoint. Report collector process/tick health separately from latest durable observation freshness and cloud acknowledgement freshness, so a stopped collector and stale data produce distinct alerts.
+- Check collector backup verification and Home Assistant backup job success/freshness. A backup is successful only after its existing encrypted R2 round trip is verified; do not run or change either backup job to test the monitor.
+- Check disk free space for `/` only. Query SMART only for the explicitly identified internal NVMe device through a separate, narrowly sandboxed systemd check; never grant SMART capabilities to the Beszel agent. Alert on media errors or critical warnings, spare at/below the controller threshold, new error-log entries, and new kernel timeouts/resets/I/O errors. Establish the current error-log and unsafe-shutdown counters as baselines, then alert only on increases.
+- Send a host heartbeat directly from a separate host timer to a Sentry Cron monitor. It must not depend on the collector, Home Assistant, Docker container health, or collector diagnostics. Use distinct Sentry monitors for application/data/backup health. The existing Sentry email route is the notification destination.
+- Provide start/completion check-ins for monitored maintenance. Send `ok` only after the job's post-run or post-reboot checks pass; a missed heartbeat or unfinished check-in must remain visible in Sentry.
+- Use configurable initial thresholds: collector tick 3 minutes, observation age 10 minutes, cloud acknowledgement age 15 minutes, backup age 30 hours, and root free space below 15% or 20 GiB. Confirm against normal host cadence before enabling alerts; use a two-failure threshold for transient checks.
+
+**C2 acceptance criteria:**
+
+- Collector availability, observation freshness, cloud acknowledgement, and backup freshness are independently visible and actionable.
+- Host-wide outage detection remains live when the collector is stopped.
+- NVMe and kernel health signals use the current baseline and query only the internal NVMe device.
+- A successful maintenance completion is sent only after post-run checks pass; Sentry reports a host that does not return or a check-in that times out.
+- Alerts reach the existing Sentry/email destination without adding a second notification provider by default.
+
+Homepage and any custom dashboard integration are optional future work, not C1/C2 prerequisites.
+
+**Implementation status:** C1/C2 IaC and deployment procedures are prepared on
+the Section C feature branch. No production services, Sentry monitors, or
+Tailscale routes have been changed. Deploy the minimal C1 stage first, and
+enable C2 only after C1 and the implementation/deployment review are complete.
 
 ### D. Controlled maintenance and updates
 

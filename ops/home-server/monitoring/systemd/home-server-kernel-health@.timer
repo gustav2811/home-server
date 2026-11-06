@@ -1,0 +1,12 @@
+[Unit]
+Description=Check recent kernel errors for the configured root NVMe controller every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=15s
+Unit=home-server-kernel-health@%i.service
+
+[Install]
+WantedBy=timers.target
