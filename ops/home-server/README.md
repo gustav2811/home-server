@@ -163,6 +163,110 @@ On the active Lenovo, compare files read-only and stop on any difference.
 | tmpfiles.d/home-collector-diagnostics.conf | /etc/tmpfiles.d/home-collector-diagnostics.conf | root:root 0644 |
 | nftables/homeassistant.nft | /etc/nftables.d/homeassistant.nft | root:root 0644 |
 
+## Section C1 — Beszel deployment procedure
+
+This is a proposed, review-gated addition for the active Lenovo. It is not
+permission to install or deploy before the implementation PR and this procedure
+have been reviewed. C1 adds only the dedicated monitoring project and its
+loopback Docker API proxy. C2 application checks and Sentry monitors are a
+separate follow-up.
+
+### Install map
+
+| Source | Destination | Owner and mode |
+| --- | --- | --- |
+| `monitoring/compose.yaml` | `/opt/home-server-monitoring/compose.yaml` | root:root 0644 |
+| `monitoring/env/monitoring.env.example`, after provisioning Beszel key/token | `/etc/home-server-monitoring/monitoring.env` | root:root 0600 |
+| `monitoring/docker_socket_proxy.py` | `/opt/home-server-monitoring/docker_socket_proxy.py` | root:root 0644 |
+| `monitoring/systemd/home-server-docker-api-proxy.service` | `/etc/systemd/system/home-server-docker-api-proxy.service` | root:root 0644 |
+| `monitoring/sysusers.d/home-server-docker-proxy.conf` | `/etc/sysusers.d/home-server-docker-proxy.conf` | root:root 0644 |
+| Beszel Hub and agent state | `/var/lib/home-server-monitoring/beszel/{hub,agent}` | root:root 0750 |
+
+The env file must contain the Beszel agent's public key and token. Keep it
+outside Git and do not print it in logs or chat. The Beszel Hub database and
+agent state are bind-mounted under `/var/lib/home-server-monitoring`, which is
+on the internal root SSD according to the host baseline. Do not create any
+monitoring directory on or mount either WD partition.
+
+### Pre-deployment review
+
+1. Confirm the PR and this procedure are reviewed. Record the source commit and
+   the two image digests from `monitoring/compose.yaml`.
+2. From the current host baseline, confirm the monitoring data path remains on
+   `/`. Read-only checks may use `findmnt -no SOURCE,FSTYPE /` and `df -h /`;
+   do not inspect WD devices, mounts, contents, or the running hash job.
+3. Compare the current Home Assistant/collector states and Tailscale Serve
+   routes using read-only commands. If unprivileged Docker access is denied and
+   `sudo -n` is unavailable, stop privileged inspection and ask the owner to
+   unlock sudo.
+4. Confirm the `docker` group exists and that the systemd proxy service can
+   join it. The Beszel agent itself must not join that group and must not mount
+   the Docker socket.
+5. Check whether the intended `8443` Serve route already exists. The recorded
+   baseline had only HTTPS `443` to Home Assistant and TCP `8766` to collector
+   diagnostics. Do not change shared Serve configuration during the C1 install
+   without separate owner coordination. Preserve `443` and `8766` exactly.
+
+### Deploy C1 after review
+
+1. Install the proxy script, systemd unit and sysusers entry from the install
+   map. Run `systemd-sysusers` for the new proxy user. Create
+   `/opt/home-server-monitoring` root-owned and
+   `/var/lib/home-server-monitoring/beszel` root-owned with mode `0750` on the
+   internal SSD.
+2. Install the env template as
+   `/etc/home-server-monitoring/monitoring.env`, mode `0600`. Its agent key and
+   token placeholders are inert until the agent container is started.
+3. Start only the Hub with absolute paths:
+
+   ```bash
+   sudo -n docker compose -p home-server-monitoring \
+     -f /opt/home-server-monitoring/compose.yaml \
+     --env-file /etc/home-server-monitoring/monitoring.env up -d beszel-hub
+   ```
+
+   To complete first-user setup without changing Tailscale Serve, open an SSH
+   tunnel from the owner's Mac with
+   `ssh -N -L 18090:127.0.0.1:8090 home-server`, then browse to
+   `http://127.0.0.1:18090`. Create the initial Hub account and add the system
+   to obtain its public key and token. Put those values directly into the
+   root-only env file; do not pass them in shell arguments or logs.
+4. Install the proxy, reload systemd definitions, and start only
+   `home-server-docker-api-proxy.service`. Do not restart Docker. Check the
+   proxy locally with the allowed `GET /version`; verify a denied route such as
+   `GET /containers/<id>/logs` returns `403` and does not reach Docker.
+5. Start only the agent with absolute paths:
+
+   ```bash
+   sudo -n docker compose -p home-server-monitoring \
+     -f /opt/home-server-monitoring/compose.yaml \
+     --env-file /etc/home-server-monitoring/monitoring.env up -d beszel-agent
+   ```
+
+   The project defines only `beszel-hub` and `beszel-agent`. Do not run `down`
+   or `up` against the Home Assistant or collector projects.
+6. Confirm the Hub answers on `127.0.0.1:8090` with authentication enabled,
+   the agent is connected over WebSocket, and host/container metrics arrive.
+   Confirm the agent has no listening port and neither Beszel container has a
+   Docker socket mount or SMART capability.
+7. Add the `8443` Tailscale Serve route only after owner coordination and only
+   if the current route state confirms it is absent. Re-read Serve status and
+   verify the existing `443` and `8766` routes are unchanged.
+8. Check `systemctl --failed`, the new project status, Home Assistant, collector
+   health and fresh telemetry/cloud acknowledgements, available memory, and
+   `df -h /`. Use read-only, non-intensive checks. Report any condition that
+   could affect the WD migration in the task chat. Do not run disk tests or
+   inspect the archive.
+
+### Rollback
+
+Stop only the new Beszel project with its absolute Compose path, then disable
+and stop `home-server-docker-api-proxy.service`. Leave
+`/var/lib/home-server-monitoring` intact so history can be reviewed or restored.
+Remove a Tailscale route only if C1 added it and after coordinating; never remove
+or rewrite the existing Home Assistant `443` or diagnostics `8766` routes.
+Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
+
 The diagnostics service also requires the system account and private group
 home-collector-diagnostics with no home directory or login shell. Its tmpfiles
 rule creates the runtime directory before Compose mounts it. Recreate the

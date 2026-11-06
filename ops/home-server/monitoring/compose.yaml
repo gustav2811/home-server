@@ -1,0 +1,75 @@
+name: home-server-monitoring
+
+services:
+  beszel-hub:
+    # Beszel 0.21.1 multi-architecture image index digest.
+    image: docker.io/henrygd/beszel@sha256:8514a69d9bbbcb74f371a3205561ee231fc0289739cea64e8131f341d695b770
+    platform: linux/amd64
+    container_name: home-server-beszel-hub
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      APP_URL: ${BESZEL_APP_URL:?set BESZEL_APP_URL in monitoring.env}
+      CHECK_UPDATES: "false"
+      CONTAINER_DETAILS: "false"
+      DISABLE_PASSWORD_AUTH: "false"
+      DISABLE_SSH: "true"
+    volumes:
+      - /var/lib/home-server-monitoring/beszel/hub:/beszel_data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: "0.25"
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://127.0.0.1:8090"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  beszel-agent:
+    # Beszel 0.21.1 multi-architecture image index digest.
+    image: docker.io/henrygd/beszel-agent@sha256:cb6868012964d7a68debaa2c84bb72285e5f08531e81f506bd4c493bf052e41c
+    platform: linux/amd64
+    container_name: home-server-beszel-agent
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      DISABLE_SSH: "true"
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      DOCKER_IMAGE_CHECK: "false"
+      FILESYSTEM: /
+      HUB_URL: http://127.0.0.1:8090
+      KEY: ${BESZEL_AGENT_KEY:?set BESZEL_AGENT_KEY in monitoring.env}
+      SMART_DEVICES: ""
+      TOKEN: ${BESZEL_AGENT_TOKEN:?set BESZEL_AGENT_TOKEN in monitoring.env}
+    volumes:
+      - /var/lib/home-server-monitoring/beszel/agent:/var/lib/beszel-agent
+      - /sys:/sys:ro
+      - /etc/hostname:/etc/hostname:ro
+      - /etc/os-release:/etc/os-release:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: "0.25"
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
