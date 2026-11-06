@@ -1,9 +1,9 @@
 # Section C — Monitoring and actionable alerts
 
-**Status:** C1 implementation prepared on a fresh feature branch from current
-`origin/master` (`1d0a11406ffe619ce1271da8b3011e9ecccbade8`). No Lenovo
-deployment, systemd change, Docker change, or Tailscale route change has been
-made. C2 remains a separately staged follow-up.
+**Status:** C1 IaC is prepared on a fresh feature branch from current
+`origin/master` (`1d0a11406ffe619ce1271da8b3011e9ecccbade8`). C2 is a planned
+follow-up after C1 is verified. No Lenovo deployment, systemd change, Docker
+change, Sentry event, or Tailscale route change has been made.
 
 ## Delivery split
 
@@ -11,8 +11,8 @@ made. C2 remains a separately staged follow-up.
 
 Deliver the smallest useful monitoring deployment first: Beszel Hub and agent,
 host and per-container metrics, persistent state on the internal SSD, and a
-bounded Docker API proxy. Use Beszel's native authenticated dashboard. The
-Hub listens only on `127.0.0.1:8090`; its planned private URL is
+bounded Docker API proxy. Use Beszel's native authenticated dashboard. The Hub
+listens only on `127.0.0.1:8090`; its planned private URL is
 `https://home-server.tail26188d.ts.net:8443` after a separately coordinated
 Tailscale Serve change.
 
@@ -34,77 +34,100 @@ The proxy is a small systemd service bound to `127.0.0.1:2375`. It connects to
 forwards these exact Beszel requests:
 
 - `GET /version`
+- `GET /info` with only `OperatingSystem` and `KernelVersion` returned to the agent
 - `GET /containers/json` with no query string
 - `GET /containers/{12-64 hex ID}/stats?stream=0&one-shot=1`
 
 Every other path and every non-GET method is rejected before the Docker socket
 is contacted. Container inspect, logs, archives, exec, events, and lifecycle
-endpoints are blocked. Tests run the proxy against a fake Unix socket, assert
-that only the allowlisted requests reach it, and verify the rejected requests
-never do. The C1 compose contract test also checks loopback binding,
-authentication, disabled SMART, image digests, and the absence of a Docker
-socket mount or privileged capability.
+endpoints are blocked. The Docker `/info` response is reduced to the two fields
+the pinned agent uses for its host summary; daemon labels, IDs, plugins, and
+other metadata are discarded. Unit tests use a fake Docker Unix socket, assert
+the allowed requests reach it, and verify rejected requests do not. An opt-in
+integration test runs the digest-pinned Beszel agent against the same proxy and
+a disposable Docker API fixture; it fails on any unexpected denied request.
+The Compose contract checks loopback binding, authentication, disabled SMART,
+image digests, and the absence of a Docker socket mount or privileged
+capability.
 
-### C2 — Application health and Sentry alerting (follow-up)
+Beszel uses `/var/lib/beszel-agent`, the agent's existing bind mount on the
+internal root filesystem, for filesystem metrics. That gives `statfs` the
+Lenovo's root filesystem capacity without mounting the host root or nested WD
+mounts into the container. Deployment must compare dashboard capacity to
+`df -h /` and confirm the source matches `/` before calling C1 complete.
 
-Add version-controlled read-only host checks and Sentry Cron monitors. Read the
-collector's bounded diagnostics endpoint instead of running `docker exec`.
-Keep these statuses separate:
+### C2 — Application health and Sentry alerting (second deployment stage)
+
+Version-controlled checks read the collector's bounded diagnostics endpoint
+instead of running `docker exec`. Separate Sentry monitors cover applications,
+data freshness, backups, storage, and host heartbeat. The monitored signals are:
 
 - collector diagnostics endpoint/process and internal tick;
 - latest durable observation;
 - latest cloud acknowledgement;
 - collector offsite-backup verification and age;
 - Home Assistant availability and its last successful verified backup;
-- root filesystem free space and internal NVMe health.
+- root filesystem free space and internal NVMe/kernel health.
 
-A separate host heartbeat timer reports directly to the existing Sentry/email
-route. It does not read collector diagnostics or depend on collector
-availability. Backup success is reported only after the existing encrypted R2
-round-trip verification completes. Maintenance success is reported only after
-the job's post-run or post-reboot checks pass.
+The host heartbeat timer sends a check-in directly to Sentry without reading
+collector diagnostics or depending on collector, Home Assistant, or Docker.
+Scheduled checks use a two-failure issue threshold. The existing Sentry DSN is
+passed to the unprivileged service through systemd `LoadCredential`; no Sentry
+token or DSN enters Git or a process argument. Do not send real check-ins or
+alter Sentry routing during implementation. Confirm the existing email route
+before enabling the timers.
 
-Initial thresholds for review are: collector internal tick 3 minutes,
-observation age 10 minutes, cloud acknowledgement age 15 minutes, backup age 30
-hours, and root free space below 15% or 20 GiB. Use a two-failure threshold for
-transient checks. Confirm these against observed normal cadence before enabling
-the monitors. Any NVMe probe is a separate, restricted systemd unit targeting
-only the explicitly identified internal NVMe device. It must baseline the
-existing error-log counter and unsafe-shutdown count; never alert on the known
-historical values alone. If the privilege/device boundary cannot be kept
-narrow, defer SMART monitoring and report the acceptance gap.
+Collector backup health comes from the diagnostics snapshot, which is marked
+verified only after the existing encrypted R2 copy is downloaded and compared.
+Home Assistant backup freshness uses the existing systemd service's successful
+exit and its round-trip verification behavior. The checker suppresses the
+short HA HTTP outage only while that service is active. Maintenance start
+creates an in-progress check-in stored on the internal SSD; completion runs
+the same post-run checks and sends `ok` only if every check passes. The open
+check-in has a six-hour maximum runtime and remains visible if the host does
+not return.
 
-## Dashboard direction
+Initial thresholds are collector tick 3 minutes, observation age 10 minutes,
+cloud acknowledgement age 15 minutes, backup age 30 hours, and root free space
+below 15% or 20 GiB. These must be checked against normal cadence before
+enabling alerts.
+
+The SMART probe is a separate, narrowly sandboxed systemd template with a
+closed device policy, one read-only device allowlist entry, and `CAP_SYS_ADMIN`
+only in that isolated probe. It first resolves `/`'s backing block-device
+sysfs path and refuses to call `smartctl` unless the selected controller
+matches. The sample baseline records zero media errors, the historical 13,565
+error-log entries, and 62 unsafe shutdowns. A deployment must reconcile those
+values with the current controller before enabling its timer. Kernel checks
+read only the recent journal window filtered to that same controller. If the
+privilege or device boundary cannot be kept narrow, defer SMART monitoring and
+report the acceptance gap. The general Beszel agent retains `SMART_DEVICES=""`
+and receives no SMART capability.
+
+### Dashboard direction
 
 The supplied screenshots are references for a later integration: a concise
-health summary, readable service state rows, and a few useful trend views. They
-are not a request to reproduce a dense all-in-one dashboard. C1 uses the native
-Beszel interface. A custom status page or broader household dashboard is future
-work after C2 defines stable health fields and thresholds.
+health summary, readable service rows, and a few useful trend views. C1 uses
+Beszel's native interface; a custom frontend is future work after C2 defines
+stable health fields and thresholds.
 
-At a glance in C1, Beszel provides current and historical host CPU, memory,
-temperature, filesystem capacity, network, and per-container CPU, memory,
-network, and status. C2 adds the distinctions Beszel cannot infer from process
-metrics alone: collector tick vs observation freshness vs cloud acknowledgement,
-verified backup age, and NVMe/kernel alert state. C2 reports these through the
-existing Sentry/email route; it does not add a second alert provider.
+At a glance, C1 provides current and historical host CPU, memory, temperature,
+filesystem capacity, and network, plus per-container CPU, memory, network, and
+state. C2 adds collector tick vs observation freshness vs cloud
+acknowledgement, verified backup age, and NVMe/kernel alert state through the
+existing Sentry/email route. It does not add a second alert provider.
 
 ## Files and IaC boundaries
 
-C1 source is under `ops/home-server/monitoring/`:
+C1 source is under `ops/home-server/monitoring/`: `compose.yaml`, the
+sanitized env example, `docker_socket_proxy.py`, the proxy systemd unit,
+`sysusers.d/`, and local/opt-in integration tests. This PR is limited to that
+working Beszel slice plus the product plan and C1 runbook.
 
-- `compose.yaml` defines the isolated Hub and agent.
-- `env/monitoring.env.example` is a sanitized template for the root-only host
-  environment file.
-- `docker_socket_proxy.py` and its systemd unit expose the narrow GET-only
-  Docker API.
-- `sysusers.d/` creates the proxy service account.
-- `tests/` exercises the actual proxy method/path allowlist and checks the C1
-  Compose contract and protected-file isolation.
-
-C2 will add its health scripts, Sentry monitor definitions/sync procedure,
-systemd units/timers, root-only secret-file instructions, and alert/recovery
-checks in a follow-up. No Sentry credential or live token belongs in Git.
+C2's planned scope is in this document and the product map. A follow-up PR will
+own its scripts, timers, tests, and deployment/rollback procedure after C1 has
+been deployed and verified. No Sentry credential, live token, SMART capture,
+or diagnostics capture belongs in Git.
 
 ## Work sequence
 
@@ -116,28 +139,32 @@ checks in a follow-up. No Sentry credential or live token belongs in Git.
    available. Container state could not be read because `sudo -n` required
    unlock; privileged inspection stopped there. WD partitions/mounts and the
    hash job were not inspected.
-2. **Build C1 in Git.** Keep its own Compose project and proxy service. Do not
-   alter Home Assistant, collector, Docker, or Tailscale configuration. Pin
-   reviewed images and persist only on the internal SSD.
-3. **Validate and review the implementation PR.** Run the lightweight local
-   proxy and Compose contract tests plus the protected-file regression check.
-   Review the exact deployment and rollback commands. No service is deployed
-   before both the PR and deployment procedure are reviewed.
-4. **Coordinate private exposure.** If the `8443` Tailscale Serve route is
-   still absent, coordinate that shared network change separately. Preserve the
-   existing `443` and `8766` routes exactly; do not change them as part of C1.
-5. **Deploy C1 only after review.** Install the proxy service, create the
-   internal-SSD data directories, and start only the dedicated
-   `home-server-monitoring` Compose project. Do not restart Docker, Home
-   Assistant, Tailscale, or the collector.
-6. **Verify after C1 deployment.** Check the new Hub and agent, validate an
-   allowed proxy GET and rejected proxy routes, confirm current host/container
-   metrics, re-check existing routes and critical services, and inspect root
-   health with non-intensive read-only commands. Report anything that could
-   affect the WD migration in the task chat.
-7. **Implement and review C2 separately.** C2 must use the documented
-   diagnostics interface and Sentry/email route, keep host heartbeat independent
-   from the collector, and add bounded checks with state-transition alerting.
+2. **Build the minimal C1 IaC.** Keep its own Compose project and proxy service.
+   Do not alter Home Assistant, collector, Docker, or Tailscale configuration.
+   Pin reviewed images and persist only on the internal SSD.
+3. **Validate the C1 API integration locally.** Run proxy and Compose contract
+   tests, protected-file regression, and the opt-in pinned-agent fixture test
+   against a local Docker context. If it requests an endpoint outside the
+   allowlist, stop and review before changing that list.
+4. **Review the C1 implementation PR and deployment procedure.** No service is
+   deployed before both are reviewed. C2 requires its own implementation and
+   procedure review after C1 verification.
+5. **Deploy C1 first.** Register the first Beszel user, pair the agent, and
+   verify authenticated access through an SSH tunnel before adding any Serve
+   route. Confirm root filesystem capacity matches `df -h /`; verify current
+   container CPU, memory, and state in the native dashboard. Keep C2 timers
+   disabled.
+6. **Coordinate private exposure.** If the `8443` Tailscale Serve route is
+   absent, coordinate that shared network change separately. Preserve existing
+   `443` and `8766` routes exactly; do not change them as part of C1.
+7. **Verify C1 after deployment.** Check the new Hub and agent, allowed and
+   rejected proxy requests, host/container metrics, existing routes, critical
+   services, available memory, and `df -h /`. Use read-only non-intensive
+   checks and report any condition that could affect the WD migration.
+8. **Plan C2 as follow-up work after C1 verification.** Keep the host heartbeat
+   independent of collector and application checks, use the existing
+   Sentry/email route, and keep any SMART probe separate from the Beszel agent.
+   Review and validate C2's own IaC and procedure before enabling its timers.
 
 ## Explicit exclusions
 
@@ -162,4 +189,5 @@ checks in a follow-up. No Sentry credential or live token belongs in Git.
   [environment variables](https://beszel.dev/guide/environment-variables).
 - [Beszel SMART monitoring](https://beszel.dev/guide/smart-data) (C2 boundary
   only; SMART stays disabled in the general agent).
-- [Sentry Cron monitors](https://docs.sentry.io/product/crons/) (C2).
+- [Sentry Cron monitors](https://docs.sentry.io/product/crons/) and the
+  [Sentry Python 2.74.0 release](https://github.com/getsentry/sentry-python/releases/tag/2.74.0).

@@ -34,7 +34,12 @@ class FakeDockerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         type(self).calls.append((self.command, self.path))
-        body = json.dumps({"path": self.path}).encode()
+        payload = (
+            {"OperatingSystem": "Linux Fixture", "KernelVersion": "6.0-fixture", "NCPU": 2, "MemTotal": 4096, "ID": "must-not-cross-proxy", "Labels": ["private"]}
+            if self.path == "/info"
+            else {"path": self.path}
+        )
+        body = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -71,6 +76,7 @@ class DockerSocketProxyTests(unittest.TestCase):
 
     def setUp(self) -> None:
         FakeDockerHandler.calls.clear()
+        self.server.denied_request_count = 0
 
     def request(self, method: str, target: str) -> tuple[int, bytes]:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
@@ -97,6 +103,15 @@ class DockerSocketProxyTests(unittest.TestCase):
             [("GET", target) for target in targets],
         )
 
+    def test_forwards_only_sanitized_docker_info_fields(self) -> None:
+        status, body = self.request("GET", "/info")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body),
+            {"OperatingSystem": "Linux Fixture", "KernelVersion": "6.0-fixture"},
+        )
+        self.assertEqual(FakeDockerHandler.calls, [("GET", "/info")])
+
     def test_rejects_container_details_and_other_read_routes(self) -> None:
         container_id = "0123456789abcdef"
         denied = [
@@ -116,7 +131,7 @@ class DockerSocketProxyTests(unittest.TestCase):
             "/containers/json?all=1&size=1",
             "/images/json",
             "/events",
-            "/info",
+            "/info?verbose=1",
             "/volumes",
         ]
         for target in denied:
@@ -124,6 +139,7 @@ class DockerSocketProxyTests(unittest.TestCase):
                 status, _ = self.request("GET", target)
                 self.assertEqual(status, 403)
         self.assertEqual(FakeDockerHandler.calls, [])
+        self.assertEqual(self.server.denied_request_count, len(denied))
 
     def test_rejects_every_non_get_method_even_on_an_allowed_path(self) -> None:
         container_id = "0123456789abcdef"
@@ -134,6 +150,7 @@ class DockerSocketProxyTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 403)
         self.assertEqual(FakeDockerHandler.calls, [])
+        self.assertEqual(self.server.denied_request_count, 6)
 
     def test_rejects_unbounded_stats_queries(self) -> None:
         container_id = "0123456789abcdef"

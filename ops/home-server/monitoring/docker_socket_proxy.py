@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 CONTAINER_ID = re.compile(r"^[0-9a-fA-F]{12,64}$")
+DOCKER_INFO_FIELDS = ("OperatingSystem", "KernelVersion")
 
 
 def permitted_request(method: str, target: str) -> bool:
@@ -36,6 +37,8 @@ def permitted_request(method: str, target: str) -> bool:
     path = parsed.path
     if path == "/version":
         return not parsed.query
+    if path == "/info":
+        return not parsed.query
     if path == "/containers/json":
         return not parsed.query
 
@@ -45,6 +48,17 @@ def permitted_request(method: str, target: str) -> bool:
         and CONTAINER_ID.fullmatch(match.group(1))
         and parsed.query == "stream=0&one-shot=1"
     )
+
+
+def sanitize_docker_info(body: bytes) -> bytes | None:
+    """Keep only daemon identity fields Beszel uses for the host summary."""
+    try:
+        value = json.loads(body)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict) or any(not isinstance(value.get(key), str) for key in DOCKER_INFO_FIELDS):
+        return None
+    return json.dumps({key: value[key] for key in DOCKER_INFO_FIELDS}, separators=(",", ":")).encode("utf-8")
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -81,6 +95,7 @@ class DockerSocketProxyHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def _deny(self) -> None:
+        self.server.denied_request_count += 1  # type: ignore[attr-defined]
         self._send_json(403, {"error": "docker_api_request_not_allowed"})
 
     def do_GET(self) -> None:  # noqa: N802
@@ -102,6 +117,15 @@ class DockerSocketProxyHandler(BaseHTTPRequestHandler):
             if len(body) > MAX_RESPONSE_BYTES:
                 self._send_json(502, {"error": "docker_api_response_too_large"})
                 return
+            if self.path == "/info":
+                if response.status != 200:
+                    self._send_json(502, {"error": "docker_info_unavailable"})
+                    return
+                sanitized = sanitize_docker_info(body)
+                if sanitized is None:
+                    self._send_json(502, {"error": "docker_info_invalid"})
+                    return
+                body = sanitized
             self.send_response(response.status)
             self.send_header(
                 "Content-Type", response.getheader("Content-Type", "application/json")
@@ -131,6 +155,10 @@ class DockerSocketProxyHandler(BaseHTTPRequestHandler):
 class DockerSocketProxyServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+    def __init__(self, server_address: tuple[str, int], RequestHandlerClass: type[BaseHTTPRequestHandler]) -> None:
+        self.denied_request_count = 0
+        super().__init__(server_address, RequestHandlerClass)
 
 
 def serve(socket_path: str, host: str, port: int) -> None:

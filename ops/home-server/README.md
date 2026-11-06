@@ -169,7 +169,9 @@ This is a proposed, review-gated addition for the active Lenovo. It is not
 permission to install or deploy before the implementation PR and this procedure
 have been reviewed. C1 adds only the dedicated monitoring project and its
 loopback Docker API proxy. C2 application checks and Sentry monitors are a
-separate follow-up.
+separately staged deployment after C1 verification. The custom dashboard
+references are future integration guidance; initial access uses Beszel's
+native interface.
 
 ### Install map
 
@@ -190,6 +192,16 @@ monitoring directory on or mount either WD partition.
 
 ### Pre-deployment review
 
+Before any privileged deployment command, the owner must unlock the existing
+sudo timestamp interactively from the Mac terminal:
+
+```bash
+ssh -tt home-server 'sudo -v'
+```
+
+Agent-run privileged commands then use `sudo -n`. If that fails, stop and ask
+the owner to unlock sudo; never read, request, or store the password.
+
 1. Confirm the PR and this procedure are reviewed. Record the source commit and
    the two image digests from `monitoring/compose.yaml`.
 2. From the current host baseline, confirm the monitoring data path remains on
@@ -198,7 +210,7 @@ monitoring directory on or mount either WD partition.
 3. Compare the current Home Assistant/collector states and Tailscale Serve
    routes using read-only commands. If unprivileged Docker access is denied and
    `sudo -n` is unavailable, stop privileged inspection and ask the owner to
-   unlock sudo.
+   unlock sudo using the step above.
 4. Confirm the `docker` group exists and that the systemd proxy service can
    join it. The Beszel agent itself must not join that group and must not mount
    the Docker socket.
@@ -206,6 +218,14 @@ monitoring directory on or mount either WD partition.
    baseline had only HTTPS `443` to Home Assistant and TCP `8766` to collector
    diagnostics. Do not change shared Serve configuration during the C1 install
    without separate owner coordination. Preserve `443` and `8766` exactly.
+
+Before deployment, run the local proxy/Compose/regression suite. The opt-in
+Beszel integration test uses a local Docker context and disposable fake Docker
+API; it never targets the Lenovo or mounts a workstation socket:
+
+```bash
+RUN_BESZEL_AGENT_INTEGRATION=1 bash ops/home-server/monitoring/tests/run-tests.sh
+```
 
 ### Deploy C1 after review
 
@@ -230,11 +250,14 @@ monitoring directory on or mount either WD partition.
    `ssh -N -L 18090:127.0.0.1:8090 home-server`, then browse to
    `http://127.0.0.1:18090`. Create the initial Hub account and add the system
    to obtain its public key and token. Put those values directly into the
-   root-only env file; do not pass them in shell arguments or logs.
+   root-only env file; do not pass them in shell arguments or logs. Log out and
+   back in through the same SSH tunnel to prove authenticated access before
+   continuing.
 4. Install the proxy, reload systemd definitions, and start only
    `home-server-docker-api-proxy.service`. Do not restart Docker. Check the
-   proxy locally with the allowed `GET /version`; verify a denied route such as
-   `GET /containers/<id>/logs` returns `403` and does not reach Docker.
+   proxy locally with allowed `GET /version` and sanitized `GET /info`; verify
+   a denied route such as `GET /containers/<id>/logs` returns `403` and does not
+   reach Docker.
 5. Start only the agent with absolute paths:
 
    ```bash
@@ -245,10 +268,14 @@ monitoring directory on or mount either WD partition.
 
    The project defines only `beszel-hub` and `beszel-agent`. Do not run `down`
    or `up` against the Home Assistant or collector projects.
-6. Confirm the Hub answers on `127.0.0.1:8090` with authentication enabled,
-   the agent is connected over WebSocket, and host/container metrics arrive.
-   Confirm the agent has no listening port and neither Beszel container has a
-   Docker socket mount or SMART capability.
+6. Confirm the Hub answers on `127.0.0.1:8090` with authentication enabled and
+   the agent is connected over WebSocket. The native dashboard must show host
+   CPU/memory plus container CPU, memory, and running state. Compare its root
+   filesystem total and available values with `df -h /`; the filesystem entry
+   must identify the Lenovo's internal root filesystem. Stop if it shows the
+   agent overlay or any unexpected filesystem. Confirm the agent has no
+   listening port and neither Beszel container has a Docker socket mount or
+   SMART capability.
 7. Add the `8443` Tailscale Serve route only after owner coordination and only
    if the current route state confirms it is absent. Re-read Serve status and
    verify the existing `443` and `8766` routes are unchanged.
@@ -266,6 +293,24 @@ and stop `home-server-docker-api-proxy.service`. Leave
 Remove a Tailscale route only if C1 added it and after coordinating; never remove
 or rewrite the existing Home Assistant `443` or diagnostics `8766` routes.
 Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
+
+## Section C2 — Application health and Sentry alerting (follow-up)
+
+C2 is a separate implementation and deployment stage after C1 has passed its
+dashboard and route verification. This PR records the product scope only; it
+does not include C2 services or commands to enable them. A follow-up PR must
+include its IaC, tests, and deployment/rollback procedure, then receive review
+before any C2 timers or Sentry check-ins are enabled.
+
+C2 should check Home Assistant availability, collector process/tick health,
+durable observation freshness, cloud acknowledgement freshness, verified backup
+age, root filesystem capacity, and narrowly scoped internal-NVMe/kernel health.
+The host heartbeat must send directly to the existing Sentry/email route and
+remain independent of collector, Home Assistant, and Docker availability.
+Keep SMART out of the general Beszel agent; any SMART monitoring belongs in a
+separate, device-restricted probe after the internal root controller and its
+baseline have been confirmed. Do not change Sentry routing or create live
+check-ins during implementation.
 
 The diagnostics service also requires the system account and private group
 home-collector-diagnostics with no home directory or login shell. Its tmpfiles

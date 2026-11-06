@@ -204,7 +204,7 @@ Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Be
 - Show host CPU, memory, temperature, root-filesystem capacity, network activity and history, plus per-container CPU, memory, network and state. Use the Beszel interface's native system, history and alert views at first.
 - Bind the Hub to `127.0.0.1:8090`; use the intended private URL `https://home-server.tail26188d.ts.net:8443` only after its Serve route is separately coordinated. Preserve the current Home Assistant HTTPS `443` and diagnostics TCP `8766` routes.
 - Prefer an outbound, mutually authenticated agent WebSocket to `http://127.0.0.1:8090`. Beszel's local Unix-socket setup is supported, but it is designed for Hub-to-agent communication; the host-network agent needs no inbound listener when `DISABLE_SSH=true`. The local WebSocket therefore avoids a second shared socket and an agent listener.
-- Do not mount `/var/run/docker.sock` into Beszel. A local proxy will expose only the read-only Docker API calls needed for per-container metrics: `GET /version`, `GET /containers/json`, and `GET /containers/{id}/stats?stream=0&one-shot=1`. Reject all other paths and all non-GET methods. Automated tests must exercise the proxy against a fake Docker Unix socket and assert that denied requests never reach it.
+- Do not mount `/var/run/docker.sock` into Beszel. A local proxy exposes exact read-only Docker API calls: `GET /version`, sanitized `GET /info` (return only `OperatingSystem` and `KernelVersion`), `GET /containers/json`, and `GET /containers/{id}/stats?stream=0&one-shot=1`. Reject all other paths and all non-GET methods. Automated tests exercise the proxy against a fake Docker Unix socket and a digest-pinned agent and assert denied requests never reach it.
 - Keep Docker container details/logs disabled in the Hub. The agent gets no Docker socket, write API, `CAP_SYS_ADMIN`, or privileged mode. Do not enable SMART probing in the agent.
 - Pin the Hub and agent to reviewed image digests. Set conservative memory/CPU limits and keep all Beszel history on the internal SSD.
 
@@ -218,6 +218,8 @@ Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Be
 - The native dashboard shows current and historical host metrics and per-container resource use.
 - The agent connects outbound and has no inbound listener; the Hub and agent do not mount the Docker socket.
 - Proxy tests demonstrate the exact permitted API methods and endpoints and reject inspect, logs, archive/export, exec, lifecycle, and all write methods.
+- A local integration test runs the actual digest-pinned Beszel agent against a disposable Docker API fixture and fails if it requests an endpoint outside the tested allowlist; do not add routes without reviewing the observed request.
+- After deployment, compare Beszel's reported root filesystem total and available capacity with `df -h /`; the agent must report the Lenovo root filesystem rather than its container overlay.
 - Regression tests show Home Assistant Compose/systemd, collector Compose/systemd, firewall rules, and the recorded Tailscale routes are unchanged.
 - Hub and agent persistent data reside on the internal SSD; no WD partition, mount, or hash job is accessed.
 
@@ -244,6 +246,11 @@ Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Be
 - Alerts reach the existing Sentry/email destination without adding a second notification provider by default.
 
 Homepage and any custom dashboard integration are optional future work, not C1/C2 prerequisites.
+
+**Implementation status:** C1/C2 IaC and deployment procedures are prepared on
+the Section C feature branch. No production services, Sentry monitors, or
+Tailscale routes have been changed. Deploy the minimal C1 stage first, and
+enable C2 only after C1 and the implementation/deployment review are complete.
 
 ### D. Controlled maintenance and updates
 

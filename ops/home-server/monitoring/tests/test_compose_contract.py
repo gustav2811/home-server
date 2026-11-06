@@ -66,6 +66,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(agent["environment"]["DISABLE_SSH"], "true")
         self.assertEqual(agent["environment"]["DOCKER_HOST"], "tcp://127.0.0.1:2375")
         self.assertEqual(agent["environment"]["SMART_DEVICES"], "")
+        self.assertEqual(agent["environment"]["FILESYSTEM"], "/var/lib/beszel-agent")
         self.assertNotIn("ports", agent)
         self.assertNotIn("cap_add", agent)
         self.assertNotIn("privileged", agent)
@@ -83,6 +84,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertNotIn("/mnt/", volumes)
         self.assertNotIn("/media/", volumes)
         self.assertNotIn("/srv/", volumes)
+        self.assertNotIn('"source": "/"', volumes)
         self.assertTrue(
             all(
                 "@sha256:" in service["image"]

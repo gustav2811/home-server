@@ -49,7 +49,10 @@ services:
       DISABLE_SSH: "true"
       DOCKER_HOST: tcp://127.0.0.1:2375
       DOCKER_IMAGE_CHECK: "false"
-      FILESYSTEM: /
+      # This bind mount lives on the host's internal root filesystem. Using
+      # the mount point reports host / capacity without exposing / or any
+      # nested WD mount to the agent.
+      FILESYSTEM: /var/lib/beszel-agent
       HUB_URL: http://127.0.0.1:8090
       KEY: ${BESZEL_AGENT_KEY:?set BESZEL_AGENT_KEY in monitoring.env}
       SMART_DEVICES: ""
