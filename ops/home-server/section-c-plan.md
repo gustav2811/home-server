@@ -1,9 +1,10 @@
 # Section C — Monitoring and actionable alerts
 
-**Status:** C1 IaC is prepared on a fresh feature branch from current
-`origin/master` (`1d0a11406ffe619ce1271da8b3011e9ecccbade8`). C2 is a planned
-follow-up after C1 is verified. No Lenovo deployment, systemd change, Docker
-change, Sentry event, or Tailscale route change has been made.
+**Status:** C1 and C2 IaC are prepared on a fresh feature branch from current
+`origin/master` (`1d0a11406ffe619ce1271da8b3011e9ecccbade8`). No Lenovo
+deployment, systemd change, Docker change, Sentry event, or Tailscale route
+change has been made. C1 remains the first deployment; C2 is staged for review
+and activation only after C1 is verified.
 
 ## Delivery split
 
@@ -121,13 +122,26 @@ existing Sentry/email route. It does not add a second alert provider.
 
 C1 source is under `ops/home-server/monitoring/`: `compose.yaml`, the
 sanitized env example, `docker_socket_proxy.py`, the proxy systemd unit,
-`sysusers.d/`, and local/opt-in integration tests. This PR is limited to that
-working Beszel slice plus the product plan and C1 runbook.
+`sysusers.d/`, and local/opt-in integration tests.
 
-C2's planned scope is in this document and the product map. A follow-up PR will
-own its scripts, timers, tests, and deployment/rollback procedure after C1 has
-been deployed and verified. No Sentry credential, live token, SMART capture,
-or diagnostics capture belongs in Git.
+C2 source is under the same directory:
+
+- `home_server_monitor.py` implements bounded Home Assistant/collector checks,
+  timestamp checks, backup freshness, root capacity, Sentry check-ins, and
+  maintenance start/completion.
+- `nvme_probe.py` checks only the selected root NVMe controller and writes a
+  small sanitized status file under `/run`.
+- `kernel_health.py` checks the recent journal window filtered to the selected
+  controller and emits a sanitized status file.
+- `systemd/`, `sysusers.d/`, and `tmpfiles.d/` contain monitor and heartbeat
+  services, maintenance commands, and isolated root probes.
+- `health.env.example` provides thresholds; `requirements.lock` hash-pins the
+  Sentry SDK runtime.
+- `tests/` covers threshold behavior, SMART boundaries, timer independence,
+  protected files, and a pinned-agent run against a disposable fake Docker API.
+
+No Sentry credential, live token, SMART capture, or diagnostics capture belongs
+in Git.
 
 ## Work sequence
 
@@ -146,9 +160,8 @@ or diagnostics capture belongs in Git.
    tests, protected-file regression, and the opt-in pinned-agent fixture test
    against a local Docker context. If it requests an endpoint outside the
    allowlist, stop and review before changing that list.
-4. **Review the C1 implementation PR and deployment procedure.** No service is
-   deployed before both are reviewed. C2 requires its own implementation and
-   procedure review after C1 verification.
+4. **Review the PR and both deployment procedures.** No service is deployed
+   before the implementation PR and deployment procedure are reviewed.
 5. **Deploy C1 first.** Register the first Beszel user, pair the agent, and
    verify authenticated access through an SSH tunnel before adding any Serve
    route. Confirm root filesystem capacity matches `df -h /`; verify current
@@ -161,10 +174,11 @@ or diagnostics capture belongs in Git.
    rejected proxy requests, host/container metrics, existing routes, critical
    services, available memory, and `df -h /`. Use read-only non-intensive
    checks and report any condition that could affect the WD migration.
-8. **Plan C2 as follow-up work after C1 verification.** Keep the host heartbeat
-   independent of collector and application checks, use the existing
-   Sentry/email route, and keep any SMART probe separate from the Beszel agent.
-   Review and validate C2's own IaC and procedure before enabling its timers.
+8. **Enable C2 only after C1 verification and review.** Identify the root
+   controller from `/` only, reconcile the SMART baseline, confirm the existing
+   Sentry email route, and then enable only the new C2 timers. Verify check-ins,
+   notification routing, service health, root capacity, and data/backup
+   freshness.
 
 ## Explicit exclusions
 

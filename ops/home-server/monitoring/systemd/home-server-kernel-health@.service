@@ -1,0 +1,30 @@
+[Unit]
+Description=Check recent kernel errors for the configured root NVMe controller %I
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=home-server-monitoring
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/kernel_health.py --controller=%i --output=/run/home-server-monitoring/kernel-health.json
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ReadWritePaths=/run/home-server-monitoring
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
