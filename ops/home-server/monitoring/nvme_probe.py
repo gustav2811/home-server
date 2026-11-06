@@ -110,7 +110,11 @@ def run(device: str, baseline_path: Path, output_path: Path, runner: Callable[..
     if not match:
         write_state(output_path, failure("nvme_device_invalid"))
         return 1
-    root = runner(["/usr/bin/findmnt", "--noheadings", "--output=SOURCE", "--target", "/"], capture_output=True, text=True, timeout=5, check=False)
+    try:
+        root = runner(["/usr/bin/findmnt", "--noheadings", "--output=SOURCE", "--target", "/"], capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        write_state(output_path, failure("root_mount_source_unavailable"))
+        return 1
     if root.returncode != 0 or not root.stdout.strip():
         write_state(output_path, failure("root_mount_source_unavailable"))
         return 1
@@ -123,7 +127,11 @@ def run(device: str, baseline_path: Path, output_path: Path, runner: Callable[..
         code = str(exc) if str(exc) in {"nvme_device_not_root_controller", "nvme_baseline_invalid", "root_nvme_controller_ambiguous"} else "nvme_preflight_failed"
         write_state(output_path, failure(code))
         return 1
-    result = runner(["/usr/sbin/smartctl", "--json", "--all", device], capture_output=True, text=True, timeout=15, check=False)
+    try:
+        result = runner(["/usr/sbin/smartctl", "--json", "--all", device], capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        write_state(output_path, failure("nvme_smart_query_failed"))
+        return 1
     try:
         payload = json.loads(result.stdout)
     except (ValueError, TypeError):

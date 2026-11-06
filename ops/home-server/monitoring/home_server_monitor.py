@@ -17,14 +17,15 @@ MAX_STATUS_BYTES = 16 * 1024
 MAX_HA_RESPONSE_BYTES = 1024
 FUTURE_TOLERANCE = timedelta(seconds=30)
 GIB = 1024**3
+MAINTENANCE_MONITOR = "home-server-maintenance"
 MONITORS = (
     "home-server-applications",
     "home-server-data-freshness",
     "home-server-backups",
     "home-server-storage",
+    MAINTENANCE_MONITOR,
 )
 HEARTBEAT_MONITOR = "home-server-heartbeat"
-MAINTENANCE_MONITOR = "home-server-maintenance"
 SAFE_FAILURE_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
@@ -284,7 +285,7 @@ def read_probe_state(path: Path, max_age_seconds: int, now: datetime | None = No
     return [] if value["ok"] and not value["failure_codes"] else list(value["failure_codes"] or ["host_health_probe_failed"])
 
 
-def perform_health_checks(now: datetime | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run, statvfs: Callable[[str], Any] = os.statvfs, probe_dir: Path = Path("/run/home-server-monitoring")) -> dict[str, list[str]]:
+def perform_health_checks(now: datetime | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run, statvfs: Callable[[str], Any] = os.statvfs, probe_dir: Path = Path("/run/home-server-monitoring"), maintenance_path: Path | None = None) -> dict[str, list[str]]:
     """Collect bounded checks without invoking Docker or reading any disk device."""
     try:
         backup_state = systemd_properties("homeassistant-backup.service", runner)
@@ -315,6 +316,7 @@ def perform_health_checks(now: datetime | None = None, runner: Callable[..., sub
         "home-server-data-freshness": sorted(set(data_failures)),
         "home-server-backups": sorted(set(backup_failures)),
         "home-server-storage": sorted(set(storage_failures)),
+        MAINTENANCE_MONITOR: maintenance_state_failures(maintenance_path, now),
     }
 
 
@@ -384,56 +386,90 @@ def capture_checkin(sentry_sdk: Any, **kwargs: Any) -> str | None:
 
 
 def maintenance_state_path() -> Path:
-    return Path(os.environ.get("STATE_DIRECTORY", "/var/lib/home-server-monitoring")) / "maintenance-checkin.json"
+    return Path(os.environ.get("STATE_DIRECTORY", "/var/lib/home-server-monitoring-c2")) / "maintenance-checkin.json"
 
 
-def maintenance_start(sentry_sdk: Any) -> int:
+def read_maintenance_state(path: Path, now: datetime | None = None) -> dict[str, str]:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise CheckFailure("maintenance_checkin_missing") from exc
+    except OSError as exc:
+        raise CheckFailure("maintenance_state_unavailable") from exc
+    if len(raw) > 4096:
+        raise CheckFailure("maintenance_state_invalid")
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CheckFailure("maintenance_state_invalid") from exc
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"started_at", "status"}
+        or not isinstance(value["status"], str)
+        or value["status"] not in {"in_progress", "aborted"}
+    ):
+        raise CheckFailure("maintenance_state_invalid")
+    try:
+        started_at = parse_timestamp(value["started_at"], now)
+    except CheckFailure as exc:
+        raise CheckFailure("maintenance_state_invalid") from exc
+    return {"started_at": started_at.isoformat(), "status": value["status"]}
+
+
+def write_maintenance_state(path: Path, started_at: str, status: str) -> None:
+    if not isinstance(status, str) or status not in {"in_progress", "aborted"}:
+        raise CheckFailure("maintenance_state_invalid")
+    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    temp = path.with_suffix(f".tmp-{os.getpid()}")
+    try:
+        temp.write_text(json.dumps({"started_at": started_at, "status": status}, separators=(",", ":")), encoding="utf-8")
+        temp.chmod(0o600)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def maintenance_state_failures(path: Path | None = None, now: datetime | None = None) -> list[str]:
+    state_path = path or maintenance_state_path()
+    try:
+        state = read_maintenance_state(state_path, now)
+    except CheckFailure as exc:
+        return [] if exc.code == "maintenance_checkin_missing" else [exc.code]
+    if state["status"] == "aborted":
+        return ["maintenance_aborted"]
+    try:
+        age = age_seconds(state["started_at"], now)
+        max_runtime = int_setting("MAINTENANCE_MAX_RUNTIME_SECONDS", 21600)
+    except CheckFailure as exc:
+        return [exc.code]
+    return ["maintenance_window_expired"] if age > max_runtime else []
+
+
+def maintenance_start() -> int:
     path = maintenance_state_path()
     if path.exists():
         raise CheckFailure("maintenance_checkin_already_open")
-    config = {"max_runtime": 360, "failure_issue_threshold": 1, "recovery_threshold": 1}
-    checkin_id = capture_checkin(sentry_sdk, monitor_slug=MAINTENANCE_MONITOR, status="in_progress", monitor_config=config)
-    sentry_sdk.flush(timeout=5)
-    if not isinstance(checkin_id, str) or not checkin_id:
-        raise CheckFailure("sentry_checkin_failed")
-    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
-    temp = path.with_suffix(f".tmp-{os.getpid()}")
-    temp.write_text(json.dumps({"checkin_id": checkin_id}, separators=(",", ":")), encoding="utf-8")
-    temp.chmod(0o600)
-    temp.replace(path)
+    write_maintenance_state(path, now_utc().isoformat(), "in_progress")
     return 0
 
 
-def maintenance_finish(sentry_sdk: Any, check_success: bool) -> int:
+def maintenance_finish(check_success: bool) -> int:
     path = maintenance_state_path()
+    state = read_maintenance_state(path)
+    if not check_success:
+        write_maintenance_state(path, state["started_at"], "aborted")
+        return 0
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise CheckFailure("maintenance_checkin_missing") from exc
-    if not isinstance(value, dict) or set(value) != {"checkin_id"} or not isinstance(value["checkin_id"], str):
-        raise CheckFailure("maintenance_checkin_invalid")
-    failures: list[str] = []
-    if check_success:
-        for codes in perform_health_checks().values():
-            failures.extend(codes)
-    status = "ok" if check_success and not failures else "error"
-    sentry_sdk.set_tag("home_server_monitor", MAINTENANCE_MONITOR)
-    sentry_sdk.set_tag("failure_codes", ",".join(sorted(set(failures)))[:180] if failures else "none")
-    try:
-        result = capture_checkin(
-            sentry_sdk,
-            monitor_slug=MAINTENANCE_MONITOR,
-            check_in_id=value["checkin_id"],
-            status=status,
-            monitor_config={"max_runtime": 360, "failure_issue_threshold": 1, "recovery_threshold": 1},
-        )
-        sentry_sdk.flush(timeout=5)
+        results = perform_health_checks()
     except Exception as exc:
-        raise CheckFailure("sentry_checkin_failed") from exc
-    if result is None:
-        raise CheckFailure("sentry_checkin_failed")
+        write_maintenance_state(path, state["started_at"], "aborted")
+        raise CheckFailure("maintenance_post_checks_failed") from exc
+    failures = sorted({code for slug, codes in results.items() if slug != MAINTENANCE_MONITOR for code in codes})
+    if failures:
+        write_maintenance_state(path, state["started_at"], "aborted")
+        raise CheckFailure("maintenance_post_checks_failed")
     path.unlink(missing_ok=True)
-    return 0 if status == "ok" else 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -452,11 +488,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{slug}: {','.join(failures)}", file=sys.stderr)
         return 0 if ok else 1
     if args == ["maintenance-start"]:
-        return maintenance_start(load_sentry())
+        return maintenance_start()
     if args == ["maintenance-complete"]:
-        return maintenance_finish(load_sentry(), True)
+        return maintenance_finish(True)
     if args == ["maintenance-abort"]:
-        return maintenance_finish(load_sentry(), False)
+        return maintenance_finish(False)
     print("usage: home_server_monitor.py {heartbeat|check|maintenance-start|maintenance-complete|maintenance-abort}", file=sys.stderr)
     return 2
 

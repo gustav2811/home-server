@@ -90,6 +90,35 @@ class NvmeProbeTests(unittest.TestCase):
             self.assertTrue(calls[0][0].endswith("findmnt"))
             self.assertNotIn("smartctl", json.dumps(calls))
 
+    def test_findmnt_failure_replaces_prior_healthy_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "health.json"
+            output.write_text('{"ok":true}\n')
+
+            def runner(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                raise subprocess.TimeoutExpired(["findmnt"], 5)
+
+            self.assertEqual(nvme.run("/dev/nvme0", Path("unused"), output, runner), 1)
+            self.assertEqual(json.loads(output.read_text())["failure_codes"], ["root_mount_source_unavailable"])
+
+    def test_smartctl_failure_replaces_prior_healthy_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            baseline_path = Path(directory) / "baseline.json"
+            output = Path(directory) / "health.json"
+            baseline_path.write_text(json.dumps(BASELINE))
+            output.write_text('{"ok":true}\n')
+
+            def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if command[0].endswith("findmnt"):
+                    return subprocess.CompletedProcess(command, 0, "/dev/nvme0n1p2\n", "")
+                if command[0].endswith("smartctl"):
+                    raise OSError("smartctl unavailable")
+                raise AssertionError(command)
+
+            with patch.object(nvme, "controller_from_sysfs", return_value="/dev/nvme0"):
+                self.assertEqual(nvme.run("/dev/nvme0", baseline_path, output, runner), 1)
+            self.assertEqual(json.loads(output.read_text())["failure_codes"], ["nvme_smart_query_failed"])
+
     def test_controller_discovery_is_from_root_device_sysfs_path_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -123,13 +152,38 @@ nvme nvme0: reset controller
 
             def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 calls.append(command)
+                if command[0].endswith("findmnt"):
+                    return subprocess.CompletedProcess(command, 0, "/dev/nvme0n1p2\n", "")
                 return subprocess.CompletedProcess(command, 0, "", "")
 
-            self.assertEqual(kernel.main(["--controller", "nvme0", "--output", str(output)], runner), 0)
+            with patch.object(kernel, "root_controller", return_value="nvme0"):
+                self.assertEqual(kernel.main(["--controller", "nvme0", "--output", str(output)], runner), 0)
+            self.assertTrue(calls[0][0].endswith("journalctl"))
             self.assertIn("nvme0", calls[0])
             self.assertIn("--since=10 minutes ago", calls[0])
             self.assertIn("--grep", calls[0])
             self.assertNotIn("--all", calls[0])
+
+    def test_refuses_non_root_controller_before_reading_journal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "kernel.json"
+            runner = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("journalctl must not run"))
+            with patch.object(kernel, "root_controller", return_value="nvme0"):
+                self.assertEqual(kernel.main(["--controller", "nvme1", "--output", str(output)], runner), 1)
+            self.assertEqual(json.loads(output.read_text())["failure_codes"], ["kernel_device_not_root_controller"])
+
+    def test_root_controller_uses_root_partition_sysfs_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sysfs_root = Path(directory) / "block"
+            controller = Path(directory) / "devices" / "nvme0"
+            controller.mkdir(parents=True)
+            sysfs_root.mkdir()
+            (sysfs_root / "nvme0n1p2").symlink_to(controller)
+
+            def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(command, 0, "/dev/nvme0n1p2\n", "")
+
+            self.assertEqual(kernel.root_controller(runner, sysfs_root), "nvme0")
 
 
 if __name__ == "__main__":

@@ -38,6 +38,11 @@ class C2ContractTests(unittest.TestCase):
         self.assertIn("COLLECTOR_ACK_MAX_AGE_SECONDS=900", config)
         self.assertIn("BACKUP_MAX_AGE_SECONDS=108000", config)
 
+    def test_deployment_procedure_installs_the_missing_python_venv_package(self) -> None:
+        readme = (ROOT.parent / "README.md").read_text()
+        self.assertIn("python3.14-venv", readme)
+        self.assertIn("apt-get install -y --no-install-recommends python3.14-venv", readme)
+
     def test_smart_probe_is_separate_and_bound_to_one_nvme_controller(self) -> None:
         compose = (ROOT / "compose.yaml").read_text()
         unit = (ROOT / "systemd" / "home-server-nvme@.service").read_text()
@@ -60,12 +65,28 @@ class C2ContractTests(unittest.TestCase):
         value = json.loads((ROOT / "nvme-baseline.json.example").read_text())
         self.assertEqual(value, {"media_errors": 0, "num_err_log_entries": 13565, "unsafe_shutdowns": 62})
 
-    def test_maintenance_completion_runs_post_checks_before_sending_ok(self) -> None:
+    def test_maintenance_uses_the_scheduled_health_monitor(self) -> None:
         script = (ROOT / "home_server_monitor.py").read_text()
         completion = script.split("def maintenance_finish", 1)[1].split("def main", 1)[0]
-        self.assertLess(completion.index("perform_health_checks()"), completion.index('status = "ok"'))
-        self.assertIn('status="in_progress"', script)
-        self.assertIn('"max_runtime": 360', script)
+        self.assertLess(completion.index("perform_health_checks()"), completion.index("maintenance_post_checks_failed"))
+        self.assertIn('MAINTENANCE_MONITOR = "home-server-maintenance"', script)
+        self.assertIn("MAINTENANCE_MONITOR: maintenance_state_failures", script)
+        self.assertNotIn("capture_checkin", completion)
+
+    def test_c2_state_is_separate_from_c1_beszel_data(self) -> None:
+        c2_state = "home-server-monitoring-c2"
+        stateful_units = (
+            "home-server-health.service",
+            "home-server-heartbeat.service",
+            "home-server-maintenance-start.service",
+            "home-server-maintenance-complete.service",
+            "home-server-maintenance-abort.service",
+        )
+        for name in stateful_units:
+            self.assertIn(f"StateDirectory={c2_state}", (ROOT / "systemd" / name).read_text())
+        self.assertIn("/var/lib/home-server-monitoring-c2", (ROOT / "sysusers.d" / "home-server-monitoring.conf").read_text())
+        self.assertIn("/var/lib/home-server-monitoring-c2", (ROOT / "tmpfiles.d" / "home-server-monitoring.conf").read_text())
+        self.assertIn('"/var/lib/home-server-monitoring-c2"', (ROOT / "home_server_monitor.py").read_text())
 
 
 if __name__ == "__main__":

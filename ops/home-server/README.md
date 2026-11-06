@@ -327,12 +327,34 @@ Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
 
 C1 passed its dashboard and route verification on 2026-11-06. C2 is the next
 review stage, but is not deployed or approved for activation. Its files below
-describe proposed behavior; complete the live backup, NVMe/kernel, maintenance,
-and Sentry-route verification and review the C2 deployment procedure before
-requesting separate approval to install or enable its timers. C2 reads only
-loopback health endpoints, the collector's bounded diagnostics snapshot,
-systemd result properties, root `/` capacity, and small status files from the
-restricted NVMe/kernel probes.
+describe proposed behavior; complete the Sentry-route acceptance check and
+review the C2 deployment procedure before requesting separate approval to
+install or enable its timers. C2 reads only loopback health
+endpoints, the collector's bounded diagnostics snapshot, systemd result
+properties, root `/` capacity, and small status files from the restricted
+NVMe/kernel probes.
+
+### C2 pre-deployment verification and check-in test (2026-11-06)
+
+| Check | Verified result |
+| --- | --- |
+| Root storage | `/` is ext4 on `/dev/nvme0n1p2`; its sysfs path resolves to `/dev/nvme0`. Capacity is 468 GiB total, 120 GiB used, and 324 GiB available (27%). |
+| Root NVMe health | An explicit read-only `smartctl --json --all /dev/nvme0` query passed: critical warning 0, available spare 100% (10% threshold), 3% used, media errors 0, error-log entries 13,565, and unsafe shutdowns 62. The three counters match `monitoring/nvme-baseline.json.example`. No other device was queried. |
+| Collector | `/healthz` returned 200. `/v1/status` was current at 2026-11-06 13:04:48 UTC; the internal tick, durable observation, and cloud acknowledgement were fresh. The off-device backup was verified and 32,585 seconds old. |
+| Home Assistant | The loopback endpoint returned 200. `homeassistant-backup.service` had `Result=success`, exit status 0, at 2026-11-06 06:15:53 SAST. |
+| Python venv prerequisite | Ubuntu 26.04.1 has Python 3.14.4, but `python3.14-venv` is not installed. `apt-cache` reports candidate `3.14.4-1ubuntu0.2`; no package was installed. |
+| Credential and C2 units | `/etc/home-collector/sentry_dsn` exists with mode 0640 and numeric owner/group 0:10001. Its value was read only by a transient systemd service through `LoadCredential`; it was never printed. No C2 unit files or timers were installed. |
+| Sentry | The `personal-finance-cloudflare` project has the active daily `ingest-daily-health` monitor. A one-off SDK `in_progress`/`ok` pair for `home-server-maintenance` returned client IDs, but Sentry showed no monitor or check-ins for that slug. Unscheduled maintenance check-ins cannot create a monitor, so maintenance is now checked by the five-minute health monitor. Existing email workflows are for high-priority issues; no explicit Cron-monitor source was found. Email delivery for C2 monitor incidents remains unverified. |
+
+The host remained up for about 14 days with 5.8 GiB available memory and no
+failed units. No persistent host configuration changed; temporary wheels and
+transient test services were used only for the Sentry smoke test. Neither WD
+disk was queried. The SMART baseline is reconciled to the current root
+controller. The monitoring thresholds match the observed collector and backup
+cadence. The existing Sentry email action does not prove that Cron-monitor
+incidents reach that route. Create scheduled C2 monitors only in the approved
+activation window, with their timers ready to keep the configured schedules
+satisfied; do not leave five-minute monitors waiting on disabled timers.
 
 ### Install map
 
@@ -344,45 +366,123 @@ restricted NVMe/kernel probes.
 | `monitoring/sysusers.d/home-server-monitoring.conf` | `/etc/sysusers.d/home-server-monitoring.conf` | root:root 0644 |
 | `monitoring/tmpfiles.d/home-server-monitoring.conf` | `/etc/tmpfiles.d/home-server-monitoring.conf` | root:root 0644 |
 | `monitoring/systemd/*.service` and `*.timer` | `/etc/systemd/system/` | root:root 0644 |
-| Python venv and maintenance state | `/opt/home-server-monitoring/venv`, `/var/lib/home-server-monitoring/` | root-owned venv; monitoring user state, 0750 |
+| Python venv and maintenance state | `/opt/home-server-monitoring/venv`, `/var/lib/home-server-monitoring-c2/` | root-owned venv; monitoring user state, 0750 |
 | sanitized probe results | `/run/home-server-monitoring/{nvme-health,kernel-health}.json` | root:home-server-monitoring 0640 |
 
 The existing Sentry DSN remains at `/etc/home-collector/sentry_dsn`; the
 systemd manager reads it as a credential and exposes only the credential file
 inside each service. Never copy it into the C2 install tree or environment
 file. The timers create separate Sentry monitors for applications, data
-freshness, backups, storage, and the host heartbeat. Do not change Sentry's
-email rules during installation; confirm that the existing email route covers
-Cron monitor incidents before enabling the timers.
+freshness, backups, storage, maintenance state, and the host heartbeat. Do not
+change Sentry's email rules during installation; confirm that the existing
+email route covers Cron-monitor incidents before enabling the timers.
 
-### Deploy C2 after C1 verification and review
+C2 uses `/var/lib/home-server-monitoring-c2` for its maintenance state. The
+systemd units must not manage `/var/lib/home-server-monitoring`, which contains
+the root-owned C1 Beszel state.
+
+### Deploy C2 only after review and separate approval
 
 1. Authenticate sudo with `sudo -v` inside the persistent deployment SSH
    session before running any privileged command. Use `sudo -n` below from
    that same session. If a new SSH session is opened, authenticate within it;
    never assume sudo credentials carry across sessions. If `sudo -n` fails,
    stop and ask the owner to authenticate in the active session.
-2. Confirm `/var/lib/home-server-monitoring` and `/opt/home-server-monitoring`
-   remain on `/` using `findmnt -T /var/lib/home-server-monitoring` and
-   `df -h /`. Do not inspect WD devices, mounts, contents, or the hash job.
-3. Install the scripts, requirements lock, units, sysusers rule, and tmpfiles
-   rule from the reviewed commit. Create the venv on `/` and install only the
-   hash-locked packages from the official Python package index. Install
-   `health.env` root-owned and compare its thresholds with observed normal
-   cadence before activation.
-4. Derive the NVMe controller from the root filesystem's block-device path
+2. Confirm `/var/lib` and `/opt/home-server-monitoring` remain on `/` using
+   `findmnt -T /var/lib` and `df -h /`. Keep C1's
+   `/var/lib/home-server-monitoring` ownership and data
+   unchanged. Do not inspect WD devices, mounts, contents, or the hash job.
+3. Stage only the C2 files from the reviewed commit in the unprivileged
+   deployment account's private directory `/home/gustav/home-server-c2-stage`,
+   preserving `systemd/`, `sysusers.d/`, and `tmpfiles.d/` subdirectories; do
+   not stage credentials. In the sudo-authenticated SSH session, install the
+   scripts, lock, policy files, and units from that directory. Compare any
+   existing target with the reviewed source first and stop on differences.
+   Preserve the C1 Compose files and Docker proxy unit. The live check found the
+   Python 3.14 venv package missing, so install it before creating the C2 venv:
+
+   ```bash
+   sudo -n apt-get install -y --no-install-recommends python3.14-venv
+   sudo -n install -d -o root -g root -m 0755 /opt/home-server-monitoring /etc/home-server-monitoring
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/home_server_monitor.py /opt/home-server-monitoring/home_server_monitor.py
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/nvme_probe.py /opt/home-server-monitoring/nvme_probe.py
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/kernel_health.py /opt/home-server-monitoring/kernel_health.py
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/requirements.lock /opt/home-server-monitoring/requirements.lock
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/health.env.example /etc/home-server-monitoring/health.env
+   sudo -n python3 -m venv /opt/home-server-monitoring/venv
+   sudo -n /opt/home-server-monitoring/venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r /opt/home-server-monitoring/requirements.lock
+   ```
+
+   Install only these C2 units from the staged `systemd/` directory:
+   `home-server-health.service`, `home-server-health.timer`,
+   `home-server-heartbeat.service`, `home-server-heartbeat.timer`,
+   `home-server-kernel-health@.service`,
+   `home-server-kernel-health@.timer`,
+   `home-server-maintenance-abort.service`,
+   `home-server-maintenance-complete.service`,
+   `home-server-maintenance-start.service`, `home-server-nvme@.service`, and
+   `home-server-nvme@.timer`. Do not install the C1 Docker proxy unit again.
+   Install these units with:
+
+   ```bash
+   for unit in home-server-health.service home-server-health.timer home-server-heartbeat.service home-server-heartbeat.timer home-server-kernel-health@.service home-server-kernel-health@.timer home-server-maintenance-abort.service home-server-maintenance-complete.service home-server-maintenance-start.service home-server-nvme@.service home-server-nvme@.timer; do
+     sudo -n install -o root -g root -m 0644 "/home/gustav/home-server-c2-stage/systemd/$unit" "/etc/systemd/system/$unit"
+   done
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/sysusers.d/home-server-monitoring.conf /etc/sysusers.d/home-server-monitoring.conf
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/tmpfiles.d/home-server-monitoring.conf /etc/tmpfiles.d/home-server-monitoring.conf
+   ```
+
+   Keep `health.env` secret-free, root-owned, and mode 0644. Its thresholds
+   must agree with the observed cadence before activation. The reconciled
+   baseline is only for the root controller identified in step 5. Create the
+   venv on `/` and install only the hash-locked packages from the official
+   Python package index.
+4. Run `systemd-sysusers` and `systemd-tmpfiles --create` for only the new C2
+   entries. Verify only the C2 units, then reload systemd:
+
+   ```bash
+   sudo -n systemd-sysusers /etc/sysusers.d/home-server-monitoring.conf
+   sudo -n systemd-tmpfiles --create /etc/tmpfiles.d/home-server-monitoring.conf
+   sudo -n systemd-analyze verify \
+     /etc/systemd/system/home-server-health.service \
+     /etc/systemd/system/home-server-health.timer \
+     /etc/systemd/system/home-server-heartbeat.service \
+     /etc/systemd/system/home-server-heartbeat.timer \
+     /etc/systemd/system/home-server-kernel-health@.service \
+     /etc/systemd/system/home-server-kernel-health@.timer \
+     /etc/systemd/system/home-server-maintenance-abort.service \
+     /etc/systemd/system/home-server-maintenance-complete.service \
+     /etc/systemd/system/home-server-maintenance-start.service \
+     /etc/systemd/system/home-server-nvme@.service \
+     /etc/systemd/system/home-server-nvme@.timer
+   sudo -n systemctl daemon-reload
+   ```
+
+   Confirm `/etc/home-collector/sentry_dsn` exists by checking its presence
+   and permissions only. Never read or print it. Stop if the credential is
+   absent; provision it separately from the owner's secure source, root-owned
+   and mode 0640, before activation.
+5. Derive the NVMe controller from the root filesystem's block-device path
    only. Do not run `smartctl --scan`, query any other device, or use a general
    SMART option in Beszel. Reconcile `nvme-baseline.json` to the current
    internal controller, including the historical error-log and unsafe-shutdown
    counters. The probe itself verifies the selected controller resolves from
-   `/` before it invokes `smartctl`; if the path is ambiguous, leave SMART
-   monitoring disabled and report the acceptance gap.
-5. Confirm `/etc/home-collector/sentry_dsn` exists without reading or printing
-   it. Run `systemd-sysusers` and `systemd-tmpfiles --create` for the new
-   monitoring entries. Run `systemd-analyze verify` against only the new C2
-   units. Recheck that Home Assistant, collector, and Tailscale files/routes
-   remain byte-for-byte unchanged.
-6. Enable only the new C2 timers, using the reviewed controller instance (for
+   `/` before it invokes `smartctl`. Install the baseline only after all three
+   counters match the reviewed example:
+
+   ```bash
+   sudo -n install -o root -g root -m 0644 /home/gustav/home-server-c2-stage/nvme-baseline.json.example /etc/home-server-monitoring/nvme-baseline.json
+   ```
+
+   If the path is ambiguous or the counters differ, stop; do not raise the
+   baseline to silence a new health error. Keep the NVMe timer disabled and
+   report the acceptance gap for review.
+6. Confirm that the existing Sentry email workflow will alert on Cron-monitor
+   incidents for this project. The current high-priority issue email workflow
+   has no explicit Cron-monitor source, so do not treat it as verified. Do not
+   change Sentry routing during installation. Complete the separately
+   review-approved email test only after the route is confirmed.
+7. Enable only the new C2 timers, using the reviewed controller instance (for
    example `nvme0` only if that is confirmed from `/`):
 
    ```bash
@@ -392,10 +492,11 @@ Cron monitor incidents before enabling the timers.
 
    The heartbeat does not read collector or application state. Do not restart
    Docker, Home Assistant, Tailscale, or the collector.
-7. Verify separate Sentry check-ins for heartbeat, applications, data
-   freshness, backups, and storage. Confirm the check-in failure threshold is
-   two, the existing Sentry email route receives a controlled review-approved
-   test alert, and successful backup signals reflect the existing round-trip
+8. Verify separate Sentry check-ins for heartbeat, applications, data
+   freshness, backups, storage, and maintenance state. Confirm the check-in
+   failure threshold is two, the existing Sentry email route receives a
+   separately approved test alert, and successful backup signals reflect the
+   existing round-trip
    verification. Check `systemctl --failed`, all new timers, current collector
    freshness and backup age, Home Assistant availability, NVMe/kernel probe
    age, available memory, and `df -h /`. Report anything that could affect the
@@ -403,7 +504,7 @@ Cron monitor incidents before enabling the timers.
 
 ### Maintenance check-ins
 
-Start monitored maintenance before its work, then finish only after the job's
+Record maintenance start before its work, then finish only after the job's
 post-run or post-reboot checks have passed:
 
 ```bash
@@ -412,20 +513,26 @@ sudo -n systemctl start home-server-maintenance-start.service
 sudo -n systemctl start home-server-maintenance-complete.service
 ```
 
-If maintenance is abandoned or fails, close the open check-in as an error with
-`home-server-maintenance-abort.service`. Never send successful completion
-before the host, critical services, collector data freshness, backups, root
-capacity, and configured NVMe/kernel checks pass. The start record persists on
-the internal SSD across a reboot; an unfinished check-in expires in Sentry.
+The start service writes a state record on the internal SSD. The existing
+five-minute health timer reports the maintenance monitor as healthy while that
+record is under six hours old, and as failed after an abort or timeout. The
+monitor is created with the other scheduled C2 monitors when the health timer
+first runs. If maintenance is abandoned or fails, mark it with
+`home-server-maintenance-abort.service`; the state remains visible until
+recovery. Completion removes the state only after the host, critical services,
+collector data freshness, backups, root capacity, and configured NVMe/kernel
+checks pass. Do not enable the health timer before the separate C2 activation
+approval.
 
 ### C2 rollback
 
 Disable and stop only `home-server-heartbeat.timer`, `home-server-health.timer`,
 and the configured `home-server-nvme@<controller>.timer` and
 `home-server-kernel-health@<controller>.timer`. Leave C1 running and preserve
-`/var/lib/home-server-monitoring`, probe evidence, the SMART baseline, and the
-existing Sentry credential. Do not touch WD storage, existing services, Docker,
-Home Assistant, Tailscale, the collector, or Serve routes.
+`/var/lib/home-server-monitoring` (C1), `/var/lib/home-server-monitoring-c2`
+(C2), probe evidence, the SMART baseline, and the existing Sentry credential.
+Do not touch WD storage, existing services, Docker, Home Assistant, Tailscale,
+the collector, or Serve routes.
 
 The diagnostics service also requires the system account and private group
 home-collector-diagnostics with no home directory or login shell. Its tmpfiles
@@ -439,7 +546,8 @@ the Lenovo.
 Before installing services, confirm the replacement host has:
 
 - A supported Ubuntu release with `docker.io` and the Docker Compose v2 plugin,
-  `systemd`, `nftables`, `ufw`, `rclone`, `age`, `curl`, and `sqlite3` available.
+  `systemd`, the venv package matching its Python interpreter, `nftables`, `ufw`,
+  `rclone`, `age`, `curl`, and `sqlite3` available.
 - Working DNS and time synchronization, outbound access to GHCR, Cloudflare R2,
   the telemetry receiver and Supabase, plus owner-authorized Tailscale enrollment.
 - Empty service destinations listed in the install map, with `/opt`, `/etc`,

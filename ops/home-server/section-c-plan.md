@@ -62,32 +62,39 @@ mounts into the container. Deployment must compare dashboard capacity to
 
 Version-controlled checks read the collector's bounded diagnostics endpoint
 instead of running `docker exec`. Separate Sentry monitors cover applications,
-data freshness, backups, storage, and host heartbeat. The monitored signals are:
+data freshness, backups, storage, maintenance state, and host heartbeat. The
+monitored signals are:
 
 - collector diagnostics endpoint/process and internal tick;
 - latest durable observation;
 - latest cloud acknowledgement;
 - collector offsite-backup verification and age;
 - Home Assistant availability and its last successful verified backup;
-- root filesystem free space and internal NVMe/kernel health.
+- root filesystem free space and internal NVMe/kernel health;
+- whether a recorded maintenance window is aborted or exceeds six hours.
 
 The host heartbeat timer sends a check-in directly to Sentry without reading
 collector diagnostics or depending on collector, Home Assistant, or Docker.
 Scheduled checks use a two-failure issue threshold. The existing Sentry DSN is
 passed to the unprivileged service through systemd `LoadCredential`; no Sentry
-token or DSN enters Git or a process argument. Do not send real check-ins or
-alter Sentry routing during implementation. Confirm the existing email route
-before enabling the timers.
+token or DSN enters Git or a process argument. Do not send real failure
+check-ins or alter Sentry routing during implementation. The owner explicitly
+authorized one safe maintenance check-in pair for SDK verification; it returned
+locally but did not create a monitor because its configuration was unscheduled.
+Maintenance is therefore observed through the five-minute health monitor.
+Confirm the existing email route before enabling the timers.
 
 Collector backup health comes from the diagnostics snapshot, which is marked
 verified only after the existing encrypted R2 copy is downloaded and compared.
 Home Assistant backup freshness uses the existing systemd service's successful
 exit and its round-trip verification behavior. The checker suppresses the
 short HA HTTP outage only while that service is active. Maintenance start
-creates an in-progress check-in stored on the internal SSD; completion runs
-the same post-run checks and sends `ok` only if every check passes. The open
-check-in has a six-hour maximum runtime and remains visible if the host does
-not return.
+records an in-progress window on the internal SSD. The scheduled maintenance
+monitor stays healthy for six hours, then reports an error if the window is
+still open; explicit aborts also report an error. Completion runs the same
+post-run checks and clears the state only if every check passes. The record
+persists across reboot, while the independent heartbeat continues to cover a
+host that does not return.
 
 Initial thresholds are collector tick 3 minutes, observation age 10 minutes,
 cloud acknowledgement age 15 minutes, backup age 30 hours, and root free space
@@ -204,5 +211,5 @@ in Git.
   [environment variables](https://beszel.dev/guide/environment-variables).
 - [Beszel SMART monitoring](https://beszel.dev/guide/smart-data) (C2 boundary
   only; SMART stays disabled in the general agent).
-- [Sentry Cron monitors](https://docs.sentry.io/product/crons/) and the
+- [Sentry Python Cron monitors](https://docs.sentry.io/platforms/python/crons/) and the
   [Sentry Python 2.74.0 release](https://github.com/getsentry/sentry-python/releases/tag/2.74.0).

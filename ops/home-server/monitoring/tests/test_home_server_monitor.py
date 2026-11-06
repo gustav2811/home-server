@@ -95,6 +95,39 @@ class HostChecksTests(unittest.TestCase):
         self.assertEqual(monitor.monitor_config()["failure_issue_threshold"], 2)
         self.assertEqual(monitor.monitor_config()["schedule"], {"type": "interval", "value": 5, "unit": "minute"})
 
+    def test_maintenance_state_default_is_separate_from_c1_beszel_data(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                monitor.maintenance_state_path(),
+                Path("/var/lib/home-server-monitoring-c2/maintenance-checkin.json"),
+            )
+
+    def test_maintenance_monitor_is_a_five_minute_scheduled_monitor(self) -> None:
+        self.assertIn(monitor.MAINTENANCE_MONITOR, monitor.MONITORS)
+        self.assertEqual(monitor.monitor_config()["schedule"], {"type": "interval", "value": 5, "unit": "minute"})
+
+    def test_maintenance_window_is_healthy_until_expired_or_aborted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "maintenance.json"
+            self.assertEqual(monitor.maintenance_state_failures(path, NOW), [])
+            monitor.write_maintenance_state(path, "2026-11-06T11:00:00+00:00", "in_progress")
+            self.assertEqual(monitor.maintenance_state_failures(path, NOW), [])
+            monitor.write_maintenance_state(path, "2026-11-06T05:59:00+00:00", "in_progress")
+            self.assertEqual(monitor.maintenance_state_failures(path, NOW), ["maintenance_window_expired"])
+            monitor.write_maintenance_state(path, "2026-11-06T11:00:00+00:00", "aborted")
+            self.assertEqual(monitor.maintenance_state_failures(path, NOW), ["maintenance_aborted"])
+
+    def test_malformed_maintenance_state_is_reported_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "maintenance.json"
+            for raw in (
+                "{}",
+                json.dumps({"started_at": "2026-11-06T11:00:00Z", "status": []}),
+            ):
+                with self.subTest(raw=raw):
+                    path.write_text(raw, encoding="utf-8")
+                    self.assertEqual(monitor.maintenance_state_failures(path, NOW), ["maintenance_state_invalid"])
+
     def test_host_heartbeat_never_calls_collector_or_application_checks(self) -> None:
         class SentryStub:
             def __init__(self) -> None:
@@ -117,54 +150,54 @@ class HostChecksTests(unittest.TestCase):
             self.assertEqual(monitor.main(["heartbeat"]), 0)
         self.assertEqual(fake.checkins, [(monitor.HEARTBEAT_MONITOR, "ok")])
 
-    def test_maintenance_success_is_sent_only_after_post_checks_pass(self) -> None:
-        class SentryStub:
-            def __init__(self) -> None:
-                self.checkins: list[dict] = []
-
-            def set_tag(self, *_: str) -> None:
-                pass
-
-            def capture_checkin(self, **kwargs: object) -> str:
-                self.checkins.append(kwargs)
-                return "check-in-id"
-
-            def flush(self, timeout: int) -> None:
-                pass
-
+    def test_maintenance_window_clears_only_after_post_checks_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            fake = SentryStub()
-            with patch.object(monitor, "maintenance_state_path", return_value=Path(directory) / "maintenance.json"), patch.object(
-                monitor, "perform_health_checks", return_value={"home-server-storage": []}
-            ):
-                self.assertEqual(monitor.maintenance_start(fake), 0)
-                self.assertEqual(monitor.maintenance_finish(fake, True), 0)
-            self.assertEqual([entry["status"] for entry in fake.checkins], ["in_progress", "ok"])
-            self.assertEqual(fake.checkins[1]["check_in_id"], "check-in-id")
+            path = Path(directory) / "maintenance.json"
+            with patch.object(monitor, "maintenance_state_path", return_value=path), patch.object(
+                monitor, "now_utc", return_value=NOW
+            ), patch.object(monitor, "perform_health_checks", return_value={"home-server-storage": []}):
+                self.assertEqual(monitor.maintenance_start(), 0)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "in_progress")
+                self.assertEqual(monitor.maintenance_finish(True), 0)
+            self.assertFalse(path.exists())
 
-    def test_maintenance_reports_error_when_post_checks_fail(self) -> None:
-        class SentryStub:
-            def __init__(self) -> None:
-                self.checkins: list[dict] = []
-
-            def set_tag(self, *_: str) -> None:
-                pass
-
-            def capture_checkin(self, **kwargs: object) -> str:
-                self.checkins.append(kwargs)
-                return "check-in-id"
-
-            def flush(self, timeout: int) -> None:
-                pass
-
+    def test_failed_maintenance_completion_stays_open_for_scheduled_monitor(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            fake = SentryStub()
-            with patch.object(monitor, "maintenance_state_path", return_value=Path(directory) / "maintenance.json"), patch.object(
+            path = Path(directory) / "maintenance.json"
+            with patch.object(monitor, "maintenance_state_path", return_value=path), patch.object(
+                monitor, "now_utc", return_value=NOW
+            ), patch.object(
                 monitor, "perform_health_checks", return_value={"home-server-storage": ["nvme_probe_unavailable"]}
             ):
-                monitor.maintenance_start(fake)
-                self.assertEqual(monitor.maintenance_finish(fake, True), 1)
-            self.assertEqual(fake.checkins[-1]["status"], "error")
+                monitor.maintenance_start()
+                with self.assertRaises(monitor.CheckFailure) as error:
+                    monitor.maintenance_finish(True)
+            self.assertEqual(error.exception.code, "maintenance_post_checks_failed")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "aborted")
+
+    def test_postcheck_exception_marks_maintenance_aborted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "maintenance.json"
+            with patch.object(monitor, "maintenance_state_path", return_value=path), patch.object(
+                monitor, "now_utc", return_value=NOW
+            ), patch.object(
+                monitor, "perform_health_checks", side_effect=monitor.CheckFailure("monitor_configuration_invalid")
+            ):
+                monitor.maintenance_start()
+                with self.assertRaises(monitor.CheckFailure) as error:
+                    monitor.maintenance_finish(True)
+            self.assertEqual(error.exception.code, "maintenance_post_checks_failed")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "aborted")
+
+    def test_aborted_maintenance_remains_visible_until_recovered(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "maintenance.json"
+            with patch.object(monitor, "maintenance_state_path", return_value=path), patch.object(
+                monitor, "now_utc", return_value=NOW
+            ):
+                monitor.maintenance_start()
+                self.assertEqual(monitor.maintenance_finish(False), 0)
+                self.assertEqual(monitor.maintenance_state_failures(path, NOW), ["maintenance_aborted"])
 
 
 if __name__ == "__main__":
