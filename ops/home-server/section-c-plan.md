@@ -1,10 +1,11 @@
 # Section C — Monitoring and actionable alerts
 
-**Status:** C1 and C2 IaC are prepared on a fresh feature branch from current
-`origin/master` (`1d0a11406ffe619ce1271da8b3011e9ecccbade8`). No Lenovo
-deployment, systemd change, Docker change, Sentry event, or Tailscale route
-change has been made. C1 remains the first deployment; C2 is staged for review
-and activation only after C1 is verified.
+**Status (2026-11-06):** C1 is deployed and verified on the Lenovo from the
+reviewed IaC. The Hub and agent image digests, active private 8443 route, and
+rollout checks are recorded in [`ops/home-server/README.md`](README.md). The
+existing Tailscale 443 and 8766 routes remain unchanged. C2 is staged for its
+own review and live verification; it is not deployed, and its timers are not
+approved for activation.
 
 ## Delivery split
 
@@ -13,9 +14,9 @@ and activation only after C1 is verified.
 Deliver the smallest useful monitoring deployment first: Beszel Hub and agent,
 host and per-container metrics, persistent state on the internal SSD, and a
 bounded Docker API proxy. Use Beszel's native authenticated dashboard. The Hub
-listens only on `127.0.0.1:8090`; its planned private URL is
-`https://home-server.tail26188d.ts.net:8443` after a separately coordinated
-Tailscale Serve change.
+listens only on `127.0.0.1:8090`; its working private URL is
+`https://home-server.tail26188d.ts.net:8443` through the coordinated,
+tailnet-only Tailscale Serve route.
 
 The Hub and host-network agent run in a dedicated Compose project. The agent
 connects outbound to `http://127.0.0.1:8090` over Beszel's authenticated
@@ -153,44 +154,44 @@ in Git.
    available. Container state could not be read because `sudo -n` required
    unlock; privileged inspection stopped there. WD partitions/mounts and the
    hash job were not inspected.
-2. **Build the minimal C1 IaC.** Keep its own Compose project and proxy service.
-   Do not alter Home Assistant, collector, Docker, or Tailscale configuration.
-   Pin reviewed images and persist only on the internal SSD.
-3. **Validate the C1 API integration locally.** Run proxy and Compose contract
-   tests, protected-file regression, and the opt-in pinned-agent fixture test
-   against a local Docker context. If it requests an endpoint outside the
-   allowlist, stop and review before changing that list.
-4. **Review the PR and both deployment procedures.** No service is deployed
-   before the implementation PR and deployment procedure are reviewed.
-5. **Deploy C1 first.** Register the first Beszel user, pair the agent, and
-   verify authenticated access through an SSH tunnel before adding any Serve
-   route. Confirm root filesystem capacity matches `df -h /`; verify current
-   container CPU, memory, and state in the native dashboard. Keep C2 timers
-   disabled.
-6. **Coordinate private exposure.** If the `8443` Tailscale Serve route is
-   absent, coordinate that shared network change separately. Preserve existing
-   `443` and `8766` routes exactly; do not change them as part of C1.
-7. **Verify C1 after deployment.** Check the new Hub and agent, allowed and
-   rejected proxy requests, host/container metrics, existing routes, critical
-   services, available memory, and `df -h /`. Use read-only non-intensive
-   checks and report any condition that could affect the WD migration.
-8. **Enable C2 only after C1 verification and review.** Identify the root
+2. **Build the minimal C1 IaC (complete).** Kept a dedicated Compose project
+   and proxy service, pinned images, and persisted state only on the internal
+   SSD. Did not alter Home Assistant, collector, or Docker configuration.
+3. **Validate the C1 API integration locally (complete).** The reviewed local
+   suite passed 35 tests, including the opt-in pinned-agent fixture test against
+   a local Docker context. The live proxy allowlist checks also passed.
+4. **Review the C1 PR and deployment procedure (complete).** The C1
+   implementation and procedure were reviewed before production deployment.
+5. **Deploy C1 (complete, 2026-11-06).** Created the Beszel account, stored its
+   key and token in the root-only env file, and started the Hub, proxy, and
+   agent. Authenticated dashboard access and the agent connection were verified.
+6. **Coordinate private exposure (complete).** After owner coordination, added
+   the tailnet-only `8443` Serve route to the Hub. Existing `443` and `8766`
+   routes remained unchanged.
+7. **Verify C1 after deployment (passed, 2026-11-06).** Checked allowed and
+   rejected proxy requests, host/container metrics, critical services,
+   available memory, and `df -h /`. No failed units, unexpected restarts, WD
+   access, or migration-impacting conditions were observed.
+8. **Review and verify C2 next; activation remains gated.** Identify the root
    controller from `/` only, reconcile the SMART baseline, confirm the existing
-   Sentry email route, and then enable only the new C2 timers. Verify check-ins,
-   notification routing, service health, root capacity, and data/backup
-   freshness.
+   Sentry email route, then request separate approval before enabling any C2
+   timers. Verify check-ins, notification routing, service health, root
+   capacity, and data/backup freshness.
 
 ## Explicit exclusions
 
 - No reads, writes, scans, mounts, format changes, SMART queries, or tests on
   either WD partition; do not inspect or interrupt the hash job.
-- No reboot and no restart or configuration change to Docker, Home Assistant,
-  Tailscale, or the collector as part of this implementation PR.
-- No Tailscale Serve change before review and coordination; no public exposure.
+- The C1 rollout did not reboot the Lenovo or restart Docker, Home Assistant,
+  Tailscale, or the collector.
+- The C1 8443 route was added after owner coordination and remains tailnet-only;
+  no public exposure was enabled. Preserve 443 and 8766 and coordinate any
+  future shared network change.
 - No monitoring data, database, or history on the WD disk while its layout is
   temporary.
 - No custom frontend in C1; no privileged SMART access in the Beszel agent.
-- No production deployment as part of this PR.
+- C1 is deployed and recorded in the operations README. C2 remains undeployed
+  until its separate review and activation approval.
 
 ## References
 

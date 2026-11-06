@@ -1,16 +1,39 @@
 # Home server infrastructure baseline
 
 Captured from the deployed Lenovo by read-only inspection on 2026-11-04. This is
-a sanitized record of the working configuration, not a migration or permission
-to apply changes to the running host. The Cloudflare lifecycle policy and
-host-side R2 budget guard recorded below were subsequently applied on
-2026-11-04. The lifecycle policy was applied with Wrangler, and host files were
-installed directly from an unmerged worktree before review. This bypassed the
-separate reviewed-operation requirement below. The changes are now captured in
-a reviewable pull request; do not make further production changes before it is
-reviewed.
-The baseline leaves application data, credentials, device addresses, Tailscale
-identity and production services on their existing systems.
+a sanitized record of the working configuration. The Cloudflare lifecycle
+policy and host-side R2 budget guard recorded below were applied directly on
+2026-11-04 before review; that historical bypass is not a deployment precedent.
+The Section C1 Beszel stack was separately deployed after review on 2026-11-06.
+Section C2 remains staged and is not deployed. The baseline leaves application
+data, credentials, device addresses, Tailscale identity and existing production
+services on their existing systems.
+
+## Current monitoring deployment status
+
+**C1 deployed and verified:** 2026-11-06 (Africa/Johannesburg), from the
+reviewed IaC at `c7c5e3fec49e26686d9d70563dad56bb427e96bd`. The subsequent
+`4ef2e34` commit only corrected the sudo-session wording in the runbook.
+
+| Component | Deployed configuration / verified result |
+| --- | --- |
+| Beszel Hub | `docker.io/henrygd/beszel@sha256:8514a69d9bbbcb74f371a3205561ee231fc0289739cea64e8131f341d695b770`; healthy, bound to `127.0.0.1:8090` |
+| Beszel agent | `docker.io/henrygd/beszel-agent@sha256:cb6868012964d7a68debaa2c84bb72285e5f08531e81f506bd4c493bf052e41c`; connected to the Hub, non-privileged, SMART and SSH listener disabled |
+| Docker API proxy | `home-server-docker-api-proxy.service`, active on `127.0.0.1:2375`; allowlisted reads passed and disallowed requests were rejected |
+| Private dashboard route | `https://home-server.tail26188d.ts.net:8443` → `http://127.0.0.1:8090`, tailnet-only; existing `443` and `8766` routes remained unchanged |
+| Storage | Hub and agent state under `/var/lib/home-server-monitoring/beszel` on the internal root SSD; no WD mount is used |
+| Rollout result | Native dashboard showed `home-server` Up with host and Docker charts; Home Assistant and collector remained running with zero restarts; no failed systemd units |
+
+Beszel 0.21.1 keeps chart history for up to 30 days by default. Its tiers are
+1-minute samples for 1 hour, 10-minute samples for 12 hours, 20-minute samples
+for 24 hours, 120-minute samples for 7 days, and 480-minute samples for 30
+days; older samples are deleted as the history is compacted. No custom
+retention setting is configured. The [Beszel 0.21.1 retention implementation](https://github.com/henrygd/beszel/blob/v0.21.1/internal/records/records_deletion.go)
+records these deletion windows. The Hub database remains on the internal SSD.
+
+**C2 is not deployed.** Its health-check, heartbeat, NVMe/kernel and Sentry
+units remain a separate review and approval stage; do not install or enable
+their timers as part of the completed C1 rollout.
 
 ## Tracked configuration
 
@@ -163,15 +186,14 @@ On the active Lenovo, compare files read-only and stop on any difference.
 | tmpfiles.d/home-collector-diagnostics.conf | /etc/tmpfiles.d/home-collector-diagnostics.conf | root:root 0644 |
 | nftables/homeassistant.nft | /etc/nftables.d/homeassistant.nft | root:root 0644 |
 
-## Section C1 — Beszel deployment procedure
+## Section C1 — Beszel deployment record and procedure
 
-This is a proposed, review-gated addition for the active Lenovo. It is not
-permission to install or deploy before the implementation PR and this procedure
-have been reviewed. C1 adds only the dedicated monitoring project and its
-loopback Docker API proxy. C2 application checks and Sentry monitors are a
-separately staged deployment after C1 verification. The custom dashboard
-references are future integration guidance; initial access uses Beszel's
-native interface.
+C1 is deployed and passed its rollout checks on 2026-11-06; the verified image
+digests, private 8443 route, and outcome are recorded above. This section keeps
+the reviewed install map and repeatable procedure alongside the actual state.
+C1 uses Beszel's native interface. The custom dashboard references are future
+integration guidance. C2 application checks and Sentry monitors remain staged
+for separate review and approval.
 
 ### Install map
 
@@ -234,7 +256,7 @@ API; it never targets the Lenovo or mounts a workstation socket:
 RUN_BESZEL_AGENT_INTEGRATION=1 bash ops/home-server/monitoring/tests/run-tests.sh
 ```
 
-### Deploy C1 after review
+### C1 deployment procedure (completed 2026-11-06)
 
 1. Install the proxy script, systemd unit and sysusers entry from the install
    map. Run `systemd-sysusers` for the new proxy user. Create
@@ -303,11 +325,14 @@ Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
 
 ## Section C2 — Application health and Sentry alerting
 
-C2 is a separate deployment stage after C1 has passed its dashboard and route
-verification. These files are review-gated and are not permission to enable
-them on the active Lenovo. C2 reads only loopback health endpoints, the
-collector's bounded diagnostics snapshot, systemd result properties, root `/`
-capacity, and small status files from the restricted NVMe/kernel probes.
+C1 passed its dashboard and route verification on 2026-11-06. C2 is the next
+review stage, but is not deployed or approved for activation. Its files below
+describe proposed behavior; complete the live backup, NVMe/kernel, maintenance,
+and Sentry-route verification and review the C2 deployment procedure before
+requesting separate approval to install or enable its timers. C2 reads only
+loopback health endpoints, the collector's bounded diagnostics snapshot,
+systemd result properties, root `/` capacity, and small status files from the
+restricted NVMe/kernel probes.
 
 ### Install map
 
