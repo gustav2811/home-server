@@ -3,9 +3,13 @@
 **Status (2026-11-06):** C1 is deployed and verified on the Lenovo from the
 reviewed IaC. The Hub and agent image digests, active private 8443 route, and
 rollout checks are recorded in [`ops/home-server/README.md`](README.md). The
-existing Tailscale 443 and 8766 routes remain unchanged. C2 is staged for its
-own review and live verification; it is not deployed, and its timers are not
-approved for activation.
+existing Tailscale 443 and 8766 routes remain unchanged. C2 was staged on the
+Lenovo from commit `8ddf612` on 2026-11-06. Its units are installed and verified,
+but all recurring timers remain disabled. Sentry created six C2 Cron monitors
+as disabled because no monitor seats are available; no C2 check-ins are
+recorded. The existing email workflow is connected only to the project issue
+stream. C2 is not operational until active monitors, visible check-ins, and
+email notification are verified.
 
 ## Delivery split
 
@@ -179,11 +183,13 @@ in Git.
    rejected proxy requests, host/container metrics, critical services,
    available memory, and `df -h /`. No failed units, unexpected restarts, WD
    access, or migration-impacting conditions were observed.
-8. **Review and verify C2 next; activation remains gated.** Identify the root
-   controller from `/` only, reconcile the SMART baseline, confirm the existing
-   Sentry email route, then request separate approval before enabling any C2
-   timers. Verify check-ins, notification routing, service health, root
-   capacity, and data/backup freshness.
+8. **C2 staged; activation blocked by Sentry acceptance.** The root controller
+   and SMART baseline are verified, the C2 units pass `systemd-analyze verify`,
+   and the read-only health checks pass. Sentry currently has no available Cron
+   monitor seats, its C2 monitor definitions are disabled with no recorded
+   check-ins, and the existing email workflow has no Cron-monitor source. Keep
+   timers disabled until capacity is available, backend check-ins appear, and a
+   controlled failure/recovery test proves email delivery.
 
 ## Explicit exclusions
 
@@ -197,8 +203,9 @@ in Git.
 - No monitoring data, database, or history on the WD disk while its layout is
   temporary.
 - No custom frontend in C1; no privileged SMART access in the Beszel agent.
-- C1 is deployed and recorded in the operations README. C2 remains undeployed
-  until its separate review and activation approval.
+- C1 is deployed and recorded in the operations README. C2 is staged with all
+  recurring timers disabled; do not enable them until Sentry capacity and
+  notification acceptance pass.
 
 ## References
 

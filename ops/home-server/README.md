@@ -5,7 +5,8 @@ a sanitized record of the working configuration. The Cloudflare lifecycle
 policy and host-side R2 budget guard recorded below were applied directly on
 2026-11-04 before review; that historical bypass is not a deployment precedent.
 The Section C1 Beszel stack was separately deployed after review on 2026-11-06.
-Section C2 remains staged and is not deployed. The baseline leaves application
+Section C2 was staged on the Lenovo on 2026-11-06, but its timers remain
+disabled and it is not operational. The baseline leaves application
 data, credentials, device addresses, Tailscale identity and existing production
 services on their existing systems.
 
@@ -31,9 +32,13 @@ days; older samples are deleted as the history is compacted. No custom
 retention setting is configured. The [Beszel 0.21.1 retention implementation](https://github.com/henrygd/beszel/blob/v0.21.1/internal/records/records_deletion.go)
 records these deletion windows. The Hub database remains on the internal SSD.
 
-**C2 is not deployed.** Its health-check, heartbeat, NVMe/kernel and Sentry
-units remain a separate review and approval stage; do not install or enable
-their timers as part of the completed C1 rollout.
+**C2 is staged but not activated.** Its scripts, environment, baseline,
+restricted service units and Python environment are installed; all four C2
+timers remain disabled. Sentry created six C2 monitor definitions, but they
+are disabled because no Cron monitor seats are available, and Sentry records
+no C2 check-ins. The existing email workflow is connected only to the project
+issue stream. Do not enable C2 timers until monitor capacity, backend-visible
+check-ins, and email alert delivery are verified.
 
 ## Tracked configuration
 
@@ -325,16 +330,18 @@ Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
 
 ## Section C2 — Application health and Sentry alerting
 
-C1 passed its dashboard and route verification on 2026-11-06. C2 is the next
-review stage, but is not deployed or approved for activation. Its files below
-describe proposed behavior; complete the Sentry-route acceptance check and
-review the C2 deployment procedure before requesting separate approval to
-install or enable its timers. C2 reads only loopback health
+C1 passed its dashboard and route verification on 2026-11-06. C2 was staged on
+the Lenovo on 2026-11-06, but it is not operational. Its units are installed
+and verified, while all four recurring timers remain disabled. Sentry shows
+the six C2 monitor definitions as disabled with no check-ins because no Cron
+monitor seats are available. The current high-priority email workflow has no
+Cron-monitor source. Keep timers disabled until Sentry capacity, check-in
+visibility, and email delivery pass acceptance. C2 reads only loopback health
 endpoints, the collector's bounded diagnostics snapshot, systemd result
 properties, root `/` capacity, and small status files from the restricted
 NVMe/kernel probes.
 
-### C2 pre-deployment verification and check-in test (2026-11-06)
+### C2 pre-deployment snapshot (2026-11-06)
 
 | Check | Verified result |
 | --- | --- |
@@ -342,19 +349,46 @@ NVMe/kernel probes.
 | Root NVMe health | An explicit read-only `smartctl --json --all /dev/nvme0` query passed: critical warning 0, available spare 100% (10% threshold), 3% used, media errors 0, error-log entries 13,565, and unsafe shutdowns 62. The three counters match `monitoring/nvme-baseline.json.example`. No other device was queried. |
 | Collector | `/healthz` returned 200. `/v1/status` was current at 2026-11-06 13:04:48 UTC; the internal tick, durable observation, and cloud acknowledgement were fresh. The off-device backup was verified and 32,585 seconds old. |
 | Home Assistant | The loopback endpoint returned 200. `homeassistant-backup.service` had `Result=success`, exit status 0, at 2026-11-06 06:15:53 SAST. |
-| Python venv prerequisite | Ubuntu 26.04.1 has Python 3.14.4, but `python3.14-venv` is not installed. `apt-cache` reports candidate `3.14.4-1ubuntu0.2`; no package was installed. |
-| Credential and C2 units | `/etc/home-collector/sentry_dsn` exists with mode 0640 and numeric owner/group 0:10001. Its value was read only by a transient systemd service through `LoadCredential`; it was never printed. No C2 unit files or timers were installed. |
-| Sentry | The `personal-finance-cloudflare` project has the active daily `ingest-daily-health` monitor. A one-off SDK `in_progress`/`ok` pair for `home-server-maintenance` returned client IDs, but Sentry showed no monitor or check-ins for that slug. Unscheduled maintenance check-ins cannot create a monitor, so maintenance is now checked by the five-minute health monitor. Existing email workflows are for high-priority issues; no explicit Cron-monitor source was found. Email delivery for C2 monitor incidents remains unverified. |
+| Python venv prerequisite | Ubuntu 26.04.1 has Python 3.14.4; the venv package was absent before staging. Apt's simulation proposed three new packages and no upgrades or removals. |
+| Credential and C2 units | `/etc/home-collector/sentry_dsn` exists with mode 0640 and numeric owner/group 0:10001. Its value was read only by systemd through `LoadCredential`; it was never printed. C2 files were not installed at this snapshot. |
+| Sentry before staging | The `personal-finance-cloudflare` project had the active daily `ingest-daily-health` monitor. The high-priority issue workflow was connected only to the project issue stream; Cron-monitor email delivery was unverified. |
 
-The host remained up for about 14 days with 5.8 GiB available memory and no
-failed units. No persistent host configuration changed; temporary wheels and
-transient test services were used only for the Sentry smoke test. Neither WD
-disk was queried. The SMART baseline is reconciled to the current root
-controller. The monitoring thresholds match the observed collector and backup
-cadence. The existing Sentry email action does not prove that Cron-monitor
-incidents reach that route. Create scheduled C2 monitors only in the approved
-activation window, with their timers ready to keep the configured schedules
-satisfied; do not leave five-minute monitors waiting on disabled timers.
+### C2 staging result (2026-11-06)
+
+- Installed `python3.14-venv` plus its two wheel dependencies; apt reported no
+  package upgrades or removals. The hash-locked venv contains certifi 2026.10.23,
+  sentry-sdk 2.74.0, and urllib3 2.8.0.
+- Installed the four C2 scripts/config files and eleven systemd units. The
+  existing `/opt/home-server-monitoring` C1 proxy files were preserved. The
+  existing `/etc/home-server-monitoring` directory and `monitoring.env` remain
+  root-only; the new C2 env and NVMe baseline are root-owned mode 0644.
+- Created the restricted `home-server-monitoring` account (UID/GID 980), its
+  separate `/var/lib/home-server-monitoring-c2` state directory, and the
+  `/run/home-server-monitoring` probe directory. `systemd-analyze verify`
+  passed for all eleven C2 units.
+- The explicit `/dev/nvme0` probe and `nvme0` kernel probe both succeeded with
+  empty failure lists. Their one-shot systemd services also exited successfully.
+  The baseline counters match the current root controller; no other device was
+  queried.
+- A pre-Sentry health evaluation initially exposed a Home Assistant response
+  limit that was smaller than the live homepage. The limit is now 16 KiB, still
+  bounded, and the regression test passes. The current health evaluation reports
+  no failures across applications, data freshness, backups, storage, or
+  maintenance. The health and heartbeat one-shot services both exit 0.
+- Sentry created all six C2 Cron monitor definitions, but every one is disabled
+  with no environment or recorded check-in. The Sentry monitor API reports no
+  Cron monitor seat is available, and disabled monitors ignore check-ins. A
+  successful local SDK result and HTTP 200 did not produce backend-visible
+  check-ins. No C2 alert rule or routing was changed, and no failure/email test
+  was sent.
+- All C2 timers remain disabled. No C1, Docker, Home Assistant, Tailscale, or
+  collector restart occurred; no WD disk or mount was accessed. The optional
+  Beszel integration remains skipped; the C2 suite reports 48 passed and one
+  skipped.
+
+The Sentry seat limit and missing Cron alert route are unresolved operational
+gates. Do not enable recurring C2 timers until the monitors can be active,
+check-ins are visible in Sentry, and a controlled failure produces an email.
 
 ### Install map
 
