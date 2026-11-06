@@ -89,6 +89,105 @@ The host pre-upload guard is deployed on the Lenovo. It sums the two configured 
 - Privileged containers, host networking, and exceptional capabilities are documented with their service requirements and review status.
 - Firewall and remote-access behavior are documented without weakening the working SSH or Tailscale paths.
 
+#### B read-only audit status — 2026-11-05
+
+The Lenovo was inspected read-only over SSH at about 12:44 SAST while
+`wd-ntfs-archive.service` was active. Neither WD partition, its files, nor the
+SSD staging-copy contents were read or changed. No host, container, network,
+firewall, mount, update, or service settings were changed. This is a
+point-in-time inventory; refresh it before maintenance.
+
+**Network and containers**
+
+- UFW is active with default-deny inbound and routed policies. It permits all
+  ports from the home LAN subnet and all traffic on `tailscale0`. A separate
+  nftables rule permits Home Assistant port 8123 from loopback, LAN and
+  Tailscale, and drops other sources. The current router port-forward/UPnP
+  configuration and live Tailscale control-plane ACL were not verified.
+- Host listeners observed: SSH `22/tcp` (all interfaces, subject to UFW);
+  Home Assistant `8123/tcp` (host network, with the additional nftables rule);
+  Home Assistant Python `38403/tcp` (Wi-Fi interface; purpose not identified);
+  go2rtc `18555/tcp` (all interfaces); SSDP `1900/udp` and mDNS `5353/udp`
+  (Home Assistant); Home Assistant Python `58949/udp` and `60075/udp` (all
+  interfaces; exact purpose not identified); and Tailscale transport
+  `41641/udp` (all interfaces, explicitly accepted by the Tailscale firewall
+  chain). Tailscale-only listeners were `443/tcp` (Serve proxy to Home
+  Assistant at `127.0.0.1:8123`), `8766/tcp` (Serve forwarding to
+  `127.0.0.1:8765`). Both backends agree with the
+  [Serve baseline](../ops/home-server/tailscale-serve.md). The
+  `44943/tcp`/`58742/tcp` listeners are tailscaled-managed; their specific
+  roles were not identified. Local-only listeners included systemd-resolved
+  `53/tcp`/`53/udp`, chronyd `323/udp`, diagnostics `8765/tcp`, and go2rtc
+  `18554/tcp`; DHCP client `68/udp` was bound to Wi-Fi. No Tailscale Funnel
+  route was reported.
+- Neither container has Docker-published ports or a Docker socket mount.
+  The collector runs as `10001:10001`, unprivileged, with all capabilities
+  dropped, read-only root filesystem, a 512 MiB memory limit, health check, and
+  10 MiB × 3 Docker log rotation. It was healthy with current telemetry and no
+  pending or quarantined batches.
+- Home Assistant runs as root with `privileged: true`, host networking and a
+  writable root filesystem. Its `/config` bind is read-write and `/run/dbus`
+  is mounted read-only. No resource limits, health check or Docker log limits
+  are configured. The service requirement for privileged mode and host
+  networking has not been established; preserve this compatibility exception
+  until it can be tested.
+
+**Host health and maintenance**
+
+- The root filesystem is on the internal NVMe SSD: 468 GiB total, 120 GiB used,
+  325 GiB available. SMART reported PASSED, zero critical warnings, 100% spare,
+  3% wear, and zero media/integrity errors. The cumulative NVMe Error
+  Information Log Entries counter was 13,565 and unsafe shutdowns were 62; the
+  individual entries were not read during this 2026-11-05 snapshot; see the
+  2026-11-06 NVMe error-log follow-up below.
+- Memory available was 5.7 GiB. The 4 GiB swap file had about 248 KiB in use.
+  CPU package temperature was about 59°C; the highest reported thermal zone was
+  60°C, with no critical-temperature time. Battery full-charge capacity was
+  39.74 Wh against 48 Wh design capacity (about 83%); charge was 100% at the
+  time of inspection.
+- Automatic package-list updates and unattended upgrades are enabled. The next
+  `apt-daily-upgrade.timer` run was scheduled for 2026-11-06 06:36 SAST. The
+  available-update list included Docker, systemd/udev and Tailscale packages.
+  A reboot-required marker named `linux-image-7.0.0-42-generic` and
+  `linux-base`; no active automatic-reboot setting was found. Do not install
+  updates or reboot while the storage copy or checksum comparison is active.
+- Docker uses `json-file`; the collector has rotation limits but Home Assistant
+  does not. Journald occupied 197.4 MiB, no explicit journal size cap was found
+  under `/etc`, and the daily `logrotate.timer` was active.
+
+#### B NVMe error-log follow-up — 2026-11-06
+
+- `smartctl` reported PASSED, zero critical warnings, 100% available spare,
+  3% wear, 29°C, and zero media/data-integrity errors. The lifetime error-log
+  counter remains 13,565, matching the 2026-11-05 snapshot.
+- Reading all 64 error-log slots found one populated record: `Invalid Field in
+  Command` on submission queue 0 (the admin queue), command ID `0x001b`. This
+  is a rejected command/parameter, not a media error. The NVMe 1.2 log format
+  does not include the command opcode, so the originating command or process
+  cannot be identified from this record.
+- The retained kernel journal showed no NVMe I/O errors, timeouts, or controller
+  resets.
+- **Status:** NVMe investigation resolved; low priority, monitor only. These
+  findings do not justify SSD replacement, firmware intervention, or intensive
+  disk testing.
+
+**Remaining for B acceptance**
+
+- Verify router exposure and refresh the current Tailscale ACL from their
+  respective control planes. The host-side firewall and Serve routes alone do
+  not prove the router's WAN policy or current peer authorization.
+- Identify whether Home Assistant's auxiliary listeners on `38403/tcp`,
+  `58949/udp` and `60075/udp` are required, and document the requirements for
+  its privileged/host-network configuration. Add bounded Home Assistant log
+  rotation during a planned maintenance window.
+- After the WD copy and checksum verification finish, apply the pending
+  maintenance updates and schedule the required reboot with the migration
+  owner.
+
+Section B has a documented read-only audit, but its acceptance criteria remain
+open until the unresolved network/container items are documented and the
+post-migration maintenance follow-up is complete.
+
 ### C. Monitoring and actionable alerts
 
 **Outcome:** The owner can tell whether services are working, data is fresh, backups are recent, and the host recovered after maintenance.
@@ -97,6 +196,13 @@ The host pre-upload guard is deployed on the Lenovo. It sums the two configured 
 
 - Add lightweight host and container visibility with Beszel.
 - Monitor meaningful signals: Home Assistant availability, telemetry observation freshness and cloud acknowledgements, unhealthy/restarting containers, backup freshness, disk capacity and health, and reboot completion.
+- Monitor NVMe health: alert if `media_errors` becomes nonzero or increases,
+  `critical_warning` becomes nonzero, or available spare approaches the
+  controller-reported threshold (currently 10%). Track the lifetime
+  `num_err_log_entries` counter and investigate increases without alerting on
+  its existing 13,565 value. Watch kernel logs for NVMe timeouts, controller
+  resets, and I/O errors. Track `unsafe_shutdowns` as a trend; the current count
+  of 62 alone does not establish damage.
 - Add a basic dashboard or status view for the signals that matter; Homepage is an optional private entry point, not a prerequisite.
 - Add an external heartbeat for host-wide outages that local monitoring cannot report. Send success only after the monitored job or reboot recovery has actually completed.
 - Choose notification channels and thresholds that are actionable and avoid noisy alerts.
@@ -131,6 +237,9 @@ The host pre-upload guard is deployed on the Lenovo. It sums the two configured 
 
 - A stopped collector and stale telemetry are detected as distinct failures and produce actionable notifications.
 - Backup freshness and critical host/service health are visible.
+- NVMe SMART and kernel health signals are monitored with alerts based on
+  media errors, critical warnings, available-spare threshold, counter increases,
+  timeouts, resets, and I/O errors.
 - A host-wide outage or missed maintenance completion is detectable through an external heartbeat independent of the Lenovo.
 - Beszel provides private, read-only host and per-container monitoring without disrupting existing routes or services.
 
