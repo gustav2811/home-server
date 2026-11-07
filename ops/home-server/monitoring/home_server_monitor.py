@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local health checks, Sentry checks, and a Healthchecks heartbeat."""
+"""Read-only local health checks and Healthchecks.io reporting."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -324,23 +324,9 @@ def perform_health_checks(now: datetime | None = None, runner: Callable[..., sub
     }
 
 
-def monitor_config() -> dict[str, Any]:
-    interval = int_setting("MONITOR_INTERVAL_SECONDS", 300)
-    if interval % 60:
-        raise CheckFailure("monitor_configuration_invalid")
-    return {
-        "schedule": {"type": "interval", "value": interval // 60, "unit": "minute"},
-        "timezone": os.environ.get("MONITOR_TIMEZONE", "Africa/Johannesburg"),
-        "checkin_margin": int_setting("MONITOR_CHECKIN_MARGIN_MINUTES", 3),
-        "max_runtime": int_setting("MONITOR_MAX_RUNTIME_MINUTES", 2),
-        "failure_issue_threshold": int_setting("MONITOR_FAILURE_ISSUE_THRESHOLD", 2),
-        "recovery_threshold": int_setting("MONITOR_RECOVERY_THRESHOLD", 1),
-    }
-
-
-def _read_healthchecks_credential() -> bytes:
+def _read_healthchecks_credential(env_name: str = "HEALTHCHECKS_HEARTBEAT_URL_FILE") -> bytes:
     try:
-        path = Path(os.environ.get("HEALTHCHECKS_HEARTBEAT_URL_FILE", ""))
+        path = Path(os.environ.get(env_name, ""))
         value = path.read_bytes()
     except (OSError, ValueError) as exc:
         raise CheckFailure("healthchecks_credential_unavailable") from exc
@@ -374,8 +360,8 @@ def validate_healthchecks_url(value: Any) -> str:
     return value
 
 
-def load_healthchecks_heartbeat_url() -> str:
-    raw = _read_healthchecks_credential()
+def load_healthchecks_url(env_name: str) -> str:
+    raw = _read_healthchecks_credential(env_name)
     try:
         value = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -383,7 +369,11 @@ def load_healthchecks_heartbeat_url() -> str:
     return validate_healthchecks_url(value.rstrip("\n"))
 
 
-def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any] = http.client.HTTPSConnection) -> None:
+def load_healthchecks_heartbeat_url() -> str:
+    return load_healthchecks_url("HEALTHCHECKS_HEARTBEAT_URL_FILE")
+
+
+def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any] = http.client.HTTPSConnection, failure_codes: list[str] | None = None) -> None:
     """Send one bounded successful heartbeat without exposing its ping URL."""
     endpoint = validate_healthchecks_url(url)
     parsed = urlsplit(endpoint)
@@ -392,7 +382,8 @@ def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any]
         connection = connection_factory(parsed.hostname, port=443, timeout=HEALTHCHECKS_TIMEOUT_SECONDS)
         connection.request(
             "POST",
-            parsed.path,
+            parsed.path + ("/fail" if failure_codes is not None else ""),
+            body=("\n".join(failure_codes).encode("ascii") if failure_codes is not None else None),
             headers={"Accept": "text/plain", "Connection": "close"},
         )
         response = connection.getresponse()
@@ -409,55 +400,41 @@ def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any]
         raise CheckFailure("healthchecks_ping_rejected")
 
 
-def load_sentry() -> Any:
+def report_health_signal(slug: str, failures: list[str], state_dir: Path, url: Callable[[], str]) -> bool:
+    """Persist consecutive failures before reporting; reset only after an accepted success."""
+    if slug not in MONITORS:
+        raise CheckFailure("healthchecks_signal_invalid")
+    path = state_dir / f"{slug}.failures"
     try:
-        path = Path(os.environ.get("SENTRY_DSN_FILE", ""))
-        dsn = path.read_text(encoding="utf-8").strip()
-    except (OSError, ValueError) as exc:
-        raise CheckFailure("sentry_credential_unavailable") from exc
-    if len(dsn) > 4096 or not dsn.startswith("https://"):
-        raise CheckFailure("sentry_credential_invalid")
-    try:
-        import sentry_sdk
-        sentry_sdk.init(
-            dsn=dsn,
-            environment=os.environ.get("SENTRY_ENVIRONMENT", "production"),
-            send_default_pii=False,
-            default_integrations=False,
-            traces_sample_rate=0.0,
-            shutdown_timeout=5,
-        )
-    except Exception as exc:
-        # Never include the SDK exception: it can contain DSN or endpoint data.
-        raise CheckFailure("sentry_initialization_failed") from exc
-    return sentry_sdk
-
-
-def submit_checkin(sentry_sdk: Any, slug: str, failures: list[str], config: dict[str, Any] | None = None) -> bool:
-    safe_failures = sorted({code for code in failures if SAFE_FAILURE_CODE.fullmatch(code)})
-    sentry_sdk.set_tag("home_server_monitor", slug)
-    sentry_sdk.set_tag("failure_codes", ",".join(safe_failures)[:180] if safe_failures else "none")
-    try:
-        checkin_id = capture_checkin(
-            sentry_sdk,
-            monitor_slug=slug,
-            status="error" if safe_failures else "ok",
-            monitor_config=config,
-        )
-        sentry_sdk.flush(timeout=5)
-    except Exception as exc:
-        raise CheckFailure("sentry_checkin_failed") from exc
-    if checkin_id is None:
-        raise CheckFailure("sentry_checkin_failed")
-    return not safe_failures
-
-
-def capture_checkin(sentry_sdk: Any, **kwargs: Any) -> str | None:
-    """Call the SDK's supported Cron API without requiring a top-level alias."""
-    capture = getattr(sentry_sdk, "capture_checkin", None)
-    if capture is None:
-        from sentry_sdk.crons import capture_checkin as capture
-    return capture(**kwargs)
+        try:
+            count = path.read_text(encoding="ascii")
+        except FileNotFoundError:
+            count = "0"
+        if count not in {"0", "1", "2", "3"}:
+            raise CheckFailure("healthchecks_state_invalid")
+        if failures:
+            safe = sorted({code for code in failures if isinstance(code, str) and SAFE_FAILURE_CODE.fullmatch(code)})
+            if len(safe) != len(set(failures)):
+                safe.append("health_failure_code_invalid")
+            next_count = min(int(count) + 1, 2) if count != "3" else 3
+            temp = path.with_suffix(f".tmp-{os.getpid()}")
+            try:
+                temp.write_text(str(next_count), encoding="ascii")
+                temp.chmod(0o600)
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+            if next_count == 2:
+                send_healthchecks_heartbeat(url(), failure_codes=safe)
+                temp.write_text("3", encoding="ascii")
+                temp.chmod(0o600)
+                temp.replace(path)
+            return False
+        send_healthchecks_heartbeat(url())
+        path.unlink(missing_ok=True)
+        return True
+    except (OSError, UnicodeError) as exc:
+        raise CheckFailure("healthchecks_state_unavailable") from exc
 
 
 def maintenance_state_path() -> Path:
@@ -553,13 +530,19 @@ def main(argv: list[str] | None = None) -> int:
         send_healthchecks_heartbeat(load_healthchecks_heartbeat_url())
         return 0
     if args == ["check"]:
-        sentry_sdk = load_sentry()
         results = perform_health_checks()
         ok = True
-        for slug, failures in results.items():
-            if not submit_checkin(sentry_sdk, slug, failures, monitor_config()):
+        state_dir = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/home-server-monitoring-c2"))
+        for slug in MONITORS:
+            failures = results[slug]
+            try:
+                env_name = "HEALTHCHECKS_" + slug.removeprefix("home-server-").upper().replace("-", "_") + "_URL_FILE"
+                if not report_health_signal(slug, failures, state_dir, lambda: load_healthchecks_url(env_name)):
+                    ok = False
+                    print(f"{slug}: health_check_failed", file=sys.stderr)
+            except CheckFailure as exc:
                 ok = False
-                print(f"{slug}: {','.join(failures)}", file=sys.stderr)
+                print(f"{slug}: {exc.code}", file=sys.stderr)
         return 0 if ok else 1
     if args == ["maintenance-start"]:
         return maintenance_start()

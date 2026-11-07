@@ -19,6 +19,11 @@ The baseline leaves application
 data, credentials, device addresses, Tailscale identity and existing production
 services on their existing systems.
 
+The phase-two source changes for the five health signals are described in the
+[migration plan](ntfy-migration-plan.md#phase-2-release-and-cutover-not-yet-deployed).
+They require separate credentials and owner-led check creation before deployment;
+C2 is not complete until the five advancing pings and alert acceptance are verified.
+
 ## Current monitoring deployment status
 
 The C1 record below describes its original deployment with SMART disabled.
