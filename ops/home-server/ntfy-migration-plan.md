@@ -3,11 +3,11 @@
 **Status (2026-11-07):** PR #88 was merged to `master` as
 `272b46e765cfde82f6e4b42c8ae9bbe75f431481`. The Healthchecks heartbeat is
 installed on the Lenovo and a real ping was confirmed. The production check's
-period, grace, and notification routing have not been verified. Email and ntfy
-Down/Up delivery passed on the separate `My First Check` test, which used a
-five-minute period and seven-minute grace; an ntfy notification reached the
-iPhone while Wi-Fi was disabled. Confirm the production heartbeat settings,
-then migrate the five remaining C2 signals in phase two.
+period and grace are owner-confirmed at five minutes and seven minutes,
+respectively. Email and ntfy Down/Up delivery passed on the separate
+`My First Check` test, which used the same timing; notifications reached the
+iPhone while Wi-Fi was disabled. The owner has paused that temporary check.
+Migrate the five remaining C2 signals in phase two.
 
 ## Architecture
 
@@ -35,10 +35,11 @@ or collector payloads.
   added and deployed the Healthchecks heartbeat.
 - The four C2 timers are enabled on the Lenovo. The independent heartbeat now
   targets Healthchecks.io; its check received a real ping and moved to Up. The
-  configured period and grace remain unverified.
+  owner confirms the check uses a five-minute period and seven-minute grace.
 - The test check `My First Check` demonstrated Healthchecks email and ntfy
   Down/Up alerts on the owner's iPhone with Wi-Fi disabled. The actual
-  `home-server-heartbeat` check's integrations still need to be confirmed.
+  test check is now paused; no deliberate Down event was triggered on the
+  production heartbeat.
 - The existing five C2 health checks and their local `perform_health_checks()`
   logic remain unchanged and still submit Sentry Cron check-ins. Their external
   notification path is phase two.
@@ -54,9 +55,8 @@ or collector payloads.
 The `home-server-heartbeat` Healthchecks.io check exists, received a real ping,
 and was shown as Up. Its separate systemd timer runs every five minutes without
 depending on Docker or the collector; its service sends one normal success ping
-on every invocation. The production check's period and grace have not been
-verified. Set or confirm them as a 5-minute period and 7-minute grace to match
-the timer.
+on every invocation. The owner confirms the check's period is five minutes and
+its grace is seven minutes, matching the timer.
 
 Keep the timer and Healthchecks period paired. Five minutes is the current
 chosen cadence, not a permanent requirement: if it changes, update the expected
@@ -74,10 +74,9 @@ the latest-ping timestamp advances.
 
 **Phone acceptance (delivery tested):** the separate temporary check sent both
 email and ntfy Down/Up notifications; the owner confirmed receipt on the iPhone
-with Wi-Fi disabled. This proves delivery for the account and phone, but the
-notification integrations on the production `home-server-heartbeat` check have
-not been confirmed. Verify that check has the intended email fallback and ntfy
-route before calling phase one fully complete.
+with Wi-Fi disabled. The owner reports the production heartbeat is configured
+properly; its alert path itself was not forced Down for testing. The temporary
+test check is now paused.
 
 **Timing acceptance:** the temporary test check reached Down and delivered its
 alert with a 5-minute period and 7-minute grace. The live heartbeat timer was
@@ -143,14 +142,13 @@ only initially.
    passed in the reviewed PR). For phase two, add coverage for the two-failure
    state machine, every-run healthy pings, recovery, and sanitized failure
    bodies.
-3. **Partially complete:** the owner created `home-server-heartbeat`, installed
-   its secret credential, and confirmed a real ping from the Lenovo. Confirm
-   the production check has a 5-minute period, 7-minute grace, and the intended
-   email and ntfy routes. No ping URL or topic is stored in Git.
+3. **Complete:** the owner created `home-server-heartbeat`, installed its secret
+   credential, confirmed a real ping from the Lenovo, and confirmed the
+   production schedule is 5-minute period / 7-minute grace. No ping URL or topic
+   is stored in Git.
 4. **Delivery tested:** a separate temporary check sent Down and Up alerts to
    both email and ntfy; the owner confirmed iPhone delivery with Wi-Fi off.
-   Still confirm the same notification routes are attached to the real
-   heartbeat check.
+   That test check is paused; no production failure was induced.
 5. **Open:** migrate the five health signals using the two-failure policy.
    Keep the Sentry error and collector alert paths intact. Do not declare all
    of C2 operational until each Healthchecks check advances, the

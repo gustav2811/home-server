@@ -8,9 +8,10 @@ The Section C1 Beszel stack was separately deployed after review on 2026-11-06.
 Section C2 is installed on the Lenovo. Its independent host heartbeat was
 switched to Healthchecks.io on 2026-11-07 and a real ping was confirmed. The
 Healthchecks email and ntfy Down/Up routes were tested on a separate temporary
-check and reached the owner's iPhone with Wi-Fi disabled. The production
-heartbeat check's period, grace, and notification routing still need confirming.
-The five application, data, backup, storage, and maintenance signals still use
+check and reached the owner's iPhone with Wi-Fi disabled. The owner confirms
+the production heartbeat check is configured properly, with a five-minute
+period and seven-minute grace. The temporary `My First Check` is paused. The
+five application, data, backup, storage, and maintenance signals still use
 Sentry Cron check-ins, which cannot create external monitors while the
 organization's monitor allowance is full. See [the ntfy migration plan](ntfy-migration-plan.md)
 for the remaining rollout work.
@@ -52,13 +53,11 @@ NVMe, and kernel timers are enabled. The independent heartbeat now sends to the
 `home-server-heartbeat` Healthchecks.io check every five minutes. A real ping
 from the Lenovo was confirmed, and the ping URL is stored outside Git in the
 root-owned `/etc/home-server-monitoring/healthchecks-heartbeat-url` credential.
-The production check's period and grace have not been verified. The separate
-`My First Check` test used a five-minute period and seven-minute grace; set or
-confirm those values on `home-server-heartbeat` to match its timer.
+The owner confirms the production check uses a five-minute period and
+seven-minute grace, matching the timer. The separate `My First Check` test
+demonstrated email and ntfy Down/Up delivery on the iPhone with Wi-Fi disabled;
+that temporary check is now paused.
 
-Email and ntfy Down/Up delivery were confirmed on a separate temporary
-Healthchecks check. The production heartbeat check's notification routing still
-needs to be confirmed; the dashboard was not inspected during this rollout.
 The five application, data-freshness, backup, storage, and maintenance signals
 still use Sentry Cron check-ins and do not have working external alerts because
 the Sentry Cron monitor allowance is full. Follow the
