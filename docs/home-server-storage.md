@@ -92,11 +92,16 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   migration logs and inventory remain on the SSD. The archive now has one
   complete physical copy: the WD. Folders on the same WD are not independent
   backups.
-- Confirm missing-drive and startup behavior in a controlled maintenance window,
-  implement actionable storage and backup alerts, and decide how to protect
-  irreplaceable media. Configure local service backups only after choosing and
-  testing their retention and missing-drive behavior. The current R2 backups
-  remain separate and do not automatically include the media archive.
+- Local encrypted Home Assistant and collector backups were installed on
+  2026-11-07; their first recovery points decrypted and both SQLite databases
+  passed integrity checks. The collector identity matched. The Home Assistant
+  application was not started from this new recovery point. The WD timer is
+  enabled, but its separate Sentry monitor is disabled remotely and alert
+  delivery is unverified. See [WD backup operations](../ops/home-server/wd-backup/README.md).
+- Confirm physical missing-drive and startup behavior in a controlled
+  maintenance window, establish actionable storage and backup alerts, and
+  decide how to protect irreplaceable media. R2 backups remain separate and do
+  not automatically include the media archive.
 
 ## Organisation and next steps
 
@@ -111,7 +116,7 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   with personal project footage.
 - Establish application-specific mount guards before services use the working
   directories; avoid changing the preserved archive recursively. Personal
-  videos include empty `golf` and `school-projects` directories.
-- The existing Home Assistant and collector R2 jobs remain separate. A WD
-  backup destination needs application-consistent inputs, retention, missing
-  drive checks and restore tests; do not point it at live SQLite files.
+  videos include `golf` and `school-projects` collections.
+- The existing Home Assistant and collector R2 jobs remain separate. The WD
+  job uses a completed Home Assistant archive and an online collector snapshot,
+  not a raw copy of a live SQLite database.

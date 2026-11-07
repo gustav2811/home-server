@@ -11,6 +11,16 @@ readonly ha=/var/backups/homeassistant
 readonly collector=/var/lib/home-collector
 exec 9>/run/lock/home-server-wd-backup.lock
 flock -n 9 || { echo 'WD backup already running' >&2; exit 1; }
+status_dir=/var/lib/home-server-wd-backup
+install -d -o root -g root -m 0755 "$status_dir"
+write_status() {
+  local tmp
+  tmp=$(mktemp "$status_dir/.status.XXXXXXXX")
+  printf '%s\n' "$1" > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$status_dir/status"
+}
+write_status running
 
 guard() {
   [[ "$(findmnt -n -o TARGET -M "$mount" | wc -l)" -eq 1 ]] || {
@@ -119,4 +129,5 @@ for kind in homeassistant collector; do
   done < "$plan_file"
   rm -f -- "$plan_file"
 done
+write_status success
 echo "WD encrypted backup complete: $(basename "$ha_final"), $(basename "$collector_final")"

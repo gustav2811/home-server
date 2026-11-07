@@ -9,7 +9,7 @@ unitdir=/etc/systemd/system
 dest=/srv/home-storage/household/backups
 units=(home-server-wd-backup.service home-server-wd-backup.timer home-server-wd-backup-monitor.service home-server-wd-backup-monitor.timer)
 [[ -d "$stage" && ! -L "$stage" ]] || exit 1
-[[ "$(sha256sum "$stage/SHA256SUMS" | cut -d' ' -f1)" == a737f1d85f98775d7aa15d84b03d6793c8efc36e9167b14e1744923c96e4a0f6 ]] || {
+[[ "$(sha256sum "$stage/SHA256SUMS" | cut -d' ' -f1)" == 79c9ad1e989a8ac79694926fd1fea06fdaa890bdf802168f03e9c258ca7118bc ]] || {
   echo 'Staged manifest does not match reviewed source' >&2; exit 1;
 }
 (cd "$stage" && sha256sum --check SHA256SUMS)

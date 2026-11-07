@@ -1,7 +1,21 @@
-# WD local service backup — preparation
+# WD local service backup
 
-**Not deployed.** This directory is a draft, not an active backup or alert.
-The existing R2 jobs remain the authoritative off-site jobs.
+**Deployed 2026-11-07.** The WD backup timer is enabled for 07:00 SAST
+(up to five minutes randomized delay), and the freshness check for 10:00. The
+existing R2 jobs remain the authoritative off-site jobs. Two collector recovery
+points and one Home Assistant recovery point were created successfully. One
+collector archive and the Home Assistant archive were decrypted on the owner's
+Mac; their SQLite databases passed integrity checks. A collector snapshot was
+also restored to a fresh SQLite file and its identity matched. The Home
+Assistant database was checked in isolation, not by starting
+the full application from this archive. Earlier application-level restore
+evidence is documented in `docs/home-server-recovery.md`.
+
+**External alerting is not operational:** the local freshness service runs, but
+Sentry lists `home-server-wd-local-backup` and the existing home-server cron
+monitors as disabled. Sentry receipt, issue creation and notification delivery
+have not been verified. Investigate the account's monitor quota and existing
+notification route before relying on this check.
 
 The intended daily job keeps an encrypted copy of the latest successful Home
 Assistant archive and creates a separate online SQLite snapshot of the collector
@@ -35,11 +49,13 @@ only, not a collector release.
 The freshness monitor depends on the existing C2
 `/opt/home-server-monitoring/home_server_monitor.py` and its Python environment;
 the source is tracked on `origin/master` under `ops/home-server/monitoring`.
-The prepared monitor uses a separate Sentry cron slug and must be checked for
-actual issue creation and delivery. Its 10:00 check follows the proposed 07:00
-backup. No new monitor or timer has been installed.
+The monitor uses a separate Sentry cron slug and must be checked for actual
+issue creation and delivery. It reads a root-owned persistent status on the SSD
+because systemd can unload the oneshot unit and discard its timestamps. The
+prior status-bridge files are retained for rollback in
+`/var/lib/home-server-wd-backup-release.Pi6eYmXy`.
 
-Before installation: independently review the final scripts, verify the staged
+For a future first installation: independently review the final scripts, verify the staged
 `prepare-deployment.sh` hash separately against reviewed source and stage the
 manifest and all seven files it names. The first-install-only preparation
 script verifies its pinned manifest, WD UUID, empty destination, and monitoring
@@ -50,7 +66,6 @@ their decryption and restore on the Mac using the existing private age identity
 without printing or copying the key or extracted secrets. Restore the collector
 into a new isolated SQLite file, check integrity and identity without starting a
 second collector; exercise Home Assistant restoration in isolation as described
-in `docs/home-server-recovery.md`. Only then enable the timer. A separate WD
-backup freshness monitor is prepared as a separate daily Sentry cron check;
-it needs isolated tests and end-to-end delivery verification before it can be
-relied on. It must not overwrite the collector's R2 diagnostic.
+in `docs/home-server-recovery.md`. An application-level restore of the new
+Home Assistant WD recovery point and end-to-end alert delivery remain
+outstanding. The WD check must not overwrite the collector's R2 diagnostic.

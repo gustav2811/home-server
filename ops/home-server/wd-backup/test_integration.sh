@@ -52,6 +52,7 @@ SH
 chmod +x /tmp/mockbin/*
 export PATH="/tmp/mockbin:$PATH"
 if MOUNT_MISSING=1 bash /test/backup.sh; then echo 'missing mount accepted' >&2; exit 1; fi
+test "$(cat /var/lib/home-server-wd-backup/status)" = running
 if HA_FAILED=1 bash /test/backup.sh; then echo 'failed HA accepted' >&2; exit 1; fi
 if HA_STALE=1 bash /test/backup.sh; then echo 'stale HA archive accepted' >&2; exit 1; fi
 if DISK_FULL=1 bash /test/backup.sh; then echo 'full disk accepted' >&2; exit 1; fi
@@ -72,6 +73,7 @@ for kind in collector homeassistant; do
   printf 'keep me\n' > "$dir/unrelated.txt"
 done
 bash /test/backup.sh
+test "$(cat /var/lib/home-server-wd-backup/status)" = success
 test "$(find /srv/home-storage/household/backups/homeassistant -name '*.age' | wc -l)" -eq 14
 test "$(find /srv/home-storage/household/backups/homeassistant -name '*.sha256' | wc -l)" -eq 14
 test "$(find /srv/home-storage/household/backups/collector -name '*.tar.age' | wc -l)" -eq 14
