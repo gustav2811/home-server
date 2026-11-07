@@ -24,17 +24,16 @@ to identify it.
     └── series/
 ```
 
-The `household` directories are not yet configured media libraries or backup
-jobs. On 2026-11-07 `incoming`, `movies`, `personal-videos`, `photos`,
-and `series` were made writable by `gustav`; `app-data` and `backups` remain
-root-owned pending service-specific access decisions. `movies/Iron Man (2008)`
-contains a byte-compared copy of the archive film as an initial organisation
-test. A separate job started on 2026-11-07 to copy the existing Movies and
-series collections to `movies/Unsorted archive` and `series/Unsorted archive`.
-The copy and checksum comparison completed at 16:36 SAST; originals remain in
-the archive. The job's status and comparison results are recorded under
-`/home/gustav/.local/state/household-media/`. These staging folders are not
-yet curated libraries.
+The household movie and series collections are organised in `movies/Library`
+and `series/Library`; Jellyfin has not yet been configured. On 2026-11-07
+`incoming`, `movies`, `personal-videos`, `photos`, and `series` were made
+writable by `gustav`; `app-data` and `backups` remain root-owned pending
+service-specific access decisions. A copy and checksum comparison of the old
+movie and series collections completed at 16:36 SAST; originals remain in the
+archive. The job's status and comparison results are recorded under
+`/home/gustav/.local/state/household-media/`. After organisation, the owner
+authorised removal of the small remaining `Unsorted archive` staging folders;
+they were deleted, leaving the organised libraries and original archive.
 The archive retains the source folder structures. The original
 NTFS files include permissive modes inherited from their prior mount: for
 example `archive/gustavs-passport` is mode 0777. Review ownership and access
