@@ -141,26 +141,13 @@ class HostChecksTests(unittest.TestCase):
                     self.assertEqual(monitor.maintenance_state_failures(path, NOW), ["maintenance_state_invalid"])
 
     def test_host_heartbeat_never_calls_collector_or_application_checks(self) -> None:
-        class SentryStub:
-            def __init__(self) -> None:
-                self.checkins: list[tuple[str, str]] = []
-
-            def set_tag(self, *_: str) -> None:
-                pass
-
-            def capture_checkin(self, monitor_slug: str, status: str, monitor_config: dict) -> str:
-                self.checkins.append((monitor_slug, status))
-                return "check-in-id"
-
-            def flush(self, timeout: int) -> None:
-                pass
-
-        fake = SentryStub()
-        with patch.object(monitor, "load_sentry", return_value=fake), patch.object(
+        with patch.object(monitor, "load_healthchecks_heartbeat_url", return_value="https://hc-ping.com/12345678-1234-1234-1234-123456789abc"), patch.object(
+            monitor, "send_healthchecks_heartbeat"
+        ) as send, patch.object(
             monitor, "perform_health_checks", side_effect=AssertionError("heartbeat coupled to local services")
         ):
             self.assertEqual(monitor.main(["heartbeat"]), 0)
-        self.assertEqual(fake.checkins, [(monitor.HEARTBEAT_MONITOR, "ok")])
+        send.assert_called_once_with("https://hc-ping.com/12345678-1234-1234-1234-123456789abc")
 
     def test_maintenance_window_clears_only_after_post_checks_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -210,6 +197,103 @@ class HostChecksTests(unittest.TestCase):
                 monitor.maintenance_start()
                 self.assertEqual(monitor.maintenance_finish(False), 0)
                 self.assertEqual(monitor.maintenance_state_failures(path, NOW), ["maintenance_aborted"])
+
+
+class HealthchecksHeartbeatTests(unittest.TestCase):
+    URL = "https://hc-ping.com/12345678-1234-1234-1234-123456789abc"
+
+    class Response:
+        def __init__(self, status: int = 200, body: bytes = b"OK") -> None:
+            self.status = status
+            self.body = body
+
+        def read(self, limit: int) -> bytes:
+            return self.body[:limit]
+
+    class Connection:
+        def __init__(self, response: "HealthchecksHeartbeatTests.Response") -> None:
+            self.response = response
+            self.requests: list[tuple[str, str, object, dict[str, str]]] = []
+            self.closed = False
+
+        def request(self, method: str, path: str, body: object = None, headers: dict[str, str] | None = None) -> None:
+            self.requests.append((method, path, body, headers or {}))
+
+        def getresponse(self) -> "HealthchecksHeartbeatTests.Response":
+            return self.response
+
+        def close(self) -> None:
+            self.closed = True
+
+    def factory(self, response: "HealthchecksHeartbeatTests.Response", connections: list["HealthchecksHeartbeatTests.Connection"]):
+        def build(host: str, port: int, timeout: int) -> "HealthchecksHeartbeatTests.Connection":
+            self.assertEqual((host, port, timeout), ("hc-ping.com", 443, monitor.HEALTHCHECKS_TIMEOUT_SECONDS))
+            connection = self.Connection(response)
+            connections.append(connection)
+            return connection
+
+        return build
+
+    def test_every_healthy_heartbeat_invocation_posts_a_success_ping(self) -> None:
+        connections: list[HealthchecksHeartbeatTests.Connection] = []
+        sender = self.factory(self.Response(), connections)
+        monitor.send_healthchecks_heartbeat(self.URL, sender)
+        monitor.send_healthchecks_heartbeat(self.URL, sender)
+        self.assertEqual(len(connections), 2)
+        for connection in connections:
+            self.assertEqual(connection.requests, [("POST", "/12345678-1234-1234-1234-123456789abc", None, {"Accept": "text/plain", "Connection": "close"})])
+            self.assertTrue(connection.closed)
+
+    def test_http_200_is_rejected_when_the_response_body_is_not_exactly_ok(self) -> None:
+        for body in (b"OK (not found)", b"OK\n", b"rate limited", b""):
+            with self.subTest(body=body):
+                with self.assertRaises(monitor.CheckFailure) as error:
+                    monitor.send_healthchecks_heartbeat(self.URL, self.factory(self.Response(200, body), []))
+                self.assertEqual(error.exception.code, "healthchecks_ping_rejected")
+
+    def test_invalid_ping_urls_are_rejected_without_leaking_the_credential(self) -> None:
+        secret = "https://example.invalid/secret-ping-url"
+        for candidate in (secret, "http://hc-ping.com/a", "https://hc-ping.com/", "https://hc-ping.com/a?secret=x", "https://hc-ping.com/a#fragment"):
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(monitor.CheckFailure) as error:
+                    monitor.send_healthchecks_heartbeat(candidate, self.factory(self.Response(), []))
+                self.assertEqual(error.exception.code, "healthchecks_credential_invalid")
+                self.assertNotIn("secret-ping-url", str(error.exception))
+
+    def test_timeout_fails_without_leaking_the_ping_url(self) -> None:
+        class TimeoutConnection:
+            def request(self, *_: object, **__: object) -> None:
+                raise TimeoutError("https://hc-ping.com/should-not-appear")
+
+            def close(self) -> None:
+                pass
+
+        with self.assertRaises(monitor.CheckFailure) as error:
+            monitor.send_healthchecks_heartbeat(self.URL, lambda *_args, **_kwargs: TimeoutConnection())
+        self.assertEqual(error.exception.code, "healthchecks_ping_failed")
+        self.assertNotIn("should-not-appear", str(error.exception))
+
+    def test_connection_factory_failure_is_sanitized(self) -> None:
+        secret = "https://hc-ping.com/credential-must-not-appear"
+
+        def fail_to_create(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError(secret)
+
+        with self.assertRaises(monitor.CheckFailure) as error:
+            monitor.send_healthchecks_heartbeat(secret, fail_to_create)
+        self.assertEqual(error.exception.code, "healthchecks_ping_failed")
+        self.assertNotIn("credential-must-not-appear", str(error.exception))
+
+    def test_heartbeat_credential_file_is_validated_without_leakage(self) -> None:
+        secret = "https://example.invalid/do-not-log-this"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "heartbeat-url"
+            path.write_text(secret, encoding="utf-8")
+            with patch.dict(os.environ, {"HEALTHCHECKS_HEARTBEAT_URL_FILE": str(path)}, clear=False):
+                with self.assertRaises(monitor.CheckFailure) as error:
+                    monitor.load_healthchecks_heartbeat_url()
+        self.assertEqual(error.exception.code, "healthchecks_credential_invalid")
+        self.assertNotIn("do-not-log-this", str(error.exception))
 
 
 if __name__ == "__main__":

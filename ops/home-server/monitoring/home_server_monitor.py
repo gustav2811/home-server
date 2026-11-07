@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local health checks and Sentry Cron check-ins for the home server."""
+"""Read-only local health checks, Sentry checks, and a Healthchecks heartbeat."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from typing import Any, Callable
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_STATUS_BYTES = 16 * 1024
@@ -27,10 +28,13 @@ MONITORS = (
 )
 HEARTBEAT_MONITOR = "home-server-heartbeat"
 SAFE_FAILURE_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
+HEALTHCHECKS_HOST = "hc-ping.com"
+MAX_HEALTHCHECKS_CREDENTIAL_BYTES = 4096
+HEALTHCHECKS_TIMEOUT_SECONDS = 5
 
 
 class CheckFailure(Exception):
-    """A sanitized health failure code, safe for a Sentry tag."""
+    """A sanitized health failure code safe to show in a service result."""
 
     def __init__(self, code: str) -> None:
         if not SAFE_FAILURE_CODE.fullmatch(code):
@@ -334,6 +338,77 @@ def monitor_config() -> dict[str, Any]:
     }
 
 
+def _read_healthchecks_credential() -> bytes:
+    try:
+        path = Path(os.environ.get("HEALTHCHECKS_HEARTBEAT_URL_FILE", ""))
+        value = path.read_bytes()
+    except (OSError, ValueError) as exc:
+        raise CheckFailure("healthchecks_credential_unavailable") from exc
+    if not value or len(value) > MAX_HEALTHCHECKS_CREDENTIAL_BYTES:
+        raise CheckFailure("healthchecks_credential_invalid")
+    return value
+
+
+def validate_healthchecks_url(value: Any) -> str:
+    """Accept only a direct HTTPS ping URL without leaking it in errors."""
+    if not isinstance(value, str) or not value or len(value) > 1024 or value != value.strip():
+        raise CheckFailure("healthchecks_credential_invalid")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except (ValueError, UnicodeError) as exc:
+        raise CheckFailure("healthchecks_credential_invalid") from exc
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != HEALTHCHECKS_HOST
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and port != 443)
+        or not parsed.path.startswith("/")
+        or parsed.path == "/"
+        or not re.fullmatch(r"/[A-Za-z0-9_/-]{1,512}", parsed.path)
+    ):
+        raise CheckFailure("healthchecks_credential_invalid")
+    return value
+
+
+def load_healthchecks_heartbeat_url() -> str:
+    raw = _read_healthchecks_credential()
+    try:
+        value = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CheckFailure("healthchecks_credential_invalid") from exc
+    return validate_healthchecks_url(value.rstrip("\n"))
+
+
+def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any] = http.client.HTTPSConnection) -> None:
+    """Send one bounded successful heartbeat without exposing its ping URL."""
+    endpoint = validate_healthchecks_url(url)
+    parsed = urlsplit(endpoint)
+    connection = None
+    try:
+        connection = connection_factory(parsed.hostname, port=443, timeout=HEALTHCHECKS_TIMEOUT_SECONDS)
+        connection.request(
+            "POST",
+            parsed.path,
+            headers={"Accept": "text/plain", "Connection": "close"},
+        )
+        response = connection.getresponse()
+        response_body = response.read(3)
+    except Exception as exc:
+        raise CheckFailure("healthchecks_ping_failed") from exc
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+    if response.status != 200 or response_body != b"OK":
+        raise CheckFailure("healthchecks_ping_rejected")
+
+
 def load_sentry() -> Any:
     try:
         path = Path(os.environ.get("SENTRY_DSN_FILE", ""))
@@ -475,8 +550,7 @@ def maintenance_finish(check_success: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["heartbeat"]:
-        sentry_sdk = load_sentry()
-        submit_checkin(sentry_sdk, HEARTBEAT_MONITOR, [], monitor_config())
+        send_healthchecks_heartbeat(load_healthchecks_heartbeat_url())
         return 0
     if args == ["check"]:
         sentry_sdk = load_sentry()
