@@ -7,9 +7,10 @@ existing Tailscale 443 and 8766 routes remain unchanged. C2 was staged from
 commit `8ddf612` and its four timers were enabled later on 2026-11-06 after
 owner approval. Sentry's six C2 Cron monitors remain disabled because the
 organization's 1/1 monitor allowance is full; no C2 check-ins are recorded.
-The timers run local checks without working external alerts. The heartbeat-only
-Healthchecks.io adapter and unit credential wiring are implemented in Git but
-not deployed; the five other C2 signals remain on the existing Sentry path.
+The five other C2 signals run local checks without working external Sentry
+alerts. The independent host heartbeat now uses Healthchecks.io. The separate
+WD backup freshness check also uses Healthchecks.io and its ntfy failure and
+recovery notifications were confirmed on the owner's phone.
 The Sentry rollout below is historical. See the
 [ntfy migration plan](ntfy-migration-plan.md) for the staged cutover and
 acceptance gates.
@@ -28,8 +29,9 @@ tailnet-only Tailscale Serve route.
 The Hub and host-network agent run in a dedicated Compose project. The agent
 connects outbound to `http://127.0.0.1:8090` over Beszel's authenticated
 WebSocket and has `DISABLE_SSH=true`. The agent has no inbound listener, no
-Docker socket, no privileged mode, no `CAP_SYS_ADMIN`, and SMART probing is
-disabled. Hub password authentication stays enabled and container details/logs
+Docker socket, no privileged mode, no `CAP_SYS_ADMIN`, and no raw disk access.
+Separate restricted host probes supply SMART snapshots to the agent; see
+[the deployed SMART bridge](monitoring/beszel-smart.md). Hub password authentication stays enabled and container details/logs
 stay disabled.
 
 Beszel's documented local Unix-socket mode was evaluated. It shares a socket
@@ -55,7 +57,7 @@ other metadata are discarded. Unit tests use a fake Docker Unix socket, assert
 the allowed requests reach it, and verify rejected requests do not. An opt-in
 integration test runs the digest-pinned Beszel agent against the same proxy and
 a disposable Docker API fixture; it fails on any unexpected denied request.
-The Compose contract checks loopback binding, authentication, disabled SMART,
+The Compose contract checks loopback binding, authentication, the SMART bridge,
 image digests, and the absence of a Docker socket mount or privileged
 capability.
 

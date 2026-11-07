@@ -37,8 +37,8 @@ class C2ContractTests(unittest.TestCase):
         plan = (ROOT.parent / "ntfy-migration-plan.md").read_text()
         self.assertIn("OnUnitActiveSec=5min", timer)
         self.assertIn("7-minute grace", plan)
-        self.assertIn("Healthchecks.io email", plan)
-        self.assertIn("phone locked", plan)
+        self.assertIn("email and ntfy Down/Up notifications", plan)
+        self.assertIn("Wi-Fi disabled", plan)
         self.assertIn("HTTP 200", plan)
 
     def test_systemd_timers_and_sentry_thresholds_match_five_minute_checks(self) -> None:

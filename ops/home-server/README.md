@@ -20,11 +20,11 @@ services on their existing systems.
 
 ## Current monitoring deployment status
 
-The C1 record below describes its original deployment with SMART disabled. A
-separately reviewed SMART bridge is documented in
-[monitoring/beszel-smart.md](monitoring/beszel-smart.md); consult its deployment
-record before assuming it is installed. The bridge must not grant the Beszel
-agent raw device access or capabilities.
+The C1 record below describes its original deployment with SMART disabled.
+The separately reviewed [SMART bridge](monitoring/beszel-smart.md) was deployed
+on 2026-11-07 and reports the SSD and WD without granting the Beszel agent raw
+device access or capabilities. The WD local backup and its tested
+Healthchecks/ntfy check are documented in [WD backup operations](wd-backup/README.md).
 
 **C1 deployed and verified:** 2026-11-06 (Africa/Johannesburg), from the
 reviewed IaC at `c7c5e3fec49e26686d9d70563dad56bb427e96bd`. The subsequent
@@ -360,9 +360,9 @@ the Lenovo on 2026-11-06 and its four timers were enabled later that day after
 owner approval. Its local checks run, but Sentry shows all six C2 monitor
 definitions as disabled with no check-ins because no Cron monitor seats are
 available. The current high-priority email workflow has no Cron-monitor source.
-The active C2 timers therefore do not provide verified external alerts. The
-heartbeat-first Healthchecks.io implementation is in Git but not deployed; see
-[ntfy-migration-plan.md](ntfy-migration-plan.md). C2
+The five application-specific C2 signals therefore do not provide verified
+external alerts. The independent Healthchecks host heartbeat was deployed on
+2026-11-07; see [ntfy-migration-plan.md](ntfy-migration-plan.md). C2
 reads only loopback health endpoints, the collector's bounded diagnostics
 snapshot, systemd result properties, root `/` capacity, and small status files
 from the restricted NVMe/kernel probes.
