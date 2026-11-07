@@ -5,13 +5,15 @@ a sanitized record of the working configuration. The Cloudflare lifecycle
 policy and host-side R2 budget guard recorded below were applied directly on
 2026-11-04 before review; that historical bypass is not a deployment precedent.
 The Section C1 Beszel stack was separately deployed after review on 2026-11-06.
-Section C2 is installed on the Lenovo and its four recurring timers were
-enabled on 2026-11-06. Its Sentry Cron monitors remain disabled because the
-organization's monitor allowance is full, so C2 is running local checks without
-working external alerts. The heartbeat-first Healthchecks.io adapter is
-implemented in Git; the host still uses the Sentry-backed heartbeat until the
-Healthchecks check, secret URL, email fallback, and iPhone delivery are ready.
-See [the ntfy migration plan](ntfy-migration-plan.md).
+Section C2 is installed on the Lenovo. Its independent host heartbeat was
+switched to Healthchecks.io on 2026-11-07 and a real ping was confirmed. The
+Healthchecks email and ntfy Down/Up routes were tested on a separate temporary
+check and reached the owner's iPhone with Wi-Fi disabled. The production
+heartbeat check's period, grace, and notification routing still need confirming.
+The five application, data, backup, storage, and maintenance signals still use
+Sentry Cron check-ins, which cannot create external monitors while the
+organization's monitor allowance is full. See [the ntfy migration plan](ntfy-migration-plan.md)
+for the remaining rollout work.
 The baseline leaves application
 data, credentials, device addresses, Tailscale identity and existing production
 services on their existing systems.
@@ -38,16 +40,24 @@ days; older samples are deleted as the history is compacted. No custom
 retention setting is configured. The [Beszel 0.21.1 retention implementation](https://github.com/henrygd/beszel/blob/v0.21.1/internal/records/records_deletion.go)
 records these deletion windows. The Hub database remains on the internal SSD.
 
-**C2 checks are running without working external alerts.** Its scripts,
-environment, baseline, restricted service units, and Python environment are
-installed; the health, heartbeat, NVMe, and kernel timers are enabled. Sentry
-created six C2 monitor definitions, but they remain disabled because no Cron
-monitor seats are available, and Sentry records no C2 check-ins. The existing
-email workflow is connected only to the project issue stream. Follow the
-[ntfy migration plan](ntfy-migration-plan.md) before treating C2 as operational.
-The current host still uses the Sentry-backed heartbeat; the heartbeat-first
-Healthchecks.io implementation is in Git pending external setup and iPhone
-delivery acceptance.
+**C2 is partially operational.** Its scripts, environment, baseline, restricted
+service units, and Python environment are installed; the health, heartbeat,
+NVMe, and kernel timers are enabled. The independent heartbeat now sends to the
+`home-server-heartbeat` Healthchecks.io check every five minutes. A real ping
+from the Lenovo was confirmed, and the ping URL is stored outside Git in the
+root-owned `/etc/home-server-monitoring/healthchecks-heartbeat-url` credential.
+The production check's period and grace have not been verified. The separate
+`My First Check` test used a five-minute period and seven-minute grace; set or
+confirm those values on `home-server-heartbeat` to match its timer.
+
+Email and ntfy Down/Up delivery were confirmed on a separate temporary
+Healthchecks check. The production heartbeat check's notification routing still
+needs to be confirmed; the dashboard was not inspected during this rollout.
+The five application, data-freshness, backup, storage, and maintenance signals
+still use Sentry Cron check-ins and do not have working external alerts because
+the Sentry Cron monitor allowance is full. Follow the
+[ntfy migration plan](ntfy-migration-plan.md) before treating all of C2 as
+operational.
 
 ## Tracked configuration
 
