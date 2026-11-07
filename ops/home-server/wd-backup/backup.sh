@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# DRAFT ONLY: retention, recovery test, and failure-path coverage are pending.
-# Do not install or schedule this script until those checks are complete.
+# DRAFT ONLY: the real backup and recovery test, deployment review, and
+# external alert delivery verification are pending. Do not schedule yet.
 set -Eeuo pipefail
 umask 077
 
@@ -35,7 +35,15 @@ source /etc/home-collector/backup.env
 }
 latest=$(find "$ha" -maxdepth 1 -type f -name 'homeassistant-*.tar.gz.age' -mmin -1560 -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)
 [[ -n "$latest" && -s "$latest" ]] || { echo 'No recent encrypted Home Assistant backup' >&2; exit 1; }
-free_bytes=$(df -PB1 --output=avail "$mount" | tail -1 | tr -d ' ')
+ha_start=$(systemctl show homeassistant-backup.service -p ExecMainStartTimestamp --value)
+ha_start_epoch=$(date -d "$ha_start" +%s)
+[[ "$(TZ=Africa/Johannesburg date -d "@$ha_start_epoch" +%F)" == "$(TZ=Africa/Johannesburg date +%F)" ]] || {
+  echo 'No successful Home Assistant backup started today' >&2; exit 1;
+}
+[[ "$(stat -c %Y "$latest")" -ge "$ha_start_epoch" ]] || {
+  echo 'Home Assistant archive predates latest backup job' >&2; exit 1;
+}
+free_bytes=$(df -B1 --output=avail "$mount" | tail -1 | tr -d ' ')
 ha_bytes=$(stat -c %s "$latest")
 db_bytes=$(stat -c %s "$collector/collector.sqlite3")
 needed=$((2147483648 + ha_bytes + 2 * db_bytes))
@@ -77,6 +85,8 @@ else
   mv --no-clobber -- "$ha_tmp" "$ha_final"
 fi
 ha_tmp=
+(cd "$dest/homeassistant" && sha256sum -- "$(basename "$ha_final")" > "$(basename "$ha_final").sha256")
+(cd "$dest/homeassistant" && sha256sum --check -- "$(basename "$ha_final").sha256")
 
 docker compose -f /opt/home-collector/compose.yaml --env-file /opt/home-collector/release.env exec -T collector \
   python /opt/ops/backup.py backup /data/collector.sqlite3 "/data/$(basename "$work")/collector.sqlite3"
@@ -92,4 +102,21 @@ mv --no-clobber -- "$collector_tmp" "$collector_final"
 collector_tmp=
 (cd "$dest/collector" && sha256sum -- "$(basename "$collector_final")" > "$(basename "$collector_final").sha256")
 (cd "$dest/collector" && sha256sum --check -- "$(basename "$collector_final").sha256")
+# Prune only after both new recovery points were successfully created and checked.
+# The private, root-owned directories prevent unprivileged path substitution.
+for kind in homeassistant collector; do
+  guard
+  plan_file=$(mktemp /run/home-server-wd-retention.XXXXXXXX)
+  if ! python3 /opt/home-server-wd-backup/retention.py "$dest/$kind" "$kind" > "$plan_file"; then
+    rm -f -- "$plan_file"
+    echo "Could not calculate $kind retention" >&2
+    exit 1
+  fi
+  while IFS= read -r -d '' obsolete; do
+    guard
+    [[ "$obsolete" == "$dest/$kind/"* && -f "$obsolete" && ! -L "$obsolete" ]] || exit 1
+    rm -f -- "$obsolete"
+  done < "$plan_file"
+  rm -f -- "$plan_file"
+done
 echo "WD encrypted backup complete: $(basename "$ha_final"), $(basename "$collector_final")"

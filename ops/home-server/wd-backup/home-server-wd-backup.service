@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypted local household service backup to WD
+After=docker.service homeassistant-backup.service
+Requires=docker.service
+RequiresMountsFor=/srv/home-storage
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/home-server-wd-backup/backup.sh
+TimeoutStartSec=2h
+NoNewPrivileges=true
+PrivateTmp=true

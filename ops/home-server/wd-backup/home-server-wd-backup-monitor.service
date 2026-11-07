@@ -1,0 +1,21 @@
+[Unit]
+Description=Independent WD local backup freshness check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=home-server-monitoring
+Group=home-server-monitoring
+EnvironmentFile=/etc/home-server-monitoring/health.env
+LoadCredential=sentry-dsn:/etc/home-collector/sentry_dsn
+Environment=SENTRY_DSN_FILE=%d/sentry-dsn
+ExecStart=/opt/home-server-monitoring/venv/bin/python /opt/home-server-wd-backup/monitor.py
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
