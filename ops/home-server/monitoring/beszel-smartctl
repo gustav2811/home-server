@@ -1,0 +1,36 @@
+#!/bin/busybox sh
+# Read-only smartctl adapter for the pinned Beszel agent. No device access.
+set -eu
+BB=/bin/busybox
+BASE=/var/lib/beszel-smart
+scan=0
+device=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --scan) scan=1 ;;
+    -j|--json=c|-a) ;;
+    -d) shift; [ "$#" -gt 0 ] || exit 2; case "$1" in nvme|sat) ;; *) exit 2;; esac ;;
+    -l) shift; [ "$#" -gt 0 ] && [ "$1" = devstat ] || exit 2 ;;
+    -n) shift; [ "$#" -gt 0 ] && [ "$1" = standby ] || exit 2 ;;
+    /dev/nvme0|/dev/sda) [ -z "$device" ] || exit 2; device="$1" ;;
+    *) exit 2 ;;
+  esac
+  shift
+done
+if [ "$scan" = 1 ]; then
+  [ -z "$device" ] || exit 2
+  printf '%s\n' '{"devices":[{"name":"/dev/nvme0","type":"nvme","protocol":"NVMe"},{"name":"/dev/sda","type":"sat","protocol":"ATA"}]}'
+  exit 0
+fi
+case "$device" in
+  /dev/nvme0) file="$BASE/nvme.json" ;;
+  /dev/sda) file="$BASE/wd.json" ;;
+  *) exit 2 ;;
+esac
+[ -f "$file" ] && [ ! -L "$file" ] || exit 2
+now=$("$BB" date +%s)
+updated=$("$BB" stat -c %Y "$file")
+age=$((now - updated))
+# Do not make an old snapshot look freshly collected to Beszel.
+[ "$age" -ge -30 ] && [ "$age" -le 900 ] || exit 2
+exec "$BB" cat "$file"

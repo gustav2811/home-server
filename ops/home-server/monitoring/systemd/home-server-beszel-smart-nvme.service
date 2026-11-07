@@ -1,0 +1,30 @@
+[Unit]
+Description=Collect root NVMe SMART snapshot for Beszel
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=home-server-monitoring
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/beszel_smart_snapshot.py nvme
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ReadWritePaths=/var/lib/home-server-monitoring/beszel-smart
+DevicePolicy=closed
+DeviceAllow=/dev/nvme0 r
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service ioctl

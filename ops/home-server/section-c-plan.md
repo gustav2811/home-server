@@ -105,7 +105,7 @@ cloud acknowledgement age 15 minutes, backup age 30 hours, and root free space
 below 15% or 20 GiB. These must be checked against normal cadence before
 enabling alerts.
 
-The SMART probe is a separate, narrowly sandboxed systemd template with a
+The C2 SMART probe is a separate, narrowly sandboxed systemd template with a
 closed device policy, one read-only device allowlist entry, and `CAP_SYS_ADMIN`
 only in that isolated probe. It first resolves `/`'s backing block-device
 sysfs path and refuses to call `smartctl` unless the selected controller
@@ -115,7 +115,10 @@ values with the current controller before enabling its timer. Kernel checks
 read only the recent journal window filtered to that same controller. If the
 privilege or device boundary cannot be kept narrow, defer SMART monitoring and
 report the acceptance gap. The general Beszel agent retains `SMART_DEVICES=""`
-and receives no SMART capability.
+and receives no SMART capability. A separately reviewed snapshot adapter for
+the native Beszel SMART page is described in
+[monitoring/beszel-smart.md](monitoring/beszel-smart.md); it retains the
+agent's no-device, no-capability boundary.
 
 ### Dashboard direction
 

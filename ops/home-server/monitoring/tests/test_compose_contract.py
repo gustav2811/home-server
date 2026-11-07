@@ -65,11 +65,16 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(agent["environment"]["HUB_URL"], "http://127.0.0.1:8090")
         self.assertEqual(agent["environment"]["DISABLE_SSH"], "true")
         self.assertEqual(agent["environment"]["DOCKER_HOST"], "tcp://127.0.0.1:2375")
-        self.assertEqual(agent["environment"]["SMART_DEVICES"], "")
+        self.assertEqual(agent["environment"]["SMART_DEVICES"], "/dev/nvme0:nvme,/dev/sda:sat")
+        self.assertEqual(agent["environment"]["SMART_INTERVAL"], "10m")
         self.assertEqual(agent["environment"]["FILESYSTEM"], "/var/lib/beszel-agent")
         self.assertNotIn("ports", agent)
         self.assertNotIn("cap_add", agent)
         self.assertNotIn("privileged", agent)
+        self.assertNotIn("devices", agent)
+        for volume in agent["volumes"]:
+            if volume["source"] in {"/usr/bin/busybox", "/opt/home-server-monitoring/beszel-smartctl", "/var/lib/home-server-monitoring/beszel-smart"}:
+                self.assertTrue(volume.get("read_only"), volume)
         volumes = json.dumps(agent["volumes"])
         self.assertEqual(
             {volume["source"] for volume in agent["volumes"]},
@@ -78,6 +83,9 @@ class ComposeContractTests(unittest.TestCase):
                 "/sys",
                 "/etc/hostname",
                 "/etc/os-release",
+                "/usr/bin/busybox",
+                "/opt/home-server-monitoring/beszel-smartctl",
+                "/var/lib/home-server-monitoring/beszel-smart",
             },
         )
         self.assertNotIn("docker.sock", volumes)

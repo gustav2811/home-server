@@ -55,13 +55,19 @@ services:
       FILESYSTEM: /var/lib/beszel-agent
       HUB_URL: http://127.0.0.1:8090
       KEY: ${BESZEL_AGENT_KEY:?set BESZEL_AGENT_KEY in monitoring.env}
-      SMART_DEVICES: ""
+      # The adapter reads fresh snapshots; the agent still has no raw devices
+      # or SMART capabilities. Snapshots expire after a 15-minute grace period.
+      SMART_DEVICES: /dev/nvme0:nvme,/dev/sda:sat
+      SMART_INTERVAL: 10m
       TOKEN: ${BESZEL_AGENT_TOKEN:?set BESZEL_AGENT_TOKEN in monitoring.env}
     volumes:
       - /var/lib/home-server-monitoring/beszel/agent:/var/lib/beszel-agent
       - /sys:/sys:ro
       - /etc/hostname:/etc/hostname:ro
       - /etc/os-release:/etc/os-release:ro
+      - /usr/bin/busybox:/bin/busybox:ro
+      - /opt/home-server-monitoring/beszel-smartctl:/usr/local/bin/smartctl:ro
+      - /var/lib/home-server-monitoring/beszel-smart:/var/lib/beszel-smart:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
