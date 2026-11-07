@@ -13,7 +13,7 @@ The server should be able to run routine operations unattended, provide clear an
 - Lenovo laptop running Ubuntu Server, Docker, Home Assistant, the Tapo telemetry collector, and Tailscale.
 - Encrypted offsite backups already run to Cloudflare R2 for the collector and Home Assistant. The collector job creates and verifies a consistent SQLite snapshot, then checks its R2 round trip. The Home Assistant job stops cleanly for a consistent config snapshot and checks its R2 round trip. Both restore checks and remaining gaps are recorded in [home server backup and recovery](home-server-recovery.md).
 - A collector archive has been decrypted and its SQLite integrity checked. A full replacement-host recovery has not yet been rehearsed.
-- A Western Digital WD40NMZW USB HDD reports 4 TB (about 3.6 TiB), with existing NTFS and exFAT partitions. It is currently not mounted. Its contents and health are not yet established; preserve the partitions and data until inspected.
+- A Western Digital WD40NMZW 4 TB USB HDD now provides one ext4 household filesystem at `/srv/home-storage` (about 3.6 TiB). It holds the original archive and space for future household media and local backups. See [home server storage](home-server-storage.md) for the migration, mount and remaining work.
 - The laptop has a battery that may provide short power-loss protection. Battery condition and shutdown behavior need review; the router may still lose power.
 - Existing services have operational documentation in [Home Collector README](home-collector/README.md) and [Home Collector Architecture](home-collector/ARCHITECTURE.md). Those files remain the authority for the deployed collector, its identity, source assignments, and operations.
 
@@ -27,7 +27,7 @@ The server should be able to run routine operations unattended, provide clear an
 
 - Review both existing R2 backup scripts, what data they include, encryption, retention, verification, and restore instructions.
 - Perform a controlled restore test for Home Assistant and the collector; distinguish archive/upload verification from application-level recovery.
-- Inspect the WD drive read-only first: identify filesystems, inspect existing contents, and check disk health. Decide its role and filesystem only after that review.
+- Use the WD as shared household storage for the archive, future media libraries and local service backups; the original partitions were inspected and their data copied and checked before consolidation. See [home server storage](home-server-storage.md).
 - If suitable, add the WD as an independent local backup destination. Prefer versioned, encrypted backups (for example, Restic) using application-consistent backup inputs; avoid merely mirroring every offsite archive.
 - Define local and offsite retention, backup freshness expectations, and behavior when the drive is absent, full, or unhealthy.
 - Write a recovery runbook covering a failed disk or replacement host, including Tailscale/SSH, Docker, Home Assistant, telemetry, and recovery-key handling.
@@ -307,7 +307,7 @@ The stages below are sequencing guidance, not release gates. An agent can be ask
 1. **A1 — Verify existing recovery:** audit the R2 backups, test isolated restores, and document recovery requirements. Read-only investigation only; no live service changes, WD changes, new backup tools, or infrastructure migration.
 2. **E1 — Capture the infrastructure baseline:** version-control sanitized existing Compose files, systemd units, scripts, and procedures before changing them. Captured 2026-11-04; see [home server infrastructure baseline](../ops/home-server/README.md).
 3. **A2 — Protect Cloudflare free-tier usage:** audit account usage, define backup retention, add fail-closed storage-budget checks, and configure usage warnings.
-4. **A3 — Prepare local backup storage:** inspect the WD contents and SMART health, then choose a storage layout and configure local backups if appropriate.
+4. **A3 — Prepare household storage:** the WD has one mounted ext4 filesystem with the existing archive; establish service-specific mount guards, organise media and configure local backups as follow-up work. See [home server storage](home-server-storage.md).
 5. **B — Audit host security and health:** review ports, firewall, container privileges, battery, and disk health.
 6. **C — Deploy monitoring and alerts:** add service and data freshness checks, backup visibility, and an independent external heartbeat.
 7. **D — Automate maintenance:** add weekly preflight, approved updates, conditional reboot, and recovery verification only after A recovery confidence and C external heartbeat prerequisites are met.
