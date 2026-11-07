@@ -5,8 +5,14 @@ a sanitized record of the working configuration. The Cloudflare lifecycle
 policy and host-side R2 budget guard recorded below were applied directly on
 2026-11-04 before review; that historical bypass is not a deployment precedent.
 The Section C1 Beszel stack was separately deployed after review on 2026-11-06.
-Section C2 was staged on the Lenovo on 2026-11-06, but its timers remain
-disabled and it is not operational. The baseline leaves application
+Section C2 is installed on the Lenovo and its four recurring timers were
+enabled on 2026-11-06. Its Sentry Cron monitors remain disabled because the
+organization's monitor allowance is full, so C2 is running local checks without
+working external alerts. The heartbeat-first Healthchecks.io adapter is
+implemented in Git; the host still uses the Sentry-backed heartbeat until the
+Healthchecks check, secret URL, email fallback, and iPhone delivery are ready.
+See [the ntfy migration plan](ntfy-migration-plan.md).
+The baseline leaves application
 data, credentials, device addresses, Tailscale identity and existing production
 services on their existing systems.
 
@@ -32,13 +38,16 @@ days; older samples are deleted as the history is compacted. No custom
 retention setting is configured. The [Beszel 0.21.1 retention implementation](https://github.com/henrygd/beszel/blob/v0.21.1/internal/records/records_deletion.go)
 records these deletion windows. The Hub database remains on the internal SSD.
 
-**C2 is staged but not activated.** Its scripts, environment, baseline,
-restricted service units and Python environment are installed; all four C2
-timers remain disabled. Sentry created six C2 monitor definitions, but they
-are disabled because no Cron monitor seats are available, and Sentry records
-no C2 check-ins. The existing email workflow is connected only to the project
-issue stream. Do not enable C2 timers until monitor capacity, backend-visible
-check-ins, and email alert delivery are verified.
+**C2 checks are running without working external alerts.** Its scripts,
+environment, baseline, restricted service units, and Python environment are
+installed; the health, heartbeat, NVMe, and kernel timers are enabled. Sentry
+created six C2 monitor definitions, but they remain disabled because no Cron
+monitor seats are available, and Sentry records no C2 check-ins. The existing
+email workflow is connected only to the project issue stream. Follow the
+[ntfy migration plan](ntfy-migration-plan.md) before treating C2 as operational.
+The current host still uses the Sentry-backed heartbeat; the heartbeat-first
+Healthchecks.io implementation is in Git pending external setup and iPhone
+delivery acceptance.
 
 ## Tracked configuration
 
@@ -328,18 +337,19 @@ Remove a Tailscale route only if C1 added it and after coordinating; never remov
 or rewrite the existing Home Assistant `443` or diagnostics `8766` routes.
 Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
 
-## Section C2 — Application health and Sentry alerting
+## Section C2 — Application health and alert delivery
 
 C1 passed its dashboard and route verification on 2026-11-06. C2 was staged on
-the Lenovo on 2026-11-06, but it is not operational. Its units are installed
-and verified, while all four recurring timers remain disabled. Sentry shows
-the six C2 monitor definitions as disabled with no check-ins because no Cron
-monitor seats are available. The current high-priority email workflow has no
-Cron-monitor source. Keep timers disabled until Sentry capacity, check-in
-visibility, and email delivery pass acceptance. C2 reads only loopback health
-endpoints, the collector's bounded diagnostics snapshot, systemd result
-properties, root `/` capacity, and small status files from the restricted
-NVMe/kernel probes.
+the Lenovo on 2026-11-06 and its four timers were enabled later that day after
+owner approval. Its local checks run, but Sentry shows all six C2 monitor
+definitions as disabled with no check-ins because no Cron monitor seats are
+available. The current high-priority email workflow has no Cron-monitor source.
+The active C2 timers therefore do not provide verified external alerts. The
+heartbeat-first Healthchecks.io implementation is in Git but not deployed; see
+[ntfy-migration-plan.md](ntfy-migration-plan.md). C2
+reads only loopback health endpoints, the collector's bounded diagnostics
+snapshot, systemd result properties, root `/` capacity, and small status files
+from the restricted NVMe/kernel probes.
 
 ### C2 pre-deployment snapshot (2026-11-06)
 
@@ -381,14 +391,16 @@ NVMe/kernel probes.
   successful local SDK result and HTTP 200 did not produce backend-visible
   check-ins. No C2 alert rule or routing was changed, and no failure/email test
   was sent.
-- All C2 timers remain disabled. No C1, Docker, Home Assistant, Tailscale, or
-  collector restart occurred; no WD disk or mount was accessed. The optional
+- At the staging snapshot, all C2 timers were disabled. They were enabled later
+  on 2026-11-06 after owner approval. No C1, Docker, Home Assistant, Tailscale,
+  or collector restart occurred; no WD disk or mount was accessed. The optional
   Beszel integration remains skipped; the C2 suite reports 48 passed and one
   skipped.
 
-The Sentry seat limit and missing Cron alert route are unresolved operational
-gates. Do not enable recurring C2 timers until the monitors can be active,
-check-ins are visible in Sentry, and a controlled failure produces an email.
+The Sentry seat limit and missing Cron alert route remain unresolved. The
+enabled timers do not make C2 operational while Sentry ignores their
+check-ins. Follow [ntfy-migration-plan.md](ntfy-migration-plan.md) for the
+replacement route and its acceptance gates.
 
 ### Install map
 
@@ -400,22 +412,31 @@ check-ins are visible in Sentry, and a controlled failure produces an email.
 | `monitoring/sysusers.d/home-server-monitoring.conf` | `/etc/sysusers.d/home-server-monitoring.conf` | root:root 0644 |
 | `monitoring/tmpfiles.d/home-server-monitoring.conf` | `/etc/tmpfiles.d/home-server-monitoring.conf` | root:root 0644 |
 | `monitoring/systemd/*.service` and `*.timer` | `/etc/systemd/system/` | root:root 0644 |
+| Healthchecks heartbeat URL (provisioned outside Git) | `/etc/home-server-monitoring/healthchecks-heartbeat-url` | root:root 0600; loaded only by the heartbeat service |
 | Python venv and maintenance state | `/opt/home-server-monitoring/venv`, `/var/lib/home-server-monitoring-c2/` | root-owned venv; monitoring user state, 0750 |
 | sanitized probe results | `/run/home-server-monitoring/{nvme-health,kernel-health}.json` | root:home-server-monitoring 0640 |
 
-The existing Sentry DSN remains at `/etc/home-collector/sentry_dsn`; the
-systemd manager reads it as a credential and exposes only the credential file
-inside each service. Never copy it into the C2 install tree or environment
-file. The timers create separate Sentry monitors for applications, data
-freshness, backups, storage, maintenance state, and the host heartbeat. Do not
-change Sentry's email rules during installation; confirm that the existing
-email route covers Cron-monitor incidents before enabling the timers.
+The existing Sentry DSN remains at `/etc/home-collector/sentry_dsn`. The
+current Lenovo still loads it into both C2 services; the heartbeat-first Git
+unit removes that dependency for the heartbeat while the health service keeps
+Sentry for the five unmigrated checks. Never copy the DSN into the C2 install
+tree or environment file. The new heartbeat unit expects a separate URL at
+`/etc/home-server-monitoring/healthchecks-heartbeat-url`, root-owned mode 0600.
+Never put that ping URL in Git or logs. Keep Sentry application-error and
+collector alerting intact; see [ntfy-migration-plan.md](ntfy-migration-plan.md)
+for the phone and email acceptance steps.
 
 C2 uses `/var/lib/home-server-monitoring-c2` for its maintenance state. The
 systemd units must not manage `/var/lib/home-server-monitoring`, which contains
 the root-owned C1 Beszel state.
 
-### Deploy C2 only after review and separate approval
+### Original Sentry deployment procedure (historical)
+
+This procedure records the C2 staging and Sentry rollout steps. C2 is already
+installed and its timers are enabled, but Sentry has no available Cron monitor
+capacity. Do not rerun the install or use the Sentry activation gate below for
+the replacement route; follow [ntfy-migration-plan.md](ntfy-migration-plan.md)
+for the next alerting change.
 
 1. Authenticate sudo with `sudo -v` inside the persistent deployment SSH
    session before running any privileged command. Use `sudo -n` below from

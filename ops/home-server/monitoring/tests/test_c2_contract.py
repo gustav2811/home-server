@@ -13,7 +13,12 @@ class C2ContractTests(unittest.TestCase):
     def test_host_heartbeat_is_independent_of_docker_and_collector(self) -> None:
         service = (ROOT / "systemd" / "home-server-heartbeat.service").read_text()
         self.assertIn("home_server_monitor.py heartbeat", service)
-        self.assertIn("LoadCredential=sentry-dsn:/etc/home-collector/sentry_dsn", service)
+        self.assertIn(
+            "LoadCredential=healthchecks-heartbeat-url:/etc/home-server-monitoring/healthchecks-heartbeat-url",
+            service,
+        )
+        self.assertIn("HEALTHCHECKS_HEARTBEAT_URL_FILE=%d/healthchecks-heartbeat-url", service)
+        self.assertNotIn("sentry-dsn", service)
         for forbidden in ("docker.service", "homeassistant.service", "home-collector.service", "docker.sock", "/v1/status"):
             self.assertNotIn(forbidden, service)
 
@@ -26,6 +31,15 @@ class C2ContractTests(unittest.TestCase):
         self.assertNotIn("docker exec", script)
         self.assertNotIn("docker.sock", script)
         self.assertNotIn("SENTRY_DSN=", (ROOT / "health.env.example").read_text())
+
+    def test_heartbeat_schedule_and_notification_acceptance_are_documented(self) -> None:
+        timer = (ROOT / "systemd" / "home-server-heartbeat.timer").read_text()
+        plan = (ROOT.parent / "ntfy-migration-plan.md").read_text()
+        self.assertIn("OnUnitActiveSec=5min", timer)
+        self.assertIn("7-minute grace", plan)
+        self.assertIn("Healthchecks.io email", plan)
+        self.assertIn("phone locked", plan)
+        self.assertIn("HTTP 200", plan)
 
     def test_systemd_timers_and_sentry_thresholds_match_five_minute_checks(self) -> None:
         for name in ("home-server-heartbeat.timer", "home-server-health.timer"):
