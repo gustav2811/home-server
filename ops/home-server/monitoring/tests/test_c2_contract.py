@@ -22,11 +22,13 @@ class C2ContractTests(unittest.TestCase):
         for forbidden in ("docker.service", "homeassistant.service", "home-collector.service", "docker.sock", "/v1/status"):
             self.assertNotIn(forbidden, service)
 
-    def test_application_checks_use_only_loopback_http_and_a_sentry_credential(self) -> None:
+    def test_application_checks_use_only_loopback_http_and_separate_credentials(self) -> None:
         service = (ROOT / "systemd" / "home-server-health.service").read_text()
         script = (ROOT / "home_server_monitor.py").read_text()
         self.assertIn("home_server_monitor.py check", service)
-        self.assertIn("LoadCredential=sentry-dsn:/etc/home-collector/sentry_dsn", service)
+        self.assertNotIn("sentry-dsn", service)
+        for name in ("applications", "data-freshness", "backups", "storage", "maintenance"):
+            self.assertIn(f"LoadCredential=healthchecks-{name}-url:/etc/home-server-monitoring/healthchecks-{name}-url", service)
         self.assertIn('HTTPConnection("127.0.0.1"', script)
         self.assertNotIn("docker exec", script)
         self.assertNotIn("docker.sock", script)
@@ -41,12 +43,11 @@ class C2ContractTests(unittest.TestCase):
         self.assertIn("Wi-Fi disabled", plan)
         self.assertIn("HTTP 200", plan)
 
-    def test_systemd_timers_and_sentry_thresholds_match_five_minute_checks(self) -> None:
+    def test_systemd_timers_and_probe_thresholds_match_five_minute_checks(self) -> None:
         for name in ("home-server-heartbeat.timer", "home-server-health.timer"):
             timer = (ROOT / "systemd" / name).read_text()
             self.assertIn("OnUnitActiveSec=5min", timer)
         config = (ROOT / "health.env.example").read_text()
-        self.assertIn("MONITOR_FAILURE_ISSUE_THRESHOLD=2", config)
         self.assertIn("COLLECTOR_TICK_MAX_AGE_SECONDS=180", config)
         self.assertIn("COLLECTOR_OBSERVATION_MAX_AGE_SECONDS=600", config)
         self.assertIn("COLLECTOR_ACK_MAX_AGE_SECONDS=900", config)

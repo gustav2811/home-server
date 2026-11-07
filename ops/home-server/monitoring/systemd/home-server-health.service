@@ -10,8 +10,16 @@ Group=home-server-monitoring
 StateDirectory=home-server-monitoring-c2
 StateDirectoryMode=0750
 EnvironmentFile=/etc/home-server-monitoring/health.env
-LoadCredential=sentry-dsn:/etc/home-collector/sentry_dsn
-Environment=SENTRY_DSN_FILE=%d/sentry-dsn
+LoadCredential=healthchecks-applications-url:/etc/home-server-monitoring/healthchecks-applications-url
+Environment=HEALTHCHECKS_APPLICATIONS_URL_FILE=%d/healthchecks-applications-url
+LoadCredential=healthchecks-data-freshness-url:/etc/home-server-monitoring/healthchecks-data-freshness-url
+Environment=HEALTHCHECKS_DATA_FRESHNESS_URL_FILE=%d/healthchecks-data-freshness-url
+LoadCredential=healthchecks-backups-url:/etc/home-server-monitoring/healthchecks-backups-url
+Environment=HEALTHCHECKS_BACKUPS_URL_FILE=%d/healthchecks-backups-url
+LoadCredential=healthchecks-storage-url:/etc/home-server-monitoring/healthchecks-storage-url
+Environment=HEALTHCHECKS_STORAGE_URL_FILE=%d/healthchecks-storage-url
+LoadCredential=healthchecks-maintenance-url:/etc/home-server-monitoring/healthchecks-maintenance-url
+Environment=HEALTHCHECKS_MAINTENANCE_URL_FILE=%d/healthchecks-maintenance-url
 ExecStart=/opt/home-server-monitoring/venv/bin/python /opt/home-server-monitoring/home_server_monitor.py check
 UMask=0077
 NoNewPrivileges=true

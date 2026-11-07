@@ -103,10 +103,6 @@ class HostChecksTests(unittest.TestCase):
         failed = subprocess.CompletedProcess([], 0, completed.stdout.replace("Result=success", "Result=exit-code"), "")
         self.assertEqual(monitor.homeassistant_backup_check(NOW, lambda *a, **kw: failed), ["homeassistant_backup_not_successful"])
 
-    def test_checkin_thresholds_are_configured_for_two_failures(self) -> None:
-        self.assertEqual(monitor.monitor_config()["failure_issue_threshold"], 2)
-        self.assertEqual(monitor.monitor_config()["schedule"], {"type": "interval", "value": 5, "unit": "minute"})
-
     def test_maintenance_state_default_is_separate_from_c1_beszel_data(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
@@ -116,7 +112,6 @@ class HostChecksTests(unittest.TestCase):
 
     def test_maintenance_monitor_is_a_five_minute_scheduled_monitor(self) -> None:
         self.assertIn(monitor.MAINTENANCE_MONITOR, monitor.MONITORS)
-        self.assertEqual(monitor.monitor_config()["schedule"], {"type": "interval", "value": 5, "unit": "minute"})
 
     def test_maintenance_window_is_healthy_until_expired_or_aborted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -295,6 +290,57 @@ class HealthchecksHeartbeatTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "healthchecks_credential_invalid")
         self.assertNotIn("do-not-log-this", str(error.exception))
 
+
+
+class HealthSignalTests(unittest.TestCase):
+    URL = HealthchecksHeartbeatTests.URL
+    SLUG = "home-server-applications"
+
+    def test_repeated_health_failures_and_recovery_persist_across_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(monitor, "send_healthchecks_heartbeat") as send:
+            state = Path(directory)
+            url = lambda: self.URL
+            for _ in range(2):
+                self.assertTrue(monitor.report_health_signal(self.SLUG, [], state, url))
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse(monitor.report_health_signal(self.SLUG, ["collector_down"], state, url))
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual((state / f"{self.SLUG}.failures").read_text(), "1")
+            self.assertFalse(monitor.report_health_signal(self.SLUG, ["collector_down", "bad secret!"], state, url))
+            send.assert_called_with(self.URL, failure_codes=["collector_down", "health_failure_code_invalid"])
+            self.assertFalse(monitor.report_health_signal(self.SLUG, ["collector_down"], state, url))
+            self.assertEqual(send.call_count, 3)
+            self.assertTrue(monitor.report_health_signal(self.SLUG, [], state, url))
+            send.assert_called_with(self.URL)
+            self.assertFalse((state / f"{self.SLUG}.failures").exists())
+            self.assertFalse(monitor.report_health_signal(self.SLUG, ["collector_down"], state, url))
+            self.assertEqual((state / f"{self.SLUG}.failures").read_text(), "1")
+
+    def test_failed_delivery_preserves_state_and_other_signal_is_independent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(monitor, "send_healthchecks_heartbeat") as send:
+            state = Path(directory)
+            url = lambda: self.URL
+            monitor.report_health_signal(self.SLUG, ["failure"], state, url)
+            send.side_effect = monitor.CheckFailure("healthchecks_ping_failed")
+            with self.assertRaises(monitor.CheckFailure):
+                monitor.report_health_signal(self.SLUG, ["failure"], state, url)
+            self.assertEqual((state / f"{self.SLUG}.failures").read_text(), "2")
+            with self.assertRaises(monitor.CheckFailure):
+                monitor.report_health_signal(self.SLUG, [], state, url)
+            self.assertEqual((state / f"{self.SLUG}.failures").read_text(), "2")
+            send.side_effect = None
+            self.assertTrue(monitor.report_health_signal("home-server-storage", [], state, url))
+
+    def test_fail_request_contains_only_sanitized_codes_and_rejects_http_errors(self) -> None:
+        helper = HealthchecksHeartbeatTests()
+        connections = []
+        monitor.send_healthchecks_heartbeat(self.URL, helper.factory(helper.Response(), connections), failure_codes=["collector_down"])
+        method, path, body, _ = connections[0].requests[0]
+        self.assertEqual((method, path, body), ("POST", "/12345678-1234-1234-1234-123456789abc/fail", b"collector_down"))
+        with self.assertRaises(monitor.CheckFailure) as error:
+            monitor.send_healthchecks_heartbeat(self.URL, helper.factory(helper.Response(500), []), failure_codes=["collector_down"])
+        self.assertEqual(error.exception.code, "healthchecks_ping_rejected")
+        self.assertNotIn(self.URL, str(error.exception))
 
 if __name__ == "__main__":
     unittest.main()

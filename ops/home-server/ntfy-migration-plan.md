@@ -154,6 +154,53 @@ only initially.
    of C2 operational until each Healthchecks check advances, the
    two-failure/recovery behavior passes, and alerts are confirmed on the phone.
 
+## Phase 2 release and cutover (not yet deployed)
+
+The phase-two implementation replaces the five Sentry Cron check-ins in the
+health service with Healthchecks pings. It retains all local probes and the
+maintenance state machine. Each signal has independent persistent state in
+`/var/lib/home-server-monitoring-c2`: the first failure records state without a
+ping; the second sends a sanitized `/fail`; further failures do not resend an
+accepted failure. Failed deliveries are retried on subsequent failed runs. A
+successful recovery ping clears the counter only after the endpoint accepts it.
+An interrupted write or corrupt state is reported locally and does not create a
+false success. Existing Sentry application and collector reporting is unchanged.
+
+Before installing the new service, create the five named checks in Healthchecks
+with a 5-minute period, 7-minute grace, and ntfy notifications. Provision each
+URL privately on the host as a separate root:root 0600 file under
+`/etc/home-server-monitoring/`, named `healthchecks-<signal>-url`, where signal
+is `applications`, `data-freshness`, `backups`, `storage`, or `maintenance`.
+Use a private editor or secure input on the host; do not put URLs in commands,
+arguments, shell history, logs, Git, or chat. Verify file ownership and modes
+without displaying content. Do not change the heartbeat credential.
+
+Stage the reviewed commit without credentials. Compare the deployed monitoring
+script and health unit with their expected previous versions, then install only
+`home_server_monitor.py` and `home-server-health.service`, root-owned mode 0644.
+Preserve the existing health environment, C2 state directory, maintenance
+state, Sentry DSN, and all unrelated services. Run `systemd-analyze verify` on
+the installed health unit and `systemctl daemon-reload`; keep the existing
+five-minute timer enabled. Record the commit and prior versions for rollback.
+A missing credential prevents the service from starting; provision all five
+before replacing the unit. Check the service result and sanitized journal, then
+have the owner confirm that each of the five latest-ping timestamps advances on
+successive timer runs. Do not display credential values.
+
+Use a separate temporary Healthchecks check for controlled failure and recovery
+tests, including the two-observation threshold and phone Down/Up delivery;
+do not break a production service. Confirm timing with the selected period and
+grace, including one missed observation, and record the owner's acceptance.
+C2 remains incomplete until all five production checks have advancing pings
+and the failure/recovery and phone-alert behavior is accepted.
+
+For rollback, restore the recorded prior script and health unit together,
+reload systemd, and verify the health timer continues. The previous Sentry Cron
+route has no available monitor capacity, so rollback does not restore reliable
+external alerts; use the independent heartbeat and report the gap. Keep the
+five credentials and persistent state private for diagnosis, and do not alter
+collector or application Sentry configuration.
+
 ## Rollback
 
 If the Healthchecks endpoint or phone delivery is unreliable, stop the
