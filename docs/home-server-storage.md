@@ -80,13 +80,17 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   2026-11-07. The duplicate source partition was then removed and the new
   partition expanded to the drive's available size. Offline filesystem checks
   passed before and after expansion.
-- The full post-expansion SHA-256 pass was intentionally stopped at the owner's
-  request. Five small archive files were spot-checked successfully after the
-  permanent mount. Do not claim a complete post-expansion hash verification.
+- The first full post-expansion SHA-256 pass was intentionally stopped at the
+  owner's request. Five small archive files were spot-checked successfully
+  after the permanent mount. A new low-priority pass started on 2026-11-07 at
+  22:01 SAST as `home-server-wd-archive-verify-20261107.service`; inspect its
+  systemd status and journal for the result before claiming a complete pass.
 - A protected SHA-256 inventory, copy/check logs and partition-layout records
   are on the SSD under `/var/lib/home-storage-migration/`. The old verification
-  helper refers to `/mnt/wd-next`; it must be reviewed and adapted for the
-  permanent mount before reuse. No overnight scan has been scheduled.
+  original helper refers to `/mnt/wd-next`. The overnight run uses the reviewed
+  copy `verify-post-expansion-20261107.py` with the permanent mount and checks
+  the filesystem UUID throughout. Its progress and result are in the service
+  journal.
 - On 2026-11-07, the owner authorised removal of the former Mac partition's
   temporary SSD copy after its restoration to `archive/mac-storage`; the
   migration logs and inventory remain on the SSD. The archive now has one
