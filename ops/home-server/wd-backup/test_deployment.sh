@@ -5,7 +5,7 @@ test -f /.dockerenv
 mkdir -p /tmp/mockbin /srv/home-storage/household/backups /opt/home-server-monitoring/venv/bin
 chmod 755 /srv/home-storage/household/backups
 ln -s /usr/local/bin/python3 /opt/home-server-monitoring/venv/bin/python
-printf 'def load_sentry(): pass\ndef submit_checkin(*a): pass\n' > /opt/home-server-monitoring/home_server_monitor.py
+printf 'def load_healthchecks_heartbeat_url(): pass\ndef send_healthchecks_heartbeat(*a): pass\n' > /opt/home-server-monitoring/home_server_monitor.py
 cat > /tmp/mockbin/findmnt <<'SH'
 #!/bin/sh
 case "$*" in *'-o TARGET'*) echo /srv/home-storage;; *'-o UUID'*) echo 237acf70-f474-4a5e-af5e-da1e7bf9fed6;; esac

@@ -96,8 +96,8 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   2026-11-07; their first recovery points decrypted and both SQLite databases
   passed integrity checks. The collector identity matched. The Home Assistant
   application was not started from this new recovery point. The WD timer is
-  enabled, but its separate Sentry monitor is disabled remotely and alert
-  delivery is unverified. See [WD backup operations](../ops/home-server/wd-backup/README.md).
+  enabled. Its separate Healthchecks/ntfy monitor passed a failure and
+  recovery notification test. See [WD backup operations](../ops/home-server/wd-backup/README.md).
 - Confirm physical missing-drive and startup behavior in a controlled
   maintenance window, establish actionable storage and backup alerts, and
   decide how to protect irreplaceable media. R2 backups remain separate and do

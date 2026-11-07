@@ -9,7 +9,7 @@ unitdir=/etc/systemd/system
 dest=/srv/home-storage/household/backups
 units=(home-server-wd-backup.service home-server-wd-backup.timer home-server-wd-backup-monitor.service home-server-wd-backup-monitor.timer)
 [[ -d "$stage" && ! -L "$stage" ]] || exit 1
-[[ "$(sha256sum "$stage/SHA256SUMS" | cut -d' ' -f1)" == 79c9ad1e989a8ac79694926fd1fea06fdaa890bdf802168f03e9c258ca7118bc ]] || {
+[[ "$(sha256sum "$stage/SHA256SUMS" | cut -d' ' -f1)" == 37c329605c146ce29b689eb6f248d2a0374b8e1e1011dcb4e72261cd31b58ba1 ]] || {
   echo 'Staged manifest does not match reviewed source' >&2; exit 1;
 }
 (cd "$stage" && sha256sum --check SHA256SUMS)
@@ -22,7 +22,7 @@ for unit in "${units[@]}"; do [[ ! -e "$unitdir/$unit" && ! -L "$unitdir/$unit" 
 [[ -r /opt/home-server-monitoring/home_server_monitor.py && -x /opt/home-server-monitoring/venv/bin/python ]] || {
   echo 'Required C2 monitoring runtime is missing' >&2; exit 1;
 }
-/opt/home-server-monitoring/venv/bin/python -c 'import sys; sys.path.insert(0,"/opt/home-server-monitoring"); import home_server_monitor as m; assert callable(m.load_sentry) and callable(m.submit_checkin)'
+/opt/home-server-monitoring/venv/bin/python -c 'import sys; sys.path.insert(0,"/opt/home-server-monitoring"); import home_server_monitor as m; assert callable(m.load_healthchecks_heartbeat_url) and callable(m.send_healthchecks_heartbeat)'
 oldmode=$(stat -c %a "$dest")
 created=0
 mounted_correctly() {

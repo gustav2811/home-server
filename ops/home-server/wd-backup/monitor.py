@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report persistent WD backup freshness separately from off-site status."""
+"""Report WD backup freshness to a dedicated Healthchecks.io check."""
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -7,10 +7,6 @@ import stat
 import sys
 from zoneinfo import ZoneInfo
 
-SLUG = "home-server-wd-local-backup"
-CONFIG = {"schedule": {"type": "crontab", "value": "0 10 * * *"},
-          "timezone": "Africa/Johannesburg", "checkin_margin": 30,
-          "max_runtime": 5, "failure_issue_threshold": 1, "recovery_threshold": 1}
 STATUS = Path("/var/lib/home-server-wd-backup/status")
 
 
@@ -41,12 +37,13 @@ def status_failures(path: Path = STATUS) -> list[str]:
 
 def main() -> int:
     sys.path.insert(0, "/opt/home-server-monitoring")
-    from home_server_monitor import load_sentry, submit_checkin
+    from home_server_monitor import load_healthchecks_heartbeat_url, send_healthchecks_heartbeat
     problems = status_failures()
-    result = submit_checkin(load_sentry(), SLUG, problems, CONFIG)
+    endpoint = load_healthchecks_heartbeat_url()
+    send_healthchecks_heartbeat(endpoint.rstrip("/") + ("/fail" if problems else ""))
     if problems:
         print(",".join(problems), file=sys.stderr)
-    return 0 if result else 1
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

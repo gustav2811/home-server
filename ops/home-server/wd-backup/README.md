@@ -11,11 +11,13 @@ Assistant database was checked in isolation, not by starting
 the full application from this archive. Earlier application-level restore
 evidence is documented in `docs/home-server-recovery.md`.
 
-**External alerting is not operational:** the local freshness service runs, but
-Sentry lists `home-server-wd-local-backup` and the existing home-server cron
-monitors as disabled. Sentry receipt, issue creation and notification delivery
-have not been verified. Investigate the account's monitor quota and existing
-notification route before relying on this check.
+**External alerting:** the WD freshness service uses its own Healthchecks.io
+check `home-server-wd-backup`, scheduled for 10:00 SAST with a one-hour grace
+period and the owner's ntfy integration. On 2026-11-07 a deliberate failure
+ping and recovery ping both received successful responses, and the owner
+confirmed that both ntfy notifications arrived. This check is independent of
+the separate host heartbeat. The original home-server Sentry cron monitors
+remain disabled and are not used for this WD check.
 
 The intended daily job keeps an encrypted copy of the latest successful Home
 Assistant archive and creates a separate online SQLite snapshot of the collector
@@ -49,11 +51,12 @@ only, not a collector release.
 The freshness monitor depends on the existing C2
 `/opt/home-server-monitoring/home_server_monitor.py` and its Python environment;
 the source is tracked on `origin/master` under `ops/home-server/monitoring`.
-The monitor uses a separate Sentry cron slug and must be checked for actual
-issue creation and delivery. It reads a root-owned persistent status on the SSD
-because systemd can unload the oneshot unit and discard its timestamps. The
-prior status-bridge files are retained for rollback in
-`/var/lib/home-server-wd-backup-release.Pi6eYmXy`.
+The monitor reads a root-owned persistent status on the SSD because systemd can
+unload the oneshot unit and discard its timestamps. Its private Healthchecks
+URL is supplied through the root-only systemd credential file
+`/etc/home-server-monitoring/healthchecks-wd-backup-url`; never print or commit
+that URL. Prior files are retained for rollback in
+`/var/lib/home-server-wd-healthchecks-release.oGMy5qTW`.
 
 For a future first installation: independently review the final scripts, verify the staged
 `prepare-deployment.sh` hash separately against reviewed source and stage the
@@ -67,5 +70,5 @@ without printing or copying the key or extracted secrets. Restore the collector
 into a new isolated SQLite file, check integrity and identity without starting a
 second collector; exercise Home Assistant restoration in isolation as described
 in `docs/home-server-recovery.md`. An application-level restore of the new
-Home Assistant WD recovery point and end-to-end alert delivery remain
-outstanding. The WD check must not overwrite the collector's R2 diagnostic.
+Home Assistant WD recovery point remains outstanding. The WD check must not
+overwrite the collector's R2 diagnostic.

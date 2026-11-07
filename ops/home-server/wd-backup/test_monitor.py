@@ -4,6 +4,7 @@ import sys
 import time
 import tempfile
 import types
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -23,16 +24,40 @@ class MonitorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(monitor.status_failures(Path(directory) / "missing"), ["wd_backup_status_unavailable"])
 
-    def test_monitor_submits_a_separate_checkin(self):
+    def test_monitor_signals_healthchecks_success_and_failure(self):
         calls = []
         fake = types.ModuleType("home_server_monitor")
-        fake.load_sentry = lambda: object()
-        fake.submit_checkin = lambda client, slug, problems, config: calls.append((slug, problems, config)) or not problems
+        fake.load_healthchecks_heartbeat_url = lambda: "https://hc-ping.com/test-uuid"
+        fake.send_healthchecks_heartbeat = calls.append
         with patch.dict(sys.modules, {"home_server_monitor": fake}), patch.object(monitor, "status_failures", return_value=["wd_backup_stale"]):
             self.assertEqual(monitor.main(), 1)
-        self.assertEqual(calls[0][0], "home-server-wd-local-backup")
-        self.assertEqual(calls[0][1], ["wd_backup_stale"])
-        self.assertEqual(calls[0][2]["schedule"]["value"], "0 10 * * *")
+        with patch.dict(sys.modules, {"home_server_monitor": fake}), patch.object(monitor, "status_failures", return_value=[]):
+            self.assertEqual(monitor.main(), 0)
+        self.assertEqual(calls, ["https://hc-ping.com/test-uuid/fail", "https://hc-ping.com/test-uuid"])
+
+    def test_sender_failure_propagates(self):
+        fake = types.ModuleType("home_server_monitor")
+        fake.load_healthchecks_heartbeat_url = lambda: "https://hc-ping.com/test-uuid"
+        fake.send_healthchecks_heartbeat = lambda endpoint: (_ for _ in ()).throw(RuntimeError("sanitized failure"))
+        with patch.dict(sys.modules, {"home_server_monitor": fake}), patch.object(monitor, "status_failures", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "sanitized failure"):
+                monitor.main()
+
+    def test_failure_endpoint_passes_actual_healthchecks_sender(self):
+        root = Path(__file__).resolve().parents[3]
+        source = subprocess.check_output(["git", "show", "origin/master:ops/home-server/monitoring/home_server_monitor.py"], cwd=root, text=True)
+        actual = types.ModuleType("c2_monitor_test")
+        exec(compile(source, "<c2-monitor>", "exec"), actual.__dict__)
+        paths = []
+        class Response:
+            status = 200
+            def read(self, size): return b"OK"
+        class Connection:
+            def request(self, method, path, headers): paths.append((method, path))
+            def getresponse(self): return Response()
+            def close(self): pass
+        actual.send_healthchecks_heartbeat("https://hc-ping.com/12345678-1234-1234-1234-123456789abc/fail", lambda *a, **k: Connection())
+        self.assertEqual(paths, [("POST", "/12345678-1234-1234-1234-123456789abc/fail")])
 
 
 if __name__ == "__main__":
