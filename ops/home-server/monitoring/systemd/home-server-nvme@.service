@@ -1,0 +1,34 @@
+[Unit]
+Description=Read internal root NVMe SMART health for %I
+After=local-fs.target
+ConditionPathExists=/etc/home-server-monitoring/nvme-baseline.json
+
+[Service]
+Type=oneshot
+User=root
+Group=home-server-monitoring
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/nvme_probe.py --device=/dev/%i --baseline=/etc/home-server-monitoring/nvme-baseline.json --output=/run/home-server-monitoring/nvme-health.json
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ReadWritePaths=/run/home-server-monitoring
+DevicePolicy=closed
+DeviceAllow=/dev/%i r
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service ioctl

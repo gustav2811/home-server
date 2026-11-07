@@ -1,0 +1,37 @@
+[Unit]
+Description=Read-only Docker API proxy for Beszel
+After=docker.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=home-server-docker-proxy
+Group=home-server-docker-proxy
+SupplementaryGroups=docker
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/docker_socket_proxy.py --socket /var/run/docker.sock --host 127.0.0.1 --port 2375
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

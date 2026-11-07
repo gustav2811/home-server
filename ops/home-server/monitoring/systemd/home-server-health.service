@@ -1,0 +1,36 @@
+[Unit]
+Description=Read-only home-server application and data health checks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=home-server-monitoring
+Group=home-server-monitoring
+StateDirectory=home-server-monitoring-c2
+StateDirectoryMode=0750
+EnvironmentFile=/etc/home-server-monitoring/health.env
+LoadCredential=sentry-dsn:/etc/home-collector/sentry_dsn
+Environment=SENTRY_DSN_FILE=%d/sentry-dsn
+ExecStart=/opt/home-server-monitoring/venv/bin/python /opt/home-server-monitoring/home_server_monitor.py check
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=

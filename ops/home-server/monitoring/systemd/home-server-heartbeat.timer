@@ -1,0 +1,12 @@
+[Unit]
+Description=Send an independent home-server Sentry heartbeat every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=15s
+Unit=home-server-heartbeat.service
+
+[Install]
+WantedBy=timers.target
