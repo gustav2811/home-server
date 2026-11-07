@@ -7,7 +7,7 @@ period and grace are owner-confirmed at five minutes and seven minutes,
 respectively. Email and ntfy Down/Up delivery passed on the separate
 `My First Check` test, which used the same timing; notifications reached the
 iPhone while Wi-Fi was disabled. The owner has paused that temporary check.
-Migrate the five remaining C2 signals in phase two.
+The five phase-two signals are deployed; acceptance remains open.
 
 ## Architecture
 
@@ -40,9 +40,8 @@ or collector payloads.
   Down/Up alerts on the owner's iPhone with Wi-Fi disabled. The actual
   test check is now paused; no deliberate Down event was triggered on the
   production heartbeat.
-- The existing five C2 health checks and their local `perform_health_checks()`
-  logic remain unchanged and still submit Sentry Cron check-ins. Their external
-  notification path is phase two.
+- The five C2 signals retain their local `perform_health_checks()` logic and
+  now report to separate Healthchecks checks. Acceptance remains open.
 - Keep Sentry application-error reporting and the collector's existing Sentry
   alerts. Do not delete `/etc/home-collector/sentry_dsn` or change collector
   Sentry configuration. Retire only the C2 Cron check-in path as each signal
@@ -149,10 +148,10 @@ only initially.
 4. **Delivery tested:** a separate temporary check sent Down and Up alerts to
    both email and ntfy; the owner confirmed iPhone delivery with Wi-Fi off.
    That test check is paused; no production failure was induced.
-5. **Open:** migrate the five health signals using the two-failure policy.
-   Keep the Sentry error and collector alert paths intact. Do not declare all
-   of C2 operational until each Healthchecks check advances, the
-   two-failure/recovery behavior passes, and alerts are confirmed on the phone.
+5. **Deployed; acceptance open:** the five health signals use the two-failure
+   policy. Keep the Sentry error and collector alert paths intact. Do not declare
+   C2 operational until each check advances and failure/recovery and phone
+   alerts are accepted.
 
 ## Phase 2 release and cutover (deployed; acceptance open)
 

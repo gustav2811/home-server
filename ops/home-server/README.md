@@ -11,9 +11,8 @@ Healthchecks email and ntfy Down/Up routes were tested on a separate temporary
 check and reached the owner's iPhone with Wi-Fi disabled. The owner confirms
 the production heartbeat check is configured properly, with a five-minute
 period and seven-minute grace. The temporary `My First Check` is paused. The
-five application, data, backup, storage, and maintenance signals still use
-Sentry Cron check-ins, which cannot create external monitors while the
-organization's monitor allowance is full. See [the ntfy migration plan](ntfy-migration-plan.md)
+five application, data, backup, storage, and maintenance signals now send to
+Healthchecks.io; their acceptance remains open. See [the ntfy migration plan](ntfy-migration-plan.md)
 for the remaining rollout work.
 The baseline leaves application
 data, credentials, device addresses, Tailscale identity and existing production
@@ -64,8 +63,7 @@ demonstrated email and ntfy Down/Up delivery on the iPhone with Wi-Fi disabled;
 that temporary check is now paused.
 
 The five application, data-freshness, backup, storage, and maintenance signals
-still use Sentry Cron check-ins and do not have working external alerts because
-the Sentry Cron monitor allowance is full. Follow the
+now send to Healthchecks.io. Follow the
 [ntfy migration plan](ntfy-migration-plan.md) before treating all of C2 as
 operational.
 
@@ -436,15 +434,11 @@ replacement route and its acceptance gates.
 | Python venv and maintenance state | `/opt/home-server-monitoring/venv`, `/var/lib/home-server-monitoring-c2/` | root-owned venv; monitoring user state, 0750 |
 | sanitized probe results | `/run/home-server-monitoring/{nvme-health,kernel-health}.json` | root:home-server-monitoring 0640 |
 
-The existing Sentry DSN remains at `/etc/home-collector/sentry_dsn`. The
-current Lenovo still loads it into both C2 services; the heartbeat-first Git
-unit removes that dependency for the heartbeat while the health service keeps
-Sentry for the five unmigrated checks. Never copy the DSN into the C2 install
-tree or environment file. The new heartbeat unit expects a separate URL at
-`/etc/home-server-monitoring/healthchecks-heartbeat-url`, root-owned mode 0600.
-Never put that ping URL in Git or logs. Keep Sentry application-error and
-collector alerting intact; see [ntfy-migration-plan.md](ntfy-migration-plan.md)
-for the phone and email acceptance steps.
+The existing Sentry DSN remains at `/etc/home-collector/sentry_dsn` for
+application and collector reporting. The heartbeat and health services load
+their separate Healthchecks credentials through systemd; never put URLs in Git
+or logs. Keep Sentry application-error and collector alerting intact; see
+[ntfy-migration-plan.md](ntfy-migration-plan.md) for acceptance steps.
 
 C2 uses `/var/lib/home-server-monitoring-c2` for its maintenance state. The
 systemd units must not manage `/var/lib/home-server-monitoring`, which contains
