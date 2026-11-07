@@ -19,10 +19,10 @@ The baseline leaves application
 data, credentials, device addresses, Tailscale identity and existing production
 services on their existing systems.
 
-The phase-two source changes for the five health signals are described in the
-[migration plan](ntfy-migration-plan.md#phase-2-release-and-cutover-not-yet-deployed).
-They require separate credentials and owner-led check creation before deployment;
-C2 is not complete until the five advancing pings and alert acceptance are verified.
+The five phase-two Healthchecks signals were deployed on 2026-11-07; the first
+health run succeeded. See the [migration plan](ntfy-migration-plan.md#phase-2-release-and-cutover-deployed-acceptance-open)
+for the deployment record and remaining acceptance. C2 is not complete until
+the five advancing pings and failure/recovery and phone alerts are accepted.
 
 ## Current monitoring deployment status
 
