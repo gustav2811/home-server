@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Beszel root NVMe SMART snapshot
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=home-server-beszel-smart-nvme.service
+
+[Install]
+WantedBy=timers.target

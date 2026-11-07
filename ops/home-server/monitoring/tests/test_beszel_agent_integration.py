@@ -138,6 +138,27 @@ class PinnedBeszelAgentIntegrationTests(unittest.TestCase):
                 subprocess.run(["docker", "pull", "--platform=linux/amd64", pinned_image], check=True)
 
         with tempfile.TemporaryDirectory(prefix="beszel-api-fixture-") as temp:
+            smart_enabled = os.environ.get("RUN_SMART_AGENT_INTEGRATION") == "1"
+            smart_args: list[str] = []
+            if smart_enabled:
+                busybox = os.environ.get("BESZEL_TEST_BUSYBOX", "")
+                self.assertTrue(busybox and Path(busybox).is_file(), "provide a Linux static BusyBox test binary")
+                snapshots = Path(temp) / "smart"
+                snapshots.mkdir(mode=0o755)
+                devices = (
+                    ("nvme", "/dev/nvme0", "nvme", "NVMe", "fixture-nvme", {"nvme_smart_health_information_log": {"temperature": 32, "critical_warning": 0}}),
+                    ("wd", "/dev/sda", "sat", "ATA", "fixture-wd", {"ata_smart_attributes": {"table": []}, "temperature": {"current": 33}}),
+                )
+                for name, device, dtype, protocol, serial, fields in devices:
+                    payload = {"device": {"name": device, "type": dtype, "protocol": protocol}, "model_name": "fixture-" + name,
+                               "serial_number": serial, "smart_status": {"passed": True}, "user_capacity": {"bytes": 1000000}, **fields}
+                    (snapshots / f"{name}.json").write_text(json.dumps(payload))
+                smart_args = [
+                    "--mount", f"type=bind,src={busybox},dst=/bin/busybox,readonly",
+                    "--mount", f"type=bind,src={ROOT / 'beszel-smartctl'},dst=/usr/local/bin/smartctl,readonly",
+                    "--mount", f"type=bind,src={snapshots},dst=/var/lib/beszel-smart,readonly",
+                    "--env", "SMART_DEVICES=/dev/nvme0:nvme,/dev/sda:sat",
+                ]
             socket_path = str(Path(temp) / "docker.sock")
             network = "beszel-agent-api-it-" + uuid.uuid4().hex[:10]
             hub_name = "beszel-hub-api-it-" + uuid.uuid4().hex[:10]
@@ -238,8 +259,8 @@ class PinnedBeszelAgentIntegrationTests(unittest.TestCase):
                         "--env", "DISABLE_SSH=true", "--env", "DOCKER_HOST=tcp://host.docker.internal:" + str(port),
                         "--env", "DOCKER_IMAGE_CHECK=false", "--env", "FILESYSTEM=/tmp", "--env", "DATA_DIR=/tmp",
                         "--env", "HUB_URL=http://beszel-hub:8090", "--env", "KEY=" + str(hub_key),
-                        "--env", "TOKEN=" + token, "--env", "SMART_DEVICES=",
-                        image,
+                        "--env", "TOKEN=" + token,
+                        *(smart_args if smart_enabled else ["--env", "SMART_DEVICES="]), image,
                     ],
                     capture_output=True,
                     text=True,
@@ -281,6 +302,36 @@ class PinnedBeszelAgentIntegrationTests(unittest.TestCase):
                 self.assertIsInstance(container_record, dict, "Hub dashboard API did not retain container state")
                 self.assertEqual(container_record.get("status"), "Up 1 minute")  # type: ignore[union-attr]
                 self.assertEqual(container_record.get("system"), system["id"])  # type: ignore[union-attr]
+                if smart_enabled:
+                    refresh = Request(hub_base + "/api/beszel/smart/refresh?" + urlencode({"system": system["id"]}),
+                                      data=b"", headers=headers, method="POST")
+                    with urlopen(refresh, timeout=20) as response:
+                        self.assertEqual(response.status, 200)
+                    smart_rows: list[dict[str, object]] = []
+                    smart_deadline = time.monotonic() + 90
+                    while time.monotonic() < smart_deadline:
+                        try:
+                            query = urlencode({"filter": f'system="{system["id"]}"', "perPage": "100"})
+                            with urlopen(Request(hub_base + "/api/collections/smart_devices/records?" + query, headers=headers), timeout=3) as response:
+                                smart_rows = json.loads(response.read(256 * 1024)).get("items", [])
+                            if len(smart_rows) >= 2: break
+                        except (HTTPError, URLError, TimeoutError, OSError, http.client.HTTPException, ValueError):
+                            pass
+                        time.sleep(1)
+                    self.assertEqual({row.get("model") for row in smart_rows}, {"fixture-nvme", "fixture-wd"}, "native SMART page did not receive both fixture drives")
+                    self.assertEqual({row.get("state") for row in smart_rows}, {"PASSED"})
+                    wd_before = next(row for row in smart_rows if row.get("model") == "fixture-wd")
+                    wd_updated = wd_before.get("updated")
+                    os.utime(snapshots / "wd.json", (time.time() - 901, time.time() - 901))
+                    refresh = Request(hub_base + "/api/beszel/smart/refresh?" + urlencode({"system": system["id"]}),
+                                      data=b"", headers=headers, method="POST")
+                    with urlopen(refresh, timeout=20) as response:
+                        self.assertEqual(response.status, 200)
+                    query = urlencode({"filter": f'system="{system["id"]}"', "perPage": "100"})
+                    with urlopen(Request(hub_base + "/api/collections/smart_devices/records?" + query, headers=headers), timeout=3) as response:
+                        after = json.loads(response.read(256 * 1024)).get("items", [])
+                    wd_after = next(row for row in after if row.get("model") == "fixture-wd")
+                    self.assertEqual(wd_after.get("updated"), wd_updated, "an expired WD snapshot was presented as fresh")
             finally:
                 subprocess.run(["docker", "rm", "--force", agent_name, hub_name], capture_output=True, check=False)
                 if network_created:

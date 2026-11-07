@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Beszel household WD SMART snapshot
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=home-server-beszel-smart-wd.service
+
+[Install]
+WantedBy=timers.target

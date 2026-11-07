@@ -1,0 +1,31 @@
+[Unit]
+Description=Collect mounted household WD SMART snapshot for Beszel
+After=local-fs.target
+ConditionPathIsMountPoint=/srv/home-storage
+
+[Service]
+Type=oneshot
+User=root
+Group=home-server-monitoring
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/beszel_smart_snapshot.py wd
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ReadWritePaths=/var/lib/home-server-monitoring/beszel-smart
+DevicePolicy=closed
+DeviceAllow=/dev/sda r
+CapabilityBoundingSet=CAP_SYS_RAWIO
+AmbientCapabilities=CAP_SYS_RAWIO
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service ioctl

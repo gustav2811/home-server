@@ -61,7 +61,7 @@ class C2ContractTests(unittest.TestCase):
         compose = (ROOT / "compose.yaml").read_text()
         unit = (ROOT / "systemd" / "home-server-nvme@.service").read_text()
         script = (ROOT / "nvme_probe.py").read_text()
-        self.assertIn('SMART_DEVICES: ""', compose)
+        self.assertIn('SMART_DEVICES: /dev/nvme0:nvme,/dev/sda:sat', compose)
         self.assertIn("DevicePolicy=closed", unit)
         self.assertIn("DeviceAllow=/dev/%i r", unit)
         self.assertIn("CapabilityBoundingSet=CAP_SYS_ADMIN", unit)

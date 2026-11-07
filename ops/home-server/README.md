@@ -20,6 +20,12 @@ services on their existing systems.
 
 ## Current monitoring deployment status
 
+The C1 record below describes its original deployment with SMART disabled. A
+separately reviewed SMART bridge is documented in
+[monitoring/beszel-smart.md](monitoring/beszel-smart.md); consult its deployment
+record before assuming it is installed. The bridge must not grant the Beszel
+agent raw device access or capabilities.
+
 **C1 deployed and verified:** 2026-11-06 (Africa/Johannesburg), from the
 reviewed IaC at `c7c5e3fec49e26686d9d70563dad56bb427e96bd`. The subsequent
 `4ef2e34` commit only corrected the sudo-session wording in the runbook.
