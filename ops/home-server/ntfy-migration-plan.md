@@ -1,9 +1,13 @@
 # C2 notification migration: Healthchecks.io and ntfy
 
-**Status (2026-11-07):** The heartbeat-first adapter and systemd credential
-wiring are implemented in Git. The Lenovo has not been switched to
-Healthchecks.io yet. No Healthchecks account, check, credential, ntfy topic, or
-phone notification has been created or sent.
+**Status (2026-11-07):** PR #88 was merged to `master` as
+`272b46e765cfde82f6e4b42c8ae9bbe75f431481`. The Healthchecks heartbeat is
+installed on the Lenovo and a real ping was confirmed. The production check's
+period, grace, and notification routing have not been verified. Email and ntfy
+Down/Up delivery passed on the separate `My First Check` test, which used a
+five-minute period and seven-minute grace; an ntfy notification reached the
+iPhone while Wi-Fi was disabled. Confirm the production heartbeat settings,
+then migrate the five remaining C2 signals in phase two.
 
 ## Architecture
 
@@ -27,14 +31,17 @@ or collector payloads.
 
 ## Current state and boundaries
 
-- PR #87 was merged as `4c27b9145d68a80725ec8830512811ce93bd46bc`.
-- The four C2 timers are enabled on the Lenovo. The current installed heartbeat
-  still targets Sentry, whose C2 Cron monitors are disabled because the
-  organization's 1/1 monitor allowance is consumed. That heartbeat check-in is
-  not an operational outage alert.
-- The first code slice changes only the independent heartbeat publisher. Keep
-  the existing five C2 health checks and their local `perform_health_checks()`
-  logic unchanged until phase two.
+- PR #87 was merged as `4c27b9145d68a80725ec8830512811ce93bd46bc`; PR #88
+  added and deployed the Healthchecks heartbeat.
+- The four C2 timers are enabled on the Lenovo. The independent heartbeat now
+  targets Healthchecks.io; its check received a real ping and moved to Up. The
+  configured period and grace remain unverified.
+- The test check `My First Check` demonstrated Healthchecks email and ntfy
+  Down/Up alerts on the owner's iPhone with Wi-Fi disabled. The actual
+  `home-server-heartbeat` check's integrations still need to be confirmed.
+- The existing five C2 health checks and their local `perform_health_checks()`
+  logic remain unchanged and still submit Sentry Cron check-ins. Their external
+  notification path is phase two.
 - Keep Sentry application-error reporting and the collector's existing Sentry
   alerts. Do not delete `/etc/home-collector/sentry_dsn` or change collector
   Sentry configuration. Retire only the C2 Cron check-in path as each signal
@@ -44,12 +51,19 @@ or collector payloads.
 
 ## Phase 1: independent host heartbeat
 
-Configure one Healthchecks.io check named `home-server-heartbeat` with a
-5-minute interval and 7-minute grace period. Enable both the ntfy and
-Healthchecks.io email integrations for this check. The separate systemd
-heartbeat timer already runs every five minutes without depending on Docker or
-the collector; its service will send one normal success ping on every healthy
-invocation.
+The `home-server-heartbeat` Healthchecks.io check exists, received a real ping,
+and was shown as Up. Its separate systemd timer runs every five minutes without
+depending on Docker or the collector; its service sends one normal success ping
+on every invocation. The production check's period and grace have not been
+verified. Set or confirm them as a 5-minute period and 7-minute grace to match
+the timer.
+
+Keep the timer and Healthchecks period paired. Five minutes is the current
+chosen cadence, not a permanent requirement: if it changes, update the expected
+period and re-evaluate the grace window together. With a 5-minute period and
+7-minute grace, a missed heartbeat is generally detected about 12 minutes
+after the last successful ping, with scheduling variation. Healthy pings are
+check-ins; they do not generate a Down/Up alert for every run.
 
 The adapter must use the documented HTTPS ping endpoint, a bounded timeout, and
 strict response validation: require HTTP 200 and the exact success body `OK`.
@@ -58,17 +72,17 @@ missing check or a rate-limited ping. Never print the ping URL; it is a secret
 capability. After the test ping, verify in the Healthchecks.io dashboard that
 the latest-ping timestamp advances.
 
-**Phone acceptance:** subscribe the owner's iPhone to a random ntfy.sh topic,
-then send a harmless test notification. Verify delivery with the phone locked,
-the ntfy app closed, and Wi-Fi disabled. Also confirm the heartbeat's
-Healthchecks.io email fallback arrives. Do not call the heartbeat cutover
-complete until both routes work on the actual phone/account.
+**Phone acceptance (delivery tested):** the separate temporary check sent both
+email and ntfy Down/Up notifications; the owner confirmed receipt on the iPhone
+with Wi-Fi disabled. This proves delivery for the account and phone, but the
+notification integrations on the production `home-server-heartbeat` check have
+not been confirmed. Verify that check has the intended email fallback and ntfy
+route before calling phase one fully complete.
 
-**Timing acceptance:** with a 5-minute interval and 7-minute grace,
-Healthchecks.io should detect a missed heartbeat about 12 minutes after the
-last successful ping. Systemd timer accuracy and random delay add variation.
-Measure this on a separate temporary check; do not interrupt the live
-heartbeat timer to test a missed ping.
+**Timing acceptance:** the temporary test check reached Down and delivered its
+alert with a 5-minute period and 7-minute grace. The live heartbeat timer was
+not interrupted. Systemd timer accuracy and random delay add variation to the
+nominal 12-minute missed-ping window.
 
 ## Phase 2: migrate the five local health signals
 
@@ -122,27 +136,25 @@ only initially.
 
 ## Git implementation and cutover
 
-1. Implement and review the heartbeat-only adapter and systemd credential
-   wiring. This code slice is complete in the current Git worktree. Keep the
-   existing five Sentry-backed health-check calls unchanged.
-2. Add tests for repeated healthy heartbeat pings, exact response validation,
-   invalid URLs, timeout handling, and non-disclosure of the ping URL. For
-   phase two, add coverage for the two-failure state machine, every-run healthy
-   pings, recovery, and sanitized failure bodies.
-3. Create the Healthchecks.io heartbeat check and configure its 5-minute
-   interval, 7-minute grace, ntfy integration, and email fallback. No paid
-   plan or payment setting is needed.
-4. Test ntfy delivery on the iPhone in the locked/app-closed/Wi-Fi-disabled
-   conditions above. Send a separate synthetic Down/Up test through
-   Healthchecks.io and confirm both ntfy and email delivery.
-5. Install the heartbeat credential and code only after the test routes are
-   ready. Run the heartbeat one-shot and verify HTTP response validation plus
-   a newer dashboard timestamp. The timer can remain enabled during the
-   cutover; do not claim success based only on HTTP 200.
-6. After heartbeat acceptance, migrate the five health signals using the
-   two-failure policy. Keep the Sentry error and collector alert paths intact.
-   Do not declare C2 fully operational until each Healthchecks check advances,
-   the two-failure/recovery behavior passes, and real phone alerts work.
+1. **Complete:** PR #88 merged the heartbeat-only adapter and systemd credential
+   wiring. Keep the existing five Sentry-backed health-check calls unchanged
+   until phase two.
+2. **Complete for phase one:** PR #88 included the heartbeat tests (55 tests
+   passed in the reviewed PR). For phase two, add coverage for the two-failure
+   state machine, every-run healthy pings, recovery, and sanitized failure
+   bodies.
+3. **Partially complete:** the owner created `home-server-heartbeat`, installed
+   its secret credential, and confirmed a real ping from the Lenovo. Confirm
+   the production check has a 5-minute period, 7-minute grace, and the intended
+   email and ntfy routes. No ping URL or topic is stored in Git.
+4. **Delivery tested:** a separate temporary check sent Down and Up alerts to
+   both email and ntfy; the owner confirmed iPhone delivery with Wi-Fi off.
+   Still confirm the same notification routes are attached to the real
+   heartbeat check.
+5. **Open:** migrate the five health signals using the two-failure policy.
+   Keep the Sentry error and collector alert paths intact. Do not declare all
+   of C2 operational until each Healthchecks check advances, the
+   two-failure/recovery behavior passes, and alerts are confirmed on the phone.
 
 ## Rollback
 
