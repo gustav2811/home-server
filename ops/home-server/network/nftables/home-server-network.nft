@@ -5,6 +5,8 @@ table inet home_server_network {
     ip daddr 192.168.10.78 udp dport 53 iifname "lo" counter accept
     ip daddr 192.168.10.78 tcp dport { 53, 443 } iifname "wlp107s0" ip saddr 192.168.10.0/24 counter accept
     ip daddr 192.168.10.78 udp dport 53 iifname "wlp107s0" ip saddr 192.168.10.0/24 counter accept
+    iifname != "lo" tcp dport 53 counter drop
+    iifname != "lo" udp dport 53 counter drop
     tcp dport 3000 iifname != "lo" counter drop
     ip daddr 192.168.10.78 tcp dport { 53, 443 } counter drop
     ip daddr 192.168.10.78 udp dport 53 counter drop

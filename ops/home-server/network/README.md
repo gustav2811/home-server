@@ -9,16 +9,26 @@ remote access path.
 
 ## Current state and deployment gate
 
-The source package is staged in this directory and
-`ops/home-server/monitoring/network_health.py`. It is not installed on the
-Lenovo. The repository's pre-deployment procedure requires a reviewed PR before
-privileged production commands. The live Wi-Fi lease was `192.168.10.78` on
-`wlp107s0`, but it is dynamic. The router DHCP reservation, guest-network
-isolation, IPv6 DNS advertisements, and router port-forward state have not been
-verified. Complete those checks and reserve the address before enabling the
-stack. A read-only SSH check on 2026-11-09 confirmed `/usr/bin/dig`,
-`/usr/bin/age`, `/usr/sbin/nft`, Docker Compose 5.7.0, and `/usr/bin/openssl`
-are available on the Lenovo; no service or router state was changed.
+The source package is tracked in this directory and
+`ops/home-server/monitoring/network_health.py`. The merged release is staged
+under `/home/gustav/home-server-network-stage/5cfc56f` on the Lenovo; services
+are not installed or started. The repository's pre-deployment procedure
+requires a reviewed PR before privileged production commands.
+
+On 2026-11-09, the authenticated Cudy WR1300 V4.0 router (firmware
+`2.5.41-20261014-101624`) showed DHCP enabled for `192.168.10.10` through
+`192.168.10.250`, with Preferred DNS `192.168.10.1` and a 120-minute lease.
+An existing IP/MAC binding maps the Lenovo Wi-Fi MAC `a0:51:0b:80:19:57` to
+`192.168.10.78`; it was already present and was not changed. A DHCP renewal
+kept the Lenovo at `192.168.10.78` on `wlp107s0`. IPv6 is disabled, there are
+no port-forward entries, and both guest Wi-Fi bands are disabled. The router
+admin page is reachable by IP at `http://192.168.10.1`. No router DNS or other
+settings were changed.
+
+A read-only SSH check on 2026-11-09 confirmed `/usr/bin/dig`, `/usr/bin/age`,
+`/usr/sbin/nft`, Docker Compose 5.7.0, and `/usr/bin/openssl` are available on
+the Lenovo. systemd-networkd is active, and the host resolver is still
+`192.168.10.1`.
 
 ## Network and service design
 
@@ -119,7 +129,12 @@ Tailscale Serve, or WD mounts for this deployment.
 7. Add the two A rewrites and the custom blocked probe rule. Set IPv4 blocking
    mode to Null IP and query-log retention to 24 hours for the pilot. Confirm
    the probe rule returns `0.0.0.0`, LAN DNS succeeds over UDP and TCP, and a
-   remote scan cannot reach port 53, 3000, or 443.
+   remote scan cannot reach port 53, 3000, or the LAN-bound 443 listener. After
+   first-run setup, inspect `ss -lntup`: TCP and UDP 53 must listen only on
+   `192.168.10.78`; port 53 must not listen on wildcard, tailnet, or IPv6
+   addresses. The nftables input rules also drop TCP/UDP 53 on every
+   non-loopback interface unless the packet arrived from the LAN through
+   `wlp107s0` to `192.168.10.78`.
 8. Verify `ha.home.arpa` and `beszel.home.arpa` over HTTPS. Confirm the
    internal CA root fingerprint on the Lenovo with
    `openssl x509 -in /var/lib/home-server-network/caddy/data/caddy/pki/authorities/local/root.crt -noout -fingerprint -sha256`.

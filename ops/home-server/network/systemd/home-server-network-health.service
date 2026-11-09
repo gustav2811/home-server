@@ -12,7 +12,7 @@ StateDirectory=home-server-monitoring-network
 StateDirectoryMode=0750
 LoadCredential=healthchecks-ping-key:/etc/home-server-monitoring/healthchecks-ping-key
 Environment=HEALTHCHECKS_PING_KEY_FILE=%d/healthchecks-ping-key
-ExecStart=/usr/bin/python3 /opt/home-server-monitoring/network_health.py
+ExecStart=/opt/home-server-monitoring/venv/bin/python /opt/home-server-monitoring/network_health.py
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
