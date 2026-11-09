@@ -16,6 +16,13 @@ C2 health run passed at 15:39 SAST; the aborted maintenance state was cleared
 and all monitor pings were accepted. No firewall, Tailscale policy, or router
 setting changed. The collector remained running with zero restarts.
 
+**Latest Section B state (19:18 SAST):** Security baseline implementation is
+complete. The owner accepted the broad Tailscale policy; router exposure and
+host listeners are documented; Home Assistant now runs without privileged
+mode. The current health check and core availability passed. Bluetooth and
+Kasa startup observations, plus the separate maintenance backup-marker gate,
+are recorded below.
+
 ## Outcome
 
 Document and reduce unintended network exposure, establish the actual
@@ -53,23 +60,54 @@ A no-credential HTTPS request over the 443 Serve route returned HTTP 200 from
 the office. This is response evidence only; no authenticated workflow was
 checked.
 
-The current Home Assistant listener snapshot was:
+The pre-rollout Home Assistant listener snapshot at 13:18 SAST was:
 
 - `8123/tcp` on IPv4 and IPv6, owned by the Home Assistant Python process.
-- `40487/tcp` on `192.168.10.78`, plus `37230/udp` and `58794/udp` on all
-  interfaces, also owned by that process. These ports can vary across
-  snapshots; their exact integration purposes are not established.
+- `40487/tcp` on the LAN address, plus `37230/udp` and `58794/udp` on all
+  interfaces, also owned by that process. These pre-rollout ports varied and
+  their purposes were attributed in the later direct-home follow-up below.
 - SSDP `1900/udp` and mDNS `5353/udp` owned by Home Assistant.
 - go2rtc `18554/tcp` on loopback and `18555/tcp` on all interfaces.
 - No Docker-published ports were added for Home Assistant; it uses host
   networking. The collector remains outside this change.
 
-Docker reports Home Assistant running with `privileged: true`, host
-networking, a writable root filesystem, no health check or resource limits,
-and `/config` read-write plus `/run/dbus` read-only. Its live `json-file` log
-configuration has no limits. Do not reduce privilege or disable host
-networking until a compatibility test explains which integrations require
-them.
+The following compact listener inventory is from the direct-home check after
+Jellyfin started and after Home Assistant was recreated. Addresses are
+described by interface class to avoid retaining household device addresses in
+this runbook. Dynamic ports may change on restart.
+
+| Protocol/port | Owner and purpose | Binding and access boundary |
+| --- | --- | --- |
+| TCP 22 | `sshd` | All interfaces; UFW permits home LAN and `tailscale0`; tailnet policy is broad and owner-accepted. |
+| TCP 53, UDP 53 | `systemd-resolved` | Loopback only. |
+| TCP 2375 | Docker API read-only proxy | Loopback only. |
+| TCP 443, 8443, 8766 | Tailscale Serve: Home Assistant, Beszel, diagnostics | Tailnet only; routes preserved. |
+| TCP 8090 | Beszel Hub | Loopback only. |
+| TCP 8096 | Jellyfin | Docker publish bound to the LAN interface; its WD media mounts are read-only. No WAN forward was present. |
+| TCP 8123 | Home Assistant Core | Host networking; all-interface listener guarded by UFW and the Home Assistant nftables rule. Direct tailnet access follows the owner-accepted broad filter. |
+| TCP 8765 | Collector diagnostics | Loopback only; Serve exposes it through tailnet TCP 8766. |
+| TCP 18554, 18555 | go2rtc | 18554 loopback only; 18555 all interfaces, host-firewall boundary is LAN/tailnet. No public static forward. |
+| TCP dynamic (observed 36095) | Home Assistant UPnP event callback | LAN interface; ephemeral callback port for configured UPnP subscriptions. |
+| TCP dynamic (observed 44943, 58742) | Tailscale-managed listeners | Tailnet interface; daemon-managed and distinct from Serve routes. |
+| UDP 68 | DHCP client | LAN interface. |
+| UDP 1900 | Home Assistant SSDP discovery | All interfaces; LAN/tailnet host firewall boundary. |
+| UDP 323 | chronyd | Loopback only. |
+| UDP 41641 | Tailscale WireGuard transport | All interfaces; current router mappings are dynamic UPnP/NAT-PMP mappings for Tailscale peers. |
+| UDP dynamic (observed 42562, 42856) | Home Assistant TP-Link Kasa discovery | All interfaces; ephemeral discovery sockets. |
+| UDP 5353 | Home Assistant mDNS | LAN and wildcard sockets; host firewall boundary is LAN/tailnet. |
+
+The router screenshot shows no static IPv4 port forwards, IPv6 disabled, and
+remote management disabled. UPnP is enabled; the current mappings are UDP
+Tailscale mappings only. Local router administration is allowed from all LAN
+devices and HTTPS-only mode is disabled. The router settings were left as
+shown.
+
+Before the 19:18 SAST rollout below, Docker reported Home Assistant running
+with `privileged: true`, host networking, a writable root filesystem, no
+health check or resource limits, and `/config` read-write plus `/run/dbus`
+read-only. Its 13:18 `json-file` log configuration had no limits. This is the
+pre-change state; the later section records the reduced capabilities and
+bounded logs.
 
 ## Concurrent media and storage state checked before work
 
@@ -191,25 +229,92 @@ not rerun that unit; reconcile it before any future WD maintenance. See the
 [storage record](../../docs/home-server-storage.md) for the failure and later
 post-expansion verification evidence.
 
+## Direct-home follow-up and capability rollout — 2026-11-09
+
+The owner supplied WR1300 console screenshots; no browser session or router
+tunnel was used. The static IPv4 port-forward table is empty; IPv6 and remote
+router management are off. UPnP is on and currently lists four dynamic UDP
+mappings to Tailscale listeners on household devices. SPI firewall is on; DoS
+protection is off and WAN ping response is on. Local router management is
+available to all LAN devices and `HTTPS Only` is off. No router setting was
+changed. The owner confirmed five intended tailnet devices and explicitly
+accepted the compiled filter's broad access to almost all TCP/UDP ports for
+those matched peers and future matching peers. No ACL was changed.
+
+At 19:10 SAST, `ssh home-server` resolved locally to the LAN address. The
+photo-library copy remained active as detached PID 49757, with read I/O
+increasing from 126.1 GB at 19:10 to 145.2 GB at the pre-deployment check; it
+was in uninterruptible I/O wait and had written only 56 KiB. The WD had 2.5
+TiB available. The copy and partial staging data were untouched. Jellyfin had
+just started and was healthy; TCP 8096 was published on the LAN interface only
+and the movies/series WD mounts were read-only. Before Home Assistant
+recreation, the collector was healthy, all four backup services were inactive
+with successful last results, and there were no systemd jobs. Home Assistant
+had no WD mount.
+
+The tracked Compose file passed local validation. A first remote validation
+used an optional env-file path that does not exist on this host; it stopped
+before container recreation, restored the original Compose file, and verified
+that the live file and saved copy still had the same SHA-256
+(`220c6297c5421bb0b364ffcc2be56f9928a4f867e99d93293aa39879c8069696`). The
+actual Compose project validated without that env file. At 19:18 SAST, only
+Home Assistant was recreated, with image pulls disabled. Its previous
+Compose file is preserved at
+`/opt/homeassistant/compose.yaml.pre-section-b-capabilities-20261109T191758+0200`.
+The deployed Compose SHA-256 is
+`d380f754c621b3f02e4324aa081f73a9251eaa46b268aa4fd8548a666dfeb9ca`.
+
+After recreation, Home Assistant was running with the original image ID
+`sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133`,
+`privileged=false`, `cap_drop=ALL`, `NET_ADMIN` and `NET_RAW`, and Docker log
+rotation at 10 MiB × 3. The loopback endpoint returned HTTP 200, and all three
+Tailscale Serve routes remained configured. The collector and Jellyfin were
+healthy, the photo copy continued reading, the four backup services remained
+inactive/successful, and no systemd jobs were active.
+
+The current Home Assistant listener trace attributes its variable UDP
+discovery sockets to configured TP-Link Kasa discovery and its dynamic TCP
+callback to UPnP event subscriptions. SSDP/mDNS and go2rtc listeners were also
+identified; the port values are ephemeral. A sanitized post-startup log
+summary counted 30 errors and 4 warnings: 29 Bluetooth-related, one Kasa
+transport, three Home Assistant loader, and one Python warning entries. The
+message text was not emitted. The host has no active BlueZ controller, so
+Bluetooth operation is not currently demonstrated. Core availability passed;
+the Kasa transport error is recorded for follow-up if its device control is
+not working.
+
+At 19:57 SAST, an unprivileged direct-home check found the photo-copy process
+still active (PID 49757, 270.8 GB read and 24.4 GB written), Home Assistant
+returning HTTP 200, and no systemd jobs. The latest C2 health service at 19:55,
+heartbeat at 19:53, NVMe probe at 19:56 and kernel probe at 19:57 all
+succeeded. The last privileged container snapshot at 19:26 showed the
+collector and Jellyfin healthy; sudo had expired before a newer container
+snapshot could be taken. A separate
+`home-server-maintenance-preflight.service` run at 18:36 failed with
+`homeassistant_backup_verification_missing_or_invalid`. The current Home
+Assistant backup writer had been installed at that time, but its public
+verification marker does not exist until the next successful backup. The
+preflight correctly blocks future maintenance until that backup completes.
+This is a maintenance gate, not an application health outage. No backup was
+forced and the failed one-shot unit was not reset.
+
 ## Work sequence
 
-1. **Network boundary (partly complete).** The host firewall, effective
-   compiled Tailscale filter, Serve routes, IGD mapping enumeration, and
-   selected office-side TCP probes are refreshed above. Review the router
-   control plane for static IPv4 forwards, separate NAT-PMP state, and IPv6
-   inbound exposure. Review the Tailscale
-   policy and intended owner/household peer
-   access. Before narrowing direct port access, confirm the HA proxy-trust
-   setting and test the 443 route from an authorized client. Preserve owner
-   SSH and the three required Serve routes. Do not change either control plane
-   until the identities and recovery path are clear.
-2. **Listener and container requirements (open).** Attribute the current
-   Home Assistant auxiliary listeners to integrations and record which
-   interfaces each needs. Test host networking and privilege changes against
-   an isolated copy of a verified Home Assistant backup, without mounting the
-   live config read-write or touching the collector. Only remove permissions
-   shown to be unnecessary; preserve discovery and DBus behavior that the
-   household uses.
+1. **Network boundary (documented; broad policy owner-accepted).** The host
+   firewall, compiled Tailscale filter, Serve routes, router screenshots, and
+   listener exposure are recorded above. The owner accepted broad tailnet
+   access; no control-plane setting changed. Local router management remains
+   HTTP-capable from any LAN device, with router remote management disabled.
+   Preserve owner SSH and the three required Serve routes in any later change.
+2. **Listener and container requirements (implemented; integration follow-up
+   noted).** Listener purposes and bindings are documented, including the
+   dynamic Home Assistant ports and the LAN-only Jellyfin port. The restored
+   Home Assistant configuration started in an isolated test under the reduced
+   capability set. Production now uses `privileged: false`, drops all
+   capabilities, and adds only `NET_ADMIN`/`NET_RAW`; host networking, D-Bus,
+   writable config and discovery behavior remain. The post-change Core
+   endpoint returned HTTP 200. A live Bluetooth or Kasa control action was not
+   performed, so check those integrations if the household uses them.
 3. **Bounded logs (deployed and verified).** The tracked
    `homeassistant/compose.yaml` configures Docker's `json-file` driver with
    `max-size: 10m` and `max-file: 3`, matching the collector's existing bound.
@@ -230,16 +335,21 @@ post-expansion verification evidence.
 
 ## Acceptance
 
-- Router static forwards, IGD mapping results, a separate NAT-PMP review, and
-  IPv6 exposure are documented; no unintended public Home Assistant endpoint
-  remains.
-- The current Tailscale policy is documented against the intended peer set;
-  direct access is limited to the services each peer needs, with recovery SSH
+- Router static forwards (empty), IPv6 (disabled), remote management (off),
+  and the current UPnP/NAT-PMP mappings (Tailscale UDP only) are documented.
+  No static Home Assistant forward was present. Dynamic UPnP/NAT-PMP mappings
+  remain possible because UPnP is enabled.
+- The current Tailscale policy is documented against the five intended peers.
+  Its broad source/port coverage was explicitly accepted by the owner; this is
+  not per-device least privilege. Recovery SSH and the three Serve routes are
   retained.
 - Every listener has a purpose, binding and access boundary, including the
   dynamic Home Assistant ports.
-- Home Assistant's privilege, host-network, DBus and writable-config
-  requirements are backed by an isolated compatibility check.
+- Home Assistant now drops blanket privileged mode and retains only
+  `NET_ADMIN`/`NET_RAW`; host networking, read-only D-Bus, writable config and
+  bounded logs remain. The isolated restored-config startup and post-change
+  HTTP check passed. Live device integrations were not exercised; Bluetooth
+  has no active BlueZ controller on the host.
 - The deployed Home Assistant Docker log configuration is bounded and the
   application recovers after recreation.
 - The required host maintenance reboot completes and all post-reboot service,
@@ -252,8 +362,9 @@ post-expansion verification evidence.
 - Do not alter the collector identity, SQLite spool, source assignments,
   receiver configuration or its deployment.
 - Do not inspect, modify or interrupt WD archive data as part of this plan.
-- Never use direct LAN SSH when working from the office; connect to the Lenovo
-  through its Tailscale MagicDNS name and verify the resolved tailnet address.
+- Use the access path appropriate to location: direct LAN SSH while at home;
+  Tailscale SSH from outside the home LAN. Do not expose private app routes to
+  the public internet.
 
 See the [product map Section B](../../docs/home-server-product-map.md) and the
 [Tailscale/host firewall record](tailscale-serve.md) for the current acceptance

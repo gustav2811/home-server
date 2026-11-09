@@ -84,7 +84,7 @@ On 9 November, at the owner's direction, the deployed budget helper and two R2 w
 - Audit listening ports, Docker published ports, router exposure, and the current Tailscale access model.
 - Review firewall rules before enabling or tightening UFW; preserve required LAN, SSH, and Tailscale access.
 - Review container users, privileged mode, Linux capabilities, mounts, networks, resource limits, health checks, and Docker socket access.
-- Treat Home Assistant host networking and privileged access as a compatibility-sensitive exception to investigate and test, not remove by default.
+- Treat Home Assistant host networking as compatibility-sensitive; grant only the capabilities justified by configured integrations, and verify changes against a restored configuration.
 - Review Docker log rotation, host patching, SSD health, free space, swap, temperatures, and laptop battery health.
 - Keep Tapo collection read-only and retain its existing source authority and access boundaries.
 
@@ -130,12 +130,11 @@ point-in-time inventory; refresh it before maintenance.
   dropped, read-only root filesystem, a 512 MiB memory limit, health check, and
   10 MiB × 3 Docker log rotation. It was healthy with current telemetry and no
   pending or quarantined batches.
-- Home Assistant runs as root with `privileged: true`, host networking and a
-  writable root filesystem. Its `/config` bind is read-write and `/run/dbus`
-  is mounted read-only. No resource limits, health check or Docker log limits
-  are configured. The service requirement for privileged mode and host
-  networking has not been established; preserve this compatibility exception
-  until it can be tested.
+- In the 5 November snapshot, Home Assistant ran as root with
+  `privileged: true`, host networking and a writable root filesystem. Its
+  `/config` bind was read-write and `/run/dbus` was read-only. The current
+  capability and log settings are recorded in the later 9 November Section B
+  refresh below.
 
 **Host health and maintenance**
 
@@ -189,27 +188,31 @@ point-in-time inventory; refresh it before maintenance.
   tailscaled, with no other IGD entries; no separate NAT-PMP query was run.
   Selected TCP ports returned refused from the office. Static forwards,
   separate NAT-PMP state, and IPv6 WAN policy remain unverified.
-- Home Assistant is running with host networking and `privileged: true`. At
-  13:18 SAST, its Docker `json-file` logs had no limits. The tracked Compose
-  specifies 10 MiB × 3 rotation, deployed at 14:09 SAST by recreating only
+- Before the 19:18 SAST capability rollout, Home Assistant was running with
+  host networking and `privileged: true`. At 13:18 SAST, its Docker `json-file`
+  logs had no limits. The tracked Compose specifies 10 MiB × 3 rotation,
+  deployed at 14:09 SAST by recreating only
   Home Assistant. The running container reports both limits and retained the
   previous image digest. The prior live Compose file is preserved at
   `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`.
-- The current Home Assistant process owns an auxiliary TCP listener on the LAN
-  address and two auxiliary UDP listeners; their ports vary between snapshots
-  and their exact integration purposes remain unverified. SSDP/mDNS listeners
-  and go2rtc ports were also observed. See the [Section B plan](../ops/home-server/section-b-plan.md)
-  for the current inventory, investigation sequence, and deployment gates.
+- At this pre-rollout snapshot, Home Assistant owned an auxiliary TCP listener
+  on the LAN address and two auxiliary UDP listeners; their ports varied and
+  their purposes had not yet been attributed. SSDP/mDNS listeners and go2rtc
+  ports were also observed. The later Section B refresh below attributes the
+  dynamic listeners and records the current inventory.
 - The reboot-required maintenance was executed on 2026-11-09: 31 packages were
   upgraded, 8 installed, none removed, and the host rebooted into kernel
   `7.0.0-43-generic` (Docker 29.9.3, Compose 5.7.0, systemd 259.9, Tailscale
   1.104.5). The post-reboot NVMe entry was reviewed and the baseline reconciled
   with owner approval; the probe, maintenance completion, and C2 health run
-  passed at 15:39 SAST. Section B remains open for router/peer review and Home
-  Assistant listener/privilege requirements.
-- The photo-library `Fotos` staging copy is paused at the owner's request; its
-  hidden partial set is unverified. A 13:18 SAST check found no active systemd
-  job or matching common copy/hash process; no user tmux/screen session or
+  passed at 15:39 SAST. At that point, Section B remained open for router/peer
+  review and Home Assistant listener/privilege requirements; see the later
+  direct-home follow-up below.
+- At 13:18 SAST, the photo-library `Fotos` staging copy was recorded paused;
+  its hidden partial set is unverified. It later resumed as a detached job; the
+  19:10 status is in the later direct-home refresh below. A 13:18 SAST check
+  found no active systemd job or matching common copy/hash process; no user
+  tmux/screen session or
   matching copy/hash process was found either. The WD remains mounted at full
   capacity. At 13:20 SAST, the HA R2 backup, collector R2 backup, WD backup,
   and WD backup monitor were inactive with successful latest results at 06:17,
@@ -265,18 +268,79 @@ point-in-time inventory; refresh it before maintenance.
   run succeeded at 15:39:41. The aborted state and all C2 failure markers were
   cleared; the heartbeat also succeeded at 15:39:33.
 
-**Remaining for B acceptance**
+#### B direct-home refresh and compatibility work — 2026-11-09, 19:10 SAST
 
-- Review the router's static IPv4 forwards, separate NAT-PMP state, and IPv6
-  inbound policy, then review the current Tailscale access policy against the
-  intended owner/household peers. The IGD result and selected WAN TCP probes
-  are recorded, but do not prove the router has no other public exposure.
-- Identify the current auxiliary Home Assistant listeners and document the
-  requirements for its privileged/host-network configuration. Bounded Docker
-  log rotation is deployed and verified.
-Section B has a documented live audit, verified bounded logs, and completed
-post-reboot maintenance. Its acceptance criteria remain open until the
-unresolved network and Home Assistant container requirements are documented.
+The owner supplied screenshots from the WR1300 administration UI; no browser
+session or router tunnel was used. The static IPv4 port-forward table is empty,
+IPv6 is disabled, router remote management is disabled, and the SPI firewall is
+enabled. UPnP is enabled and currently shows four dynamic UDP mappings to
+Tailscale's UDP listener on the server and household devices. No static
+application port forward was present. Router DoS protection is off and WAN
+ping response is on. Local router administration is allowed from all LAN
+devices and the `HTTPS Only` setting is off; these are LAN management settings,
+not public remote management. No router settings were changed.
+
+The five currently intended tailnet devices were confirmed by the owner. The
+server's compiled Tailscale filter still covers nearly all tailnet IPv4
+addresses and the tailnet IPv6 range, allowing TCP/UDP on ports 1–8765 and
+8767–65535 plus ICMP/ICMPv6. Port 8766 is reserved for the existing Serve
+diagnostics route. This is broad access shared by current and future peers,
+not a per-device service policy. The owner explicitly accepted this broad
+access on 2026-11-09; the policy was not changed.
+
+At 19:10 SAST, direct local SSH (`home-server` resolved to the LAN address)
+showed Home Assistant and the collector running, the collector healthy, and
+Home Assistant returning HTTP 200 locally. Four backup services were
+inactive with successful last results and there were no active systemd jobs.
+The photo-library copy remained active as detached PID 49757, with 126.1 GB
+read and 49 KiB written; it was in uninterruptible I/O wait at the snapshot.
+The WD had 2.5 TiB available. The copy and its partial staging data were left
+untouched.
+
+A Jellyfin container had started at 19:08 SAST and was healthy at the 19:10
+check. It publishes TCP 8096 only on the LAN interface and mounts the WD's
+movies and series directories read-only. It was not changed. The product map
+and [infrastructure inventory](../ops/home-server/README.md) now record this
+additional listener.
+
+The current Home Assistant listener snapshot attributed its dynamic UDP
+discovery sockets to configured TP-Link Kasa discovery and its dynamic TCP
+callback socket to configured UPnP event subscriptions. SSDP/mDNS and go2rtc
+listeners remain necessary for the current discovery and media integrations.
+Ports are ephemeral and may change. Home Assistant Compose now drops all
+capabilities by default and adds only `NET_ADMIN` and `NET_RAW`; host
+networking, the read-only D-Bus mount, writable `/config`, and bounded Docker
+logs are retained. The restored configuration started in an isolated test
+with this capability set; production recreation and post-change checks are
+recorded in the Section B plan. The Bluetooth integration is configured, but
+the host has no active BlueZ controller, so Bluetooth behavior is not claimed
+as tested.
+
+The Section B security implementation is complete: the router exposure
+inventory and Home Assistant listeners are documented, the owner accepted the
+broad Tailscale peer policy, and the Home Assistant capability reduction is
+deployed. The service returned HTTP 200 with the existing image and Serve
+routes. A post-change integration action was not performed; the host has no
+active Bluetooth controller and one Kasa transport error appeared in the
+startup log summary. Confirm those integrations if the household relies on
+them. Router local administration over HTTP remains a LAN-only hardening
+opportunity.
+
+At 19:57 SAST, a direct unprivileged check found the photo-copy process still
+active (PID 49757, 270.8 GB read and 24.4 GB written), Home Assistant returning
+HTTP 200, and no active systemd jobs. The latest health check at 19:55,
+heartbeat at 19:53, NVMe probe at 19:56, and kernel probe at 19:57 all
+succeeded. The last privileged container snapshot at 19:26 showed the
+collector and Jellyfin healthy; sudo had expired before a newer container
+snapshot could be taken.
+
+The separate
+`home-server-maintenance-preflight.service` failed at 18:36 with
+`homeassistant_backup_verification_missing_or_invalid`: the current backup
+writer was installed at that time, but no `verified-at` marker exists yet.
+The preflight correctly blocks the next maintenance window until a backup
+completes under that writer. No backup was forced and the historical failure
+was not reset.
 
 ### C. Monitoring and actionable alerts
 

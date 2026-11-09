@@ -4,7 +4,12 @@ services:
     image: ${HOMEASSISTANT_IMAGE:-ghcr.io/home-assistant/home-assistant:stable}
     restart: unless-stopped
     network_mode: host
-    privileged: true
+    privileged: false
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
     stop_grace_period: 60s
     logging:
       driver: json-file

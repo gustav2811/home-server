@@ -47,17 +47,28 @@ peers matched by those ranges, in addition to the tailnet-only Serve route.
 
 ## Router exposure snapshot
 
-From the server's LAN, a read-only IGD mapping enumeration returned one entry
-whose description is `NAT-PMP 41644 udp`: external UDP 41644 to
-`192.168.10.78:41641`, whose listener is `tailscaled`. No other IGD mappings
-were returned. This was an IGD query; no separate NAT-PMP query was run, so
-other NAT-PMP state remains unverified. From the office, TCP handshakes to the
-router-reported WAN IPv4 address on ports 443, 8123, 8443, 8766, 40487 and
-18555 were all refused; no application request or login was sent. This is
-point-in-time evidence from one external network and does not replace review
-of the router's static forwarding table. The Lenovo had no globally routable
-IPv6 address or default IPv6 route. Router IPv6 inbound policy remains
-unverified.
+The owner supplied screenshots from the WR1300 console on 2026-11-09 after
+returning home; no browser session or router tunnel was used. The static IPv4
+port-forward table was empty, IPv6 was disabled, and remote management was off.
+The SPI firewall was enabled. UPnP was enabled and showed four dynamic UDP
+mappings from household Tailscale peers to their local Tailscale UDP listener;
+the mappings were not application forwards. The console showed DoS protection
+off and WAN ping response on. No router settings were changed.
+
+Local router administration was allowed from all LAN devices, with `HTTPS
+Only` off. This describes local administration; remote management remains
+disabled. Treat the HTTP management path as a LAN-only hardening opportunity.
+
+From the office, earlier TCP handshakes to the router-reported WAN IPv4
+address on selected Home Assistant and go2rtc ports were refused; no
+application request or login was sent. The screenshots now establish that
+static port forwarding is empty and IPv6 is disabled. They do not establish
+that future UPnP/NAT-PMP mappings cannot be created. The current observed
+UPnP mappings were for Tailscale UDP only. The owner confirmed five intended
+tailnet devices and explicitly accepted the compiled filter's broad access to
+nearly all TCP/UDP ports for its matched sources, including future matching
+peers. A newly running Jellyfin container publishes TCP 8096 on the
+LAN interface only and has read-only media mounts; no WAN forward was present.
 
 Do not infer the absence of other public exposure from these checks alone.
 
