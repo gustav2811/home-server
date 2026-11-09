@@ -243,6 +243,10 @@ point-in-time inventory; refresh it before maintenance.
   Home Assistant backup service has no recorded exit timestamp, which the
   monitor requires. The exact protected NVMe probe failure code is not yet
   available, so maintenance remains open pending diagnosis and passing checks.
+- Read-only journal inspection over Tailscale confirmed the same backup/storage
+  health failures at 14:47:33 SAST and another NVMe probe failure at 14:48:48.
+  The journal exposes unit failures, while the precise sanitized SMART probe
+  code remains root-only and unconfirmed. Maintenance is not complete.
 
 **Remaining for B acceptance**
 

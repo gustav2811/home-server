@@ -147,13 +147,14 @@ quarantined batches, and a verified off-device backup. Home Assistant returned
 HTTP 200 and the Tailscale SSH route remained available. However,
 `home-server-health.service` and `home-server-nvme@nvme0.service` are failed;
 the kernel-health probe succeeded. The health monitor reported backup and
-storage failures after reboot. Its sanitized NVMe probe state is root-only, so
-the exact failure code remains unconfirmed. All four one-shot backup services
-are inactive, but their current-boot `ExecMainExitTimestamp` values are empty;
-the Home Assistant backup monitor requires a valid timestamp. Do not mark
-maintenance complete until the NVMe condition is understood, a current-boot
-verified Home Assistant backup restores its health check, and all required
-post-reboot checks pass. The maintenance window is still open.
+storage failures again at 14:47:33 SAST, and the NVMe probe failed again at
+14:48:48. Its sanitized probe state is root-only, so the exact failure code
+remains unconfirmed. All four one-shot backup services are inactive, but their
+current-boot `ExecMainExitTimestamp` values are empty; the Home Assistant
+backup monitor requires a valid timestamp. Do not mark maintenance complete
+until the NVMe condition is understood, a current-boot verified Home Assistant
+backup restores its health check, and all required post-reboot checks pass. The
+maintenance window is still open.
 
 `wd-household-expand.service` remains in systemd's failed state from
 2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount
