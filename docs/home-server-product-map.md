@@ -211,6 +211,14 @@ point-in-time inventory; refresh it before maintenance.
   and WD backup monitor were inactive with successful latest results at 06:17,
   06:05, 07:03, and 11:23 SAST. Recheck transfer identity and backup state
   before maintenance; preserve the partial staging data.
+- A 13:54 SAST unprivileged refresh over Tailscale found no systemd jobs or
+  visible copy/hash process in the process-name/cgroup inventory. The WD was
+  still mounted read-write with 992 GiB used and 2.6 TiB available. The four
+  backup services remained inactive with successful results at 06:17, 06:05,
+  07:03, and 11:23 SAST; all three tailnet-only Serve routes were present. The
+  noninteractive sudo check required a password, so privileged inspection and
+  deployment stopped without changing production. Refresh the sudo lease and
+  recheck media/backup state immediately before any deployment.
 
 **Remaining for B acceptance**
 

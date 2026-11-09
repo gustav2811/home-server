@@ -3,8 +3,13 @@
 **Status (2026-11-09):** Implementation has started. The read-only baseline
 was refreshed over Tailscale from the office, and the tracked Home Assistant
 Compose file now sets bounded Docker logs. That Compose change is not deployed;
-it takes effect when Home Assistant is recreated. No production service,
-firewall, Tailscale policy, router setting, package or reboot was changed.
+it takes effect when Home Assistant is recreated. A 13:54 SAST activity and
+backup check found no active systemd jobs or visible copy/hash processes, and
+all four required backup services were inactive with successful latest results.
+The noninteractive sudo check then failed because the cached sudo lease had
+expired, so privileged inspection and deployment stopped. No production
+service, firewall, Tailscale policy, router setting, package or reboot was
+changed.
 
 ## Outcome
 
@@ -82,6 +87,19 @@ results. Their last exits were 06:17, 06:05, 07:03, and 11:23 SAST
 respectively. The two R2 jobs verify their round trips; the WD monitor's 11:23
 UP notification was confirmed by the owner. Recheck service state and latest
 verified success immediately before a maintenance action.
+
+At 13:54 SAST, an unprivileged refresh over Tailscale again found no systemd
+jobs. The process-name/cgroup inventory showed no visible copy or hash process;
+the WD remained mounted `rw,noatime` with 992 GiB used and 2.6 TiB available.
+The HA R2, collector R2, WD backup, and WD backup monitor services were still
+inactive with `Result=success`; their last exits remained 06:17, 06:05, 07:03,
+and 11:23 SAST. Tailscale Serve still showed the three tailnet-only routes on
+443, 8443, and 8766. These are point-in-time checks and do not establish that
+an unidentified transfer cannot resume. `sudo -n true` reported that a
+password is required; no privileged command or production change followed.
+Before deployment, the owner must refresh the existing sudo lease using the
+documented `ssh -tt home-server 'sudo -v'` command, then the media and backup
+gates must be rechecked immediately before the operation.
 
 `wd-household-expand.service` remains in systemd's failed state from
 2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount
