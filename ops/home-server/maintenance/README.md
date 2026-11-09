@@ -230,3 +230,18 @@ checker matched the repository file by SHA-256, and systemd showed the
 first scheduled run on 15 November at 07:00 SAST. The installed inventory
 currently covers Home Assistant. The previous checker is saved in
 `/var/backups/home-server-image-review.1NVr7nUR`.
+
+On 9 November 2026 at 18:36 SAST, the Lenovo installed the APT policy,
+backup writer, monitor, reboot gate and maintenance units from merged
+commit `9e2d16f`. The effective APT configuration enabled daily security
+updates from Ubuntu and ESM with automatic reboot disabled. The staged
+dry run found no eligible packages. The next scheduled upgrade was
+10 November at 06:18 SAST. The rollback copies of the previous backup
+writer and monitor are in `/var/backups/home-server-section-d.xDWgYnB7`.
+The APT drop-in and maintenance units were new targets.
+
+The live reboot check skipped because Ubuntu had no reboot marker. The
+live preflight refused maintenance because the updated backup writer had
+yet to produce its first verified timestamp. Confirm the next successful
+scheduled backup, repeat preflight, and record a supervised reboot and
+external alert acceptance when a reboot is required.
