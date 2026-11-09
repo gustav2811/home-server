@@ -363,14 +363,12 @@ Rollback must not restart Docker, Home Assistant, Tailscale, or the collector.
 
 ## Section C2 — Application health and alert delivery
 
-C1 passed its dashboard and route verification on 2026-11-06. C2 was staged on
-the Lenovo on 2026-11-06 and its four timers were enabled later that day after
-owner approval. Its local checks run, but Sentry shows all six C2 monitor
-definitions as disabled with no check-ins because no Cron monitor seats are
-available. The current high-priority email workflow has no Cron-monitor source.
-The five application-specific C2 signals therefore do not provide verified
-external alerts. The independent Healthchecks host heartbeat was deployed on
-2026-11-07; see [ntfy-migration-plan.md](ntfy-migration-plan.md). C2
+C1 passed its dashboard and route verification on 2026-11-06. C2's independent
+heartbeat and five health signals now report to Healthchecks.io, with ntfy for
+phone alerts. On 2026-11-09 all six checks were Up and their ping counts
+advanced after the shared-key cutover. The five-signal failure/recovery and
+phone-alert acceptance remains open; see [ntfy-migration-plan.md](ntfy-migration-plan.md).
+The existing Sentry application-error and collector alerts remain intact. C2
 reads only loopback health endpoints, the collector's bounded diagnostics
 snapshot, systemd result properties, root `/` capacity, and small status files
 from the restricted NVMe/kernel probes.

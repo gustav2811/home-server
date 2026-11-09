@@ -156,7 +156,7 @@ only initially.
 
 ## Phase 2 release and cutover (deployed; acceptance open)
 
-**Deployment (2026-11-07):** PR #91 merged as `277efe9a21e91d2b0bb4b8a5c1b7c3dd1cec2e3a` and its monitor and health unit were installed on the Lenovo. The five credentials were confirmed root:root mode 0600. The first run finished successfully at 22:14 SAST, meaning all five healthy submissions received the adapter's accepted response; the health timer remained active. Previous files are retained under `/opt/home-server-monitoring/c2-rollback.ypxg9kYf`. The owner chose to proceed without repeating the temporary two-failure test before cutover. Dashboard verification of advancing pings and explicit failure/recovery and phone-alert acceptance remain open; C2 is not complete.
+**Deployment (2026-11-07):** PR #91 merged as `277efe9a21e91d2b0bb4b8a5c1b7c3dd1cec2e3a` and its monitor and health unit were installed on the Lenovo. The five credentials were confirmed root:root mode 0600. The first run finished successfully at 22:14 SAST, meaning all five healthy submissions received the adapter's accepted response; the health timer remained active. Previous files are retained under `/opt/home-server-monitoring/c2-rollback.ypxg9kYf`. The owner chose to proceed without repeating the temporary two-failure test before cutover. On 9 November, the Management API confirmed all six C2 checks Up with advancing ping counts after the shared-key cutover. Explicit five-signal failure/recovery and phone-alert acceptance remains open; C2 is not complete.
 
 The phase-two implementation replaces the five Sentry Cron check-ins in the
 health service with Healthchecks pings. It retains all local probes and the

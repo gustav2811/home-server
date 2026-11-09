@@ -223,9 +223,17 @@ Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Be
 - Regression tests show Home Assistant Compose/systemd, collector Compose/systemd, firewall rules, and the recorded Tailscale routes are unchanged.
 - Hub and agent persistent data reside on the internal SSD; no WD partition, mount, or hash job is accessed.
 
-#### C2 — Application health checks and Sentry alerts
+**C1 status:** Deployed and verified on 6 November 2026. A separate SMART bridge
+was deployed on 7 November; see the [monitoring deployment record](../ops/home-server/README.md#current-monitoring-deployment-status)
+and [SMART bridge notes](../ops/home-server/monitoring/beszel-smart.md).
 
-**Objective:** Alert through the existing Sentry/email route when an application stops working, telemetry becomes stale, a verified backup ages out, NVMe health worsens, or maintenance recovery fails.
+#### C2 — Application health checks and external alerts
+
+**Objective:** Alert when an application stops working, telemetry becomes stale,
+a verified backup ages out, NVMe health worsens, or maintenance recovery fails.
+Healthchecks.io detects missed check-ins and routes phone alerts through ntfy;
+the independent heartbeat also uses email. Existing Sentry application-error
+and collector alerts remain in place.
 
 **Work map:**
 
@@ -233,8 +241,9 @@ Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Be
 - Read the collector's documented read-only diagnostics endpoint. Report collector process/tick health separately from latest durable observation freshness and cloud acknowledgement freshness, so a stopped collector and stale data produce distinct alerts.
 - Check collector backup verification and Home Assistant backup job success/freshness. A backup is successful only after its existing encrypted R2 round trip is verified; do not run or change either backup job to test the monitor.
 - Check disk free space for `/` only. Query SMART only for the explicitly identified internal NVMe device through a separate, narrowly sandboxed systemd check; never grant SMART capabilities to the Beszel agent. Alert on media errors or critical warnings, spare at/below the controller threshold, new error-log entries, and new kernel timeouts/resets/I/O errors. Establish the current error-log and unsafe-shutdown counters as baselines, then alert only on increases.
-- Send a host heartbeat directly from a separate host timer to a Sentry Cron monitor. It must not depend on the collector, Home Assistant, Docker container health, or collector diagnostics. Use distinct Sentry monitors for application/data/backup health. The existing Sentry email route is the notification destination.
-- Provide start/completion check-ins for monitored maintenance. Send `ok` only after the job's post-run or post-reboot checks pass; a missed heartbeat or unfinished check-in must remain visible in Sentry.
+- Send a host heartbeat from an independent five-minute timer to Healthchecks.io; it must not depend on the collector, Home Assistant, Docker container health, or collector diagnostics. Five separate Healthchecks checks cover applications, data freshness, backups, storage, and maintenance.
+- Preserve maintenance start, abort, six-hour limit, and completion semantics. A successful completion clears maintenance only after its post-run or post-reboot checks pass; failed or overdue maintenance is reported by the scheduled health check.
+- Keep a shared project ping key root-owned and inject it into the two monitoring services with systemd credentials. Keep the broader read-write Management API key separate and root-only. Agents use the sanitized management tool with an active sudo session; full ping URLs, keys, and ntfy topics stay out of Git and logs.
 - Use configurable initial thresholds: collector tick 3 minutes, observation age 10 minutes, cloud acknowledgement age 15 minutes, backup age 30 hours, and root free space below 15% or 20 GiB. Confirm against normal host cadence before enabling alerts; use a two-failure threshold for transient checks.
 
 **C2 acceptance criteria:**
@@ -242,15 +251,21 @@ Deliver Section C in two stages. **C1 is the first, minimal deployment:** get Be
 - Collector availability, observation freshness, cloud acknowledgement, and backup freshness are independently visible and actionable.
 - Host-wide outage detection remains live when the collector is stopped.
 - NVMe and kernel health signals use the current baseline and query only the internal NVMe device.
-- A successful maintenance completion is sent only after post-run checks pass; Sentry reports a host that does not return or a check-in that times out.
-- Alerts reach the existing Sentry/email destination without adding a second notification provider by default.
+- A successful maintenance completion is reported only after post-run checks pass; Healthchecks reports a host that does not return or maintenance that fails or times out.
+- All five health checks have advancing pings, and their failure/recovery behavior and phone alerts are accepted. The independent heartbeat and temporary check retain their recorded delivery evidence. Do not declare C2 complete before this acceptance.
 
 Homepage and any custom dashboard integration are optional future work, not C1/C2 prerequisites.
 
-**Implementation status:** C1/C2 IaC and deployment procedures are prepared on
-the Section C feature branch. No production services, Sentry monitors, or
-Tailscale routes have been changed. Deploy the minimal C1 stage first, and
-enable C2 only after C1 and the implementation/deployment review are complete.
+**C2 implementation status (9 November 2026):** The heartbeat and five health
+signals are deployed. The owner confirmed the heartbeat's five-minute period
+and seven-minute grace, and email and ntfy Down/Up delivery passed on a separate
+temporary check. On 9 November the shared ping key and Management API tooling
+were deployed; all six C2 checks were Up with advancing ping counts after the
+cutover. The five-signal failure/recovery and phone-alert behavior has not been
+accepted, so C2 remains open. The API credential was confirmed to expose
+read-write fields; an API write was not forced during deployment. See the
+[notification migration and operations plan](../ops/home-server/ntfy-migration-plan.md)
+for state policy, credential handling, rollback, and remaining acceptance.
 
 ### D. Controlled maintenance and updates
 
