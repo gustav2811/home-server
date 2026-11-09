@@ -86,21 +86,22 @@ def weekly_report(inventory: Path) -> int:
     images = json.loads(inventory.read_text())
     if not isinstance(images, list) or not images:
         raise ValueError("image inventory must contain at least one comparison")
-    lines = []
+    alert_needed = False
     incomplete = False
     for image in images:
         label = image["name"]
         try:
             result, changed = compare(image["deployed"], image["candidate"])
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
-            lines.append(f"{label}: registry comparison unavailable")
+            print(f"{label}: registry comparison unavailable", file=sys.stderr, flush=True)
+            alert_needed = True
             incomplete = True
         else:
             print(f"{label}: {result}", flush=True)
             if changed:
-                lines.append(f"{label}: {result}")
-    if lines:
-        publish_report("\n".join(lines))
+                alert_needed = True
+    if alert_needed:
+        publish_report("Container image review needs attention. See the server journal.")
     return int(incomplete)
 
 
