@@ -283,10 +283,10 @@ Bluetooth operation is not currently demonstrated. Core availability passed;
 the Kasa transport error is recorded for follow-up if its device control is
 not working.
 
-At 19:57 SAST, an unprivileged direct-home check found the photo-copy process
-still active (PID 49757, 270.8 GB read and 24.4 GB written), Home Assistant
+At 20:00 SAST, an unprivileged direct-home check found the photo-copy process
+still active (PID 49757, 273.2 GB read and 26.7 GB written), Home Assistant
 returning HTTP 200, and no systemd jobs. The latest C2 health service at 19:55,
-heartbeat at 19:53, NVMe probe at 19:56 and kernel probe at 19:57 all
+heartbeat at 19:58, NVMe probe at 19:56 and kernel probe at 19:57 all
 succeeded. The last privileged container snapshot at 19:26 showed the
 collector and Jellyfin healthy; sudo had expired before a newer container
 snapshot could be taken. A separate

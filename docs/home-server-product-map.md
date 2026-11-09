@@ -326,10 +326,10 @@ startup log summary. Confirm those integrations if the household relies on
 them. Router local administration over HTTP remains a LAN-only hardening
 opportunity.
 
-At 19:57 SAST, a direct unprivileged check found the photo-copy process still
-active (PID 49757, 270.8 GB read and 24.4 GB written), Home Assistant returning
+At 20:00 SAST, a direct unprivileged check found the photo-copy process still
+active (PID 49757, 273.2 GB read and 26.7 GB written), Home Assistant returning
 HTTP 200, and no active systemd jobs. The latest health check at 19:55,
-heartbeat at 19:53, NVMe probe at 19:56, and kernel probe at 19:57 all
+heartbeat at 19:58, NVMe probe at 19:56, and kernel probe at 19:57 all
 succeeded. The last privileged container snapshot at 19:26 showed the
 collector and Jellyfin healthy; sudo had expired before a newer container
 snapshot could be taken.
