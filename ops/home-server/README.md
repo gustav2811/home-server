@@ -116,7 +116,7 @@ future edits to the app-level operations files before updating this baseline.
 
 | Service | Current role and boundary |
 | --- | --- |
-| Home Assistant container | Image ghcr.io/home-assistant/home-assistant:stable; host network; privileged; restart unless-stopped; config mounted from /opt/homeassistant/config; local port 8123 guarded by UFW and nftables |
+| Home Assistant container | Image ghcr.io/home-assistant/home-assistant:stable; host network; privileged; restart unless-stopped; config mounted from /opt/homeassistant/config; local port 8123 guarded by UFW and nftables. The live container still has unbounded `json-file` logs; tracked Compose now sets 10 MiB × 3 rotation, pending a planned recreation (see [Section B plan](section-b-plan.md)). |
 | Tapo collector container | Digest-pinned GHCR image; linux/amd64; UID/GID 10001; read-only container root; no published ports; restart unless-stopped; persistent spool mounted from /var/lib/home-collector |
 | home-collector-diagnostics.service | Read-only observer on 127.0.0.1:8765; reads a bounded status snapshot from /run/home-collector/diagnostics |
 | homeassistant-firewall.service | Loads the Home Assistant nftables rule at boot |

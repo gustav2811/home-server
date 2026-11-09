@@ -6,6 +6,11 @@ services:
     network_mode: host
     privileged: true
     stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       TZ: Africa/Johannesburg
     volumes:

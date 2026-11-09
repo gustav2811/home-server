@@ -85,6 +85,12 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   archive inventory matched. It ran at low priority from 22:01 on November 7
   as `home-server-wd-archive-verify-20261107.service`. The result is in its
   journal. This covers the inventoried archive, not later organised copies.
+- The one-time `wd-household-expand.service` remains in systemd's failed state
+  from 2026-11-07 07:41 SAST. Its `resize2fs` step asked for `e2fsck -f` and
+  exited; do not rerun this historical unit. Later offline checks and the full
+  post-expansion archive checksum completed successfully. A read-only check on
+  2026-11-09 13:18 SAST found the WD mounted as ext4 at its full 3.6 TiB
+  capacity. Reconcile the stale failed-unit state before future WD maintenance.
 - A protected SHA-256 inventory, copy/check logs and partition-layout records
   are on the SSD under `/var/lib/home-storage-migration/`. The old verification
   original helper refers to `/mnt/wd-next`. The overnight run uses the reviewed

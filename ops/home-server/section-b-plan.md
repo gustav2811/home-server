@@ -1,0 +1,151 @@
+# Section B — Security and host baseline plan
+
+**Status (2026-11-09):** Implementation has started. The read-only baseline
+was refreshed over Tailscale from the office, and the tracked Home Assistant
+Compose file now sets bounded Docker logs. That Compose change is not deployed;
+it takes effect when Home Assistant is recreated. No production service,
+firewall, Tailscale policy, router setting, package or reboot was changed.
+
+## Outcome
+
+Document and reduce unintended network exposure, establish the actual
+requirements for Home Assistant's exceptional container privileges, bound its
+Docker logs, and complete host maintenance without interrupting recovery work.
+
+## Live baseline refreshed on 2026-11-09
+
+The Mac connected to `home-server.tail26188d.ts.net`, which resolved to
+`100.65.165.88`; the remote SSH banner identified Tailscale. `tailscale serve
+status` reported three tailnet-only routes:
+
+| Listener | Backend | Role |
+| --- | --- | --- |
+| HTTPS 443 | `127.0.0.1:8123` | Home Assistant |
+| HTTPS 8443 | `127.0.0.1:8090` | Beszel Hub |
+| TCP 8766 | `127.0.0.1:8765` | Read-only collector diagnostics |
+
+UFW is active with deny-inbound and deny-routed defaults. It allows inbound
+traffic from `192.168.10.0/24`, IPv6 ULA/link-local traffic on the Wi-Fi
+interface, and inbound traffic on `tailscale0`. The compiled Tailscale
+netmap allows TCP/UDP on ports 1–8765 and 8767–65535, and ICMP/ICMPv6, from
+its matched source ranges; direct port 8766 is excluded. Direct access to Home
+Assistant port 8123 is therefore permitted to the source peers matched by the
+current policy. The router's forwarding, UPnP and IPv6 WAN-firewall settings
+were not inspected; `upnpc` is not installed.
+
+A no-credential HTTPS request over the 443 Serve route returned HTTP 200 from
+the office. This is response evidence only; no authenticated workflow was
+checked.
+
+The current Home Assistant listener snapshot was:
+
+- `8123/tcp` on IPv4 and IPv6, owned by the Home Assistant Python process.
+- `40487/tcp` on `192.168.10.78`, plus `37230/udp` and `58794/udp` on all
+  interfaces, also owned by that process. These ports can vary across
+  snapshots; their exact integration purposes are not established.
+- SSDP `1900/udp` and mDNS `5353/udp` owned by Home Assistant.
+- go2rtc `18554/tcp` on loopback and `18555/tcp` on all interfaces.
+- No Docker-published ports were added for Home Assistant; it uses host
+  networking. The collector remains outside this change.
+
+Docker reports Home Assistant running with `privileged: true`, host
+networking, a writable root filesystem, no health check or resource limits,
+and `/config` read-write plus `/run/dbus` read-only. Its live `json-file` log
+configuration has no limits. Do not reduce privilege or disable host
+networking until a compatibility test explains which integrations require
+them.
+
+## Concurrent media and storage state checked before work
+
+At 13:18 SAST on 2026-11-09, the WD was mounted as ext4 at
+`/srv/home-storage` with 3.6 TiB total, 992 GiB used and 2.6 TiB available.
+The photo-library notes say the still-image `Fotos` copy is paused at the
+owner's request. Its hidden partial staging set is unverified and must remain
+untouched. Three smaller Mac batches and the Lightroom source bundle are
+reported verified. The live check found no system or user systemd jobs,
+matching common copy/hash processes, tmux/screen sessions, or user copy/hash
+processes. Treat that as a point-in-time observation, not proof that an
+unidentified job cannot resume. Before maintenance, inspect the media
+operation record and identify any resumed transfer by its actual PID/cgroup,
+lock, or manifest; if its state cannot be determined, stop before restarting
+Home Assistant or rebooting and ask the owner.
+
+At 13:20 SAST, the Home Assistant R2 backup, collector R2 backup, WD local
+backup, and WD backup monitor services were all inactive with successful last
+results. Their last exits were 06:17, 06:05, 07:03, and 11:23 SAST
+respectively. The two R2 jobs verify their round trips; the WD monitor's 11:23
+UP notification was confirmed by the owner. Recheck service state and latest
+verified success immediately before a maintenance action.
+
+`wd-household-expand.service` remains in systemd's failed state from
+2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount
+is ext4 at its full recorded capacity, and the storage notes record later
+post-expansion checks. Do not rerun that historical unit; reconcile it before
+any future WD maintenance. See the [storage record](../../docs/home-server-storage.md)
+for the failure and later verification evidence.
+
+## Work sequence
+
+1. **Network boundary (partly complete).** The host firewall, effective
+   compiled Tailscale filter and Serve routes are refreshed above. Review the
+   router control plane for IPv4 forwards, UPnP mappings and IPv6 inbound
+   exposure. Review the Tailscale policy and intended owner/household peer
+   access. Before narrowing direct port access, confirm the HA proxy-trust
+   setting and test the 443 route from an authorized client. Preserve owner
+   SSH and the three required Serve routes. Do not change either control plane
+   until the identities and recovery path are clear.
+2. **Listener and container requirements (open).** Attribute the current
+   Home Assistant auxiliary listeners to integrations and record which
+   interfaces each needs. Test host networking and privilege changes against
+   an isolated copy of a verified Home Assistant backup, without mounting the
+   live config read-write or touching the collector. Only remove permissions
+   shown to be unnecessary; preserve discovery and DBus behavior that the
+   household uses.
+3. **Bounded logs (source implementation started).** The tracked
+   `homeassistant/compose.yaml` now configures Docker's `json-file` driver with
+   `max-size: 10m` and `max-file: 3`, matching the collector's existing bound.
+   Deploy during a planned window after checking the latest verified Home
+   Assistant backup, current container state, and that no media transfer, R2
+   backup, or WD backup/monitor job is active. Recreate only Home Assistant,
+   then confirm the running container reports the configured limits and the
+   application and Tailscale Serve route recover. Do not truncate existing
+   logs manually. Keep the previous Compose file available for rollback.
+4. **Patching and reboot (open).** The reboot-required marker is present.
+   Confirm WD recovery gates are met, the media transfer state is identified,
+   and the Home Assistant R2, collector R2, WD backup and WD monitor services
+   are inactive with recent verified successes. Review the available package
+   changes, agree a maintenance window, then install updates and reboot. Do not
+   restart the historical failed WD expansion unit. Afterward verify UFW,
+   Tailscale SSH and Serve, Home
+   Assistant, collector health/freshness/acknowledgements, timers, and verified
+   backups. Preserve the collector's identity and spool.
+
+## Acceptance
+
+- Router WAN policy and UPnP/IPv6 exposure are recorded; no unintended public
+  Home Assistant endpoint remains.
+- The current Tailscale policy is documented against the intended peer set;
+  direct access is limited to the services each peer needs, with recovery SSH
+  retained.
+- Every listener has a purpose, binding and access boundary, including the
+  dynamic Home Assistant ports.
+- Home Assistant's privilege, host-network, DBus and writable-config
+  requirements are backed by an isolated compatibility check.
+- The deployed Home Assistant Docker log configuration is bounded and the
+  application recovers after recreation.
+- The required host maintenance reboot completes and all post-reboot service,
+  telemetry and backup checks pass.
+
+## Boundaries
+
+- Keep the ingest Worker, queue consumer and classifier unchanged. Do not
+  change Tapo collection authority or its read-only behavior.
+- Do not alter the collector identity, SQLite spool, source assignments,
+  receiver configuration or its deployment.
+- Do not inspect, modify or interrupt WD archive data as part of this plan.
+- Never use direct LAN SSH when working from the office; connect to the Lenovo
+  through its Tailscale MagicDNS name and verify the resolved tailnet address.
+
+See the [product map Section B](../../docs/home-server-product-map.md) and the
+[Tailscale/host firewall record](tailscale-serve.md) for the current acceptance
+status and access baseline.

@@ -94,7 +94,7 @@ On 9 November, at the owner's direction, the deployed budget helper and two R2 w
 - Privileged containers, host networking, and exceptional capabilities are documented with their service requirements and review status.
 - Firewall and remote-access behavior are documented without weakening the working SSH or Tailscale paths.
 
-#### B read-only audit status — 2026-11-05
+#### B read-only audit status — initial snapshot 2026-11-05
 
 The Lenovo was inspected read-only over SSH at about 12:44 SAST while
 `wd-ntfs-archive.service` was active. Neither WD partition, its files, nor the
@@ -176,18 +176,50 @@ point-in-time inventory; refresh it before maintenance.
   findings do not justify SSD replacement, firmware intervention, or intensive
   disk testing.
 
+#### B live refresh and implementation start — 2026-11-09
+
+- From the office, the Lenovo was reached over its Tailscale MagicDNS address;
+  the connection resolved to `100.65.165.88` and the SSH banner identified
+  Tailscale. The live Serve routes are tailnet-only on 443 (Home Assistant),
+  8443 (Beszel), and 8766 (read-only collector diagnostics). The compiled
+  Tailscale filter still permits broad direct access to ports 1–8765 and
+  8767–65535 for its matched source ranges, including direct Home Assistant
+  port 8123. A no-credential request to the 443 route returned HTTP 200.
+  Router forwarding, UPnP and IPv6 WAN policy remain unverified.
+- Home Assistant is running with host networking and `privileged: true`; its
+  live Docker log driver is `json-file` with no size or file limit. The tracked
+  Compose now specifies 10 MiB × 3 rotation. It has not been deployed because
+  applying the Docker log-driver change recreates Home Assistant; schedule it
+  with the maintenance owner.
+- The current Home Assistant process owns an auxiliary TCP listener on the LAN
+  address and two auxiliary UDP listeners; their ports vary between snapshots
+  and their exact integration purposes remain unverified. SSDP/mDNS listeners
+  and go2rtc ports were also observed. See the [Section B plan](../ops/home-server/section-b-plan.md)
+  for the current inventory, investigation sequence, and deployment gates.
+- The reboot-required marker remains present. Section B stays open until the
+  router and peer policy are reviewed, listener/privilege requirements are
+  documented, log rotation is deployed, and maintenance completes with the
+  required post-reboot checks.
+- The photo-library `Fotos` staging copy is paused at the owner's request; its
+  hidden partial set is unverified. A 13:18 SAST check found no active systemd
+  job or matching common copy/hash process; no user tmux/screen session or
+  matching copy/hash process was found either. The WD remains mounted at full
+  capacity. At 13:20 SAST, the HA R2 backup, collector R2 backup, WD backup,
+  and WD backup monitor were inactive with successful latest results at 06:17,
+  06:05, 07:03, and 11:23 SAST. Recheck transfer identity and backup state
+  before maintenance; preserve the partial staging data.
+
 **Remaining for B acceptance**
 
-- Verify router exposure and refresh the current Tailscale ACL from their
-  respective control planes. The host-side firewall and Serve routes alone do
-  not prove the router's WAN policy or current peer authorization.
-- Identify whether Home Assistant's auxiliary listeners on `38403/tcp`,
-  `58949/udp` and `60075/udp` are required, and document the requirements for
-  its privileged/host-network configuration. Add bounded Home Assistant log
-  rotation during a planned maintenance window.
-- After the WD copy and checksum verification finish, apply the pending
-  maintenance updates and schedule the required reboot with the migration
-  owner.
+- Verify router exposure and review the current Tailscale access policy against
+  the intended owner/household peers. Host firewall and Serve status alone do
+  not prove the router's WAN policy.
+- Identify the current auxiliary Home Assistant listeners and document the
+  requirements for its privileged/host-network configuration. Deploy the
+  bounded Docker log rotation in a planned maintenance window.
+- After confirming the archive integrity/recovery gates and that no media or
+  backup job is active, apply the pending maintenance updates and schedule the
+  required reboot with the migration owner.
 
 Section B has a documented read-only audit, but its acceptance criteria remain
 open until the unresolved network/container items are documented and the
