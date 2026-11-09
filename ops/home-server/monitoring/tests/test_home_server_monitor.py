@@ -279,17 +279,19 @@ class HealthchecksHeartbeatTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "healthchecks_ping_failed")
         self.assertNotIn("credential-must-not-appear", str(error.exception))
 
-    def test_heartbeat_credential_file_is_validated_without_leakage(self) -> None:
-        secret = "https://example.invalid/do-not-log-this"
+    def test_shared_key_builds_distinct_urls_and_validates_without_leakage(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "heartbeat-url"
-            path.write_text(secret, encoding="utf-8")
-            with patch.dict(os.environ, {"HEALTHCHECKS_HEARTBEAT_URL_FILE": str(path)}, clear=False):
+            path = Path(directory) / "key"
+            path.write_text("example-key_123\n", encoding="utf-8")
+            with patch.dict(os.environ, {"HEALTHCHECKS_PING_KEY_FILE": str(path)}, clear=False):
+                self.assertEqual(monitor.load_healthchecks_heartbeat_url(), "https://hc-ping.com/example-key_123/home-server-heartbeat")
+                self.assertEqual(monitor.load_healthchecks_url("home-server-storage"), "https://hc-ping.com/example-key_123/home-server-storage")
+                with self.assertRaises(monitor.CheckFailure):
+                    monitor.load_healthchecks_url("../../bad")
+                path.write_text("secret/invalid", encoding="utf-8")
                 with self.assertRaises(monitor.CheckFailure) as error:
                     monitor.load_healthchecks_heartbeat_url()
-        self.assertEqual(error.exception.code, "healthchecks_credential_invalid")
-        self.assertNotIn("do-not-log-this", str(error.exception))
-
+                self.assertNotIn("secret", str(error.exception))
 
 
 class HealthSignalTests(unittest.TestCase):
