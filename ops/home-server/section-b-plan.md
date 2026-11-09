@@ -6,11 +6,15 @@ running container reports `json-file` rotation at 10 MiB × 3, retains the same
 image digest, and returned HTTP 200 locally and through Tailscale Serve. The
 prior host Compose file is preserved at
 `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`. Ubuntu updates
-were installed and the server rebooted at 14:30 SAST. Post-reboot checks found
-the host, Home Assistant, and collector responsive, but the C2 health and NVMe
-probe units are failing; maintenance remains open while those checks are
-investigated. The collector remained running with zero restarts. No firewall,
-Tailscale policy, or router setting was changed.
+were installed and the server rebooted at 14:30 SAST. The collector and Home
+Assistant recovered; a new encrypted Home Assistant backup passed its R2
+round-trip check at 14:57 SAST, clearing the backup health failure. The
+post-reboot NVMe probe still reports one new error-log entry over the recorded
+baseline, so storage monitoring remains failed pending review. The maintenance
+window was marked aborted at 15:05 SAST after the required post-checks could not
+pass; its state remains visible until recovery. The collector remained running
+with zero restarts. No firewall, Tailscale policy, router setting, or NVMe
+baseline was changed.
 
 ## Outcome
 
@@ -144,17 +148,31 @@ unverified `Fotos` partial directory remained unchanged at 13:09:45 SAST. The
 collector diagnostics endpoint reported current data, a durable observation
 and cloud acknowledgement at 12:42:30Z and 12:42:32Z, zero pending or
 quarantined batches, and a verified off-device backup. Home Assistant returned
-HTTP 200 and the Tailscale SSH route remained available. However,
-`home-server-health.service` and `home-server-nvme@nvme0.service` are failed;
-the kernel-health probe succeeded. The health monitor reported backup and
-storage failures again at 14:47:33 SAST, and the NVMe probe failed again at
-14:48:48. Its sanitized probe state is root-only, so the exact failure code
-remains unconfirmed. All four one-shot backup services are inactive, but their
-current-boot `ExecMainExitTimestamp` values are empty; the Home Assistant
-backup monitor requires a valid timestamp. Do not mark maintenance complete
-until the NVMe condition is understood, a current-boot verified Home Assistant
-backup restores its health check, and all required post-reboot checks pass. The
-maintenance window is still open.
+HTTP 200 and the Tailscale SSH route remained available. The first post-reboot
+health runs reported both backup and storage failures; `home-server-health`
+and `home-server-nvme@nvme0` failed while the kernel-health probe succeeded.
+
+At 14:55 SAST, the sanitized NVMe probe state reported
+`nvme_error_log_entries_increased`. A read-only SMART query passed overall:
+critical warning 0, spare 100% (10% threshold), 3% used, media errors 0, and
+unsafe shutdowns 62. The error-log counter was 13,566 versus the recorded
+13,565 baseline; the newest entry reports `Invalid Field in Command`. Its
+source and timing are not established. The monitor correctly remains failed;
+do not raise the baseline to silence this new entry. See the C2 baseline review
+instruction in [the host runbook](README.md).
+
+The daily Home Assistant backup had already succeeded at 06:17 SAST before the
+reboot, but systemd had no current-boot exit timestamp, which made the C2 backup
+check fail. After confirming no active jobs, backup services, or visible common
+copy/hash process, unchanged media metadata, and adequate root/WD capacity, the
+encrypted backup service was run at 14:57. It uploaded and read back
+`homeassistant-20261109T125735Z.tar.gz.age`; the service exited successfully
+and recorded its current-boot timestamp. The next health run at 14:58:30
+reported only the storage failure, and the backup failure state cleared. The
+WD mount and `Fotos` partial metadata remained unchanged. Do not mark
+maintenance complete until the NVMe counter discrepancy is reviewed and all
+required post-reboot checks pass. The maintenance window was marked aborted at
+15:05 SAST; the state remains visible until recovery.
 
 `wd-household-expand.service` remains in systemd's failed state from
 2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount
@@ -193,12 +211,13 @@ for the failure and later verification evidence.
    200. Do not truncate existing logs manually.
 4. **Patching and reboot (executed; post-checks open).** The reviewed package
    transaction and reboot completed on 2026-11-09 after the documented media,
-   backup, storage, and power gates passed. Do not restart the historical failed
-   WD expansion unit. Resolve the post-reboot NVMe and backup health failures,
-   then verify UFW, Tailscale SSH and Serve, Home Assistant, collector
-   health/freshness/acknowledgements, timers, and verified backups before
-   running `home-server-maintenance-complete.service`. Preserve the collector's
-   identity and spool.
+   backup, storage, and power gates passed. The Home Assistant R2 backup check
+   recovered after a new verified backup. The NVMe error-log counter is one
+   above its recorded baseline; follow the runbook's review gate and do not
+   change the baseline to suppress it. Do not restart the historical failed WD
+   expansion unit. Once the counter discrepancy is reviewed and all post-reboot
+   checks pass, start a new maintenance window and complete its checks. Preserve
+   the collector's identity and spool.
 
 ## Acceptance
 

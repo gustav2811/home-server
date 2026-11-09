@@ -203,9 +203,10 @@ point-in-time inventory; refresh it before maintenance.
 - The reboot-required maintenance was executed on 2026-11-09: 31 packages were
   upgraded, 8 installed, none removed, and the host rebooted into kernel
   `7.0.0-43-generic` (Docker 29.9.3, Compose 5.7.0, systemd 259.9, Tailscale
-  1.104.5). Section B remains open because the post-reboot health and NVMe probe
-  units fail and maintenance has not been completed; the router and peer policy
-  and listener/privilege requirements are also unresolved.
+  1.104.5). Section B remains open because the post-reboot NVMe probe fails and
+  maintenance was marked aborted after its required checks could not pass; the
+  router and peer policy and listener/privilege requirements are also
+  unresolved.
 - The photo-library `Fotos` staging copy is paused at the owner's request; its
   hidden partial set is unverified. A 13:18 SAST check found no active systemd
   job or matching common copy/hash process; no user tmux/screen session or
@@ -239,14 +240,22 @@ point-in-time inventory; refresh it before maintenance.
   diagnostics showed current observations and acknowledgements, zero pending
   or quarantined batches, and a verified off-device backup. The WD mount and
   the `Fotos` partial metadata were unchanged. The C2 health and NVMe probe
-  services are failed; the kernel-health probe succeeded. The current-boot
-  Home Assistant backup service has no recorded exit timestamp, which the
-  monitor requires. The exact protected NVMe probe failure code is not yet
-  available, so maintenance remains open pending diagnosis and passing checks.
-- Read-only journal inspection over Tailscale confirmed the same backup/storage
-  health failures at 14:47:33 SAST and another NVMe probe failure at 14:48:48.
-  The journal exposes unit failures, while the precise sanitized SMART probe
-  code remains root-only and unconfirmed. Maintenance is not complete.
+  services failed while kernel-health succeeded. The current-boot Home Assistant
+  backup service initially had no exit timestamp, which the monitor requires.
+- At 14:55 SAST the protected probe state identified
+  `nvme_error_log_entries_increased`: the counter is 13,566 versus the recorded
+  baseline 13,565. SMART passed overall (critical warning 0, spare 100%, 3%
+  used, media errors 0, unsafe shutdowns 62); the latest error-log entry says
+  `Invalid Field in Command`. The source and timing are unknown. The baseline
+  was left unchanged, following the runbook's instruction to review rather than
+  raise it to silence a new health error.
+- A new encrypted Home Assistant backup was uploaded and round-trip verified at
+  14:57 SAST as `homeassistant-20261109T125735Z.tar.gz.age`. The 14:58:30 health
+  run reported only the NVMe/storage failure; the backup failure state cleared.
+  The 15:03:45 health run still reported storage only, and the NVMe probe failed
+  again at 15:04:21. The maintenance state was marked `aborted` at 15:05 SAST
+  per the runbook; it remains visible until recovery. The baseline was not
+  changed.
 
 **Remaining for B acceptance**
 
@@ -257,10 +266,10 @@ point-in-time inventory; refresh it before maintenance.
 - Identify the current auxiliary Home Assistant listeners and document the
   requirements for its privileged/host-network configuration. Bounded Docker
   log rotation is deployed and verified.
-- Resolve the post-reboot NVMe and Home Assistant backup health checks, then
-  complete and verify the maintenance window. Review the router's remaining
-  exposure and the Home Assistant listener/privilege requirements before
-  closing Section B.
+- Review and resolve the post-reboot NVMe error-log counter discrepancy without
+  suppressing the monitor. Then complete and verify the maintenance window.
+  Review the router's remaining exposure and the Home Assistant
+  listener/privilege requirements before closing Section B.
 
 Section B has a documented live audit and a verified log-rotation deployment,
 but its acceptance criteria remain open until the unresolved network/container

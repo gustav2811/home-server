@@ -24,9 +24,10 @@ The separate household HA account, the wife's Tailscale membership, and both iOS
 - The encrypted archive is kept root-only under `/var/backups/homeassistant/` and uploaded to the separate `homeassistant/` prefix in the existing private `home-collector-backups` R2 bucket.
 - Uploads are read back and compared byte-for-byte. The private age identity stays on the owner's Mac.
 - `homeassistant-backup.timer` runs daily at 06:15 SAST, after the collector's 06:00 backup window. Cloudflare lifecycle deletes objects under `homeassistant/` after 30 days; local archives in `/var/backups/homeassistant/` are not pruned.
-- The backup script now calls the shared R2 budget guard before upload, and that guard is installed on the Lenovo. Its root-only, read-only `r2ingest` alias successfully listed the separate `investments-ingest` bucket. The guard warns at 5 GB and refuses a new upload if projected current object size reaches 7 GB or total usage cannot be verified. It has not yet been exercised by a backup run since installation.
+- The backup script calls the shared R2 budget guard before upload, and that guard is installed on the Lenovo. Its root-only, read-only `r2ingest` alias successfully listed the separate `investments-ingest` bucket. The guard warns at 5 GB and refuses a new upload if projected current object size reaches 7 GB or total usage cannot be verified. The guard permitted a round-trip-verified backup on 2026-11-09.
 - First verified archive: `homeassistant-20261103T075511Z.tar.gz.age`.
-- On 2026-11-04, the latest R2 object was `homeassistant-20261104T041559Z.tar.gz.age` (28,564,336 bytes). Its age decryption, Recorder integrity check, Core 2026.10.4 `check_config`, and isolated startup all passed.
+- The verified 2026-11-04 R2 object `homeassistant-20261104T041559Z.tar.gz.age` (28,564,336 bytes) passed age decryption, Recorder integrity, Core 2026.10.4 `check_config`, and isolated startup checks.
+- After the 2026-11-09 host update and reboot, a new encrypted archive `homeassistant-20261109T125735Z.tar.gz.age` was uploaded and read back byte-for-byte at 14:57 SAST. The backup service recorded a successful current-boot exit, and the C2 backup health failure cleared on the next check.
 
 Install the script at `/opt/homeassistant/backup-r2.sh` with mode `0750`, and install the systemd service and timer under `/etc/systemd/system/`. Enable the timer with `systemctl enable --now homeassistant-backup.timer`.
 

@@ -440,6 +440,25 @@ enabled timers do not make C2 operational while Sentry ignores their
 check-ins. Follow [ntfy-migration-plan.md](ntfy-migration-plan.md) for the
 replacement route and its acceptance gates.
 
+### Post-reboot monitoring snapshot (2026-11-09)
+
+After the 14:30 SAST kernel update reboot, the NVMe probe reported
+`nvme_error_log_entries_increased`: the live error-log counter was 13,566
+versus the reviewed baseline of 13,565. A read-only SMART query passed overall
+with critical warning 0, spare 100%, 3% used, media errors 0, and unsafe
+shutdowns 62. The newest error-log record reports `Invalid Field in Command`;
+its source and timing remain unknown. Keep the storage alert visible and do not
+raise the baseline to silence it. Review the evidence in the
+[Section B plan](section-b-plan.md) before any baseline change.
+
+The post-reboot Home Assistant backup monitor initially failed because systemd
+had no current-boot service-exit timestamp, despite the 06:17 SAST backup having
+completed successfully before reboot. A fresh encrypted backup was verified
+to R2 at 14:57 SAST; the subsequent health run reported only the storage issue
+and cleared the backup failure state. The maintenance window was marked
+aborted at 15:05 SAST because the NVMe counter discrepancy still fails the
+post-check; its state remains visible until recovery.
+
 ### Install map
 
 | Source | Destination | Owner and mode |
