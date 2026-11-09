@@ -23,6 +23,12 @@ health run succeeded. See the [migration plan](ntfy-migration-plan.md#phase-2-re
 for the deployment record and remaining acceptance. C2 is not complete until
 the five advancing pings and failure/recovery and phone alerts are accepted.
 
+On 2026-11-09 the heartbeat and five health signals switched to a shared
+root-owned project ping key. A separate root-only Management API key enables
+sanitized check management; both services and all six API check-ins succeeded
+after cutover. The [deployment record](ntfy-migration-plan.md#shared-ping-key-and-management-api-deployed)
+includes rollback and the current sudo access requirement.
+
 ## Current monitoring deployment status
 
 The C1 record below describes its original deployment with SMART disabled.

@@ -220,7 +220,18 @@ email fallback, and phone delivery pass acceptance.
 - [Healthchecks.io plan limits](https://healthchecks.io/pricing/)
 - [Healthchecks.io feature comparison showing ntfy integration](https://healthchecks.io/docs/healthchecks_sentry_comparison/)
 
-## Shared ping key and Management API (prepared; not deployed)
+## Shared ping key and Management API (deployed)
+
+**Deployment (2026-11-09):** PR #93 merged as
+`94d7a336694ecdade210f8c60c9a28b1afd2bb1b` and was installed on the Lenovo.
+The migration guard matched the shared key to all six previous credentials and
+confirmed unique project checks. The Management API returned read-write key
+fields; both services completed successfully and their six check ping counts
+advanced. Previous script and units are retained under
+`/opt/home-server-monitoring/healthchecks-rollback.ENcRtfGO`, and the six
+previous URL credential files remain available for rollback. The WD backup
+configuration was not changed. API writes and phone Down/Up alerts were not
+forced during deployment.
 
 The monitor units use one root-owned project ping key, injected with systemd
 `LoadCredential`. Public slugs live in code. The assembled ping URL still
