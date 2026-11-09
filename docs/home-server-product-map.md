@@ -185,7 +185,10 @@ point-in-time inventory; refresh it before maintenance.
   Tailscale filter still permits broad direct access to ports 1–8765 and
   8767–65535 for its matched source ranges, including direct Home Assistant
   port 8123. A no-credential request to the 443 route returned HTTP 200.
-  Router forwarding, UPnP and IPv6 WAN policy remain unverified.
+  The router's IGD table showed one UDP mapping entry labeled NAT-PMP for
+  tailscaled, with no other IGD entries; no separate NAT-PMP query was run.
+  Selected TCP ports returned refused from the office. Static forwards,
+  separate NAT-PMP state, and IPv6 WAN policy remain unverified.
 - Home Assistant is running with host networking and `privileged: true`; its
   live Docker log driver is `json-file` with no size or file limit. The tracked
   Compose now specifies 10 MiB × 3 rotation. It has not been deployed because
@@ -211,9 +214,10 @@ point-in-time inventory; refresh it before maintenance.
 
 **Remaining for B acceptance**
 
-- Verify router exposure and review the current Tailscale access policy against
-  the intended owner/household peers. Host firewall and Serve status alone do
-  not prove the router's WAN policy.
+- Review the router's static IPv4 forwards, separate NAT-PMP state, and IPv6
+  inbound policy, then review the current Tailscale access policy against the
+  intended owner/household peers. The IGD result and selected WAN TCP probes
+  are recorded, but do not prove the router has no other public exposure.
 - Identify the current auxiliary Home Assistant listeners and document the
   requirements for its privileged/host-network configuration. Deploy the
   bounded Docker log rotation in a planned maintenance window.

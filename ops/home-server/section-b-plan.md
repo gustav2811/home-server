@@ -30,8 +30,14 @@ interface, and inbound traffic on `tailscale0`. The compiled Tailscale
 netmap allows TCP/UDP on ports 1–8765 and 8767–65535, and ICMP/ICMPv6, from
 its matched source ranges; direct port 8766 is excluded. Direct access to Home
 Assistant port 8123 is therefore permitted to the source peers matched by the
-current policy. The router's forwarding, UPnP and IPv6 WAN-firewall settings
-were not inspected; `upnpc` is not installed.
+current policy. A read-only IGD mapping enumeration found one entry whose
+description labels it `NAT-PMP 41644 udp`: external UDP 41644 to the server's
+`tailscaled` UDP 41641 listener; no other IGD entries were returned. No
+separate NAT-PMP query was run. TCP handshakes from the office to WAN IPv4
+ports 443, 8123, 8443, 8766, 40487 and 18555 were refused. The Lenovo has no
+globally routable IPv6 address or default IPv6 route. Static router forwards,
+separate NAT-PMP state, and the router's IPv6 inbound policy still require
+console review; see the [Tailscale and router record](tailscale-serve.md).
 
 A no-credential HTTPS request over the 443 Serve route returned HTTP 200 from
 the office. This is response evidence only; no authenticated workflow was
@@ -87,9 +93,11 @@ for the failure and later verification evidence.
 ## Work sequence
 
 1. **Network boundary (partly complete).** The host firewall, effective
-   compiled Tailscale filter and Serve routes are refreshed above. Review the
-   router control plane for IPv4 forwards, UPnP mappings and IPv6 inbound
-   exposure. Review the Tailscale policy and intended owner/household peer
+   compiled Tailscale filter, Serve routes, IGD mapping enumeration, and
+   selected office-side TCP probes are refreshed above. Review the router
+   control plane for static IPv4 forwards, separate NAT-PMP state, and IPv6
+   inbound exposure. Review the Tailscale
+   policy and intended owner/household peer
    access. Before narrowing direct port access, confirm the HA proxy-trust
    setting and test the 443 route from an authorized client. Preserve owner
    SSH and the three required Serve routes. Do not change either control plane
@@ -122,8 +130,9 @@ for the failure and later verification evidence.
 
 ## Acceptance
 
-- Router WAN policy and UPnP/IPv6 exposure are recorded; no unintended public
-  Home Assistant endpoint remains.
+- Router static forwards, IGD mapping results, a separate NAT-PMP review, and
+  IPv6 exposure are documented; no unintended public Home Assistant endpoint
+  remains.
 - The current Tailscale policy is documented against the intended peer set;
   direct access is limited to the services each peer needs, with recovery SSH
   retained.

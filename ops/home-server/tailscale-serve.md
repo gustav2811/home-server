@@ -41,10 +41,23 @@ The host firewall state observed on 2026-11-09 was:
 The current compiled Tailscale netmap permits TCP/UDP on ports 1–8765 and
 8767–65535, and ICMP/ICMPv6, from its matched source ranges; direct port 8766
 is excluded. This means direct Home Assistant access on 8123 is allowed for
-peers matched by those ranges, in addition to the tailnet-only Serve route. The
-router's forwarding, UPnP and IPv6 WAN-firewall configuration was not inspected
-as part of this baseline (`upnpc` is not installed). Do not infer public
-reachability from the host or Serve status alone.
+peers matched by those ranges, in addition to the tailnet-only Serve route.
+
+## Router exposure snapshot
+
+From the server's LAN, a read-only IGD mapping enumeration returned one entry
+whose description is `NAT-PMP 41644 udp`: external UDP 41644 to
+`192.168.10.78:41641`, whose listener is `tailscaled`. No other IGD mappings
+were returned. This was an IGD query; no separate NAT-PMP query was run, so
+other NAT-PMP state remains unverified. From the office, TCP handshakes to the
+router-reported WAN IPv4 address on ports 443, 8123, 8443, 8766, 40487 and
+18555 were all refused; no application request or login was sent. This is
+point-in-time evidence from one external network and does not replace review
+of the router's static forwarding table. The Lenovo had no globally routable
+IPv6 address or default IPv6 route. Router IPv6 inbound policy remains
+unverified.
+
+Do not infer the absence of other public exposure from these checks alone.
 
 ## Replacement-host setup
 
