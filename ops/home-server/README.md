@@ -457,7 +457,9 @@ completed successfully before reboot. A fresh encrypted backup was verified
 to R2 at 14:57 SAST; the subsequent health run reported only the storage issue
 and cleared the backup failure state. The maintenance window was marked
 aborted at 15:05 SAST because the NVMe counter discrepancy still fails the
-post-check; its state remains visible until recovery.
+post-check; its state remains visible until recovery. The 15:09 health run
+reported storage and maintenance failures, while the backup signal remained
+clear.
 
 ### Install map
 

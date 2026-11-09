@@ -12,9 +12,10 @@ round-trip check at 14:57 SAST, clearing the backup health failure. The
 post-reboot NVMe probe still reports one new error-log entry over the recorded
 baseline, so storage monitoring remains failed pending review. The maintenance
 window was marked aborted at 15:05 SAST after the required post-checks could not
-pass; its state remains visible until recovery. The collector remained running
-with zero restarts. No firewall, Tailscale policy, router setting, or NVMe
-baseline was changed.
+pass; its state remains visible until recovery. The 15:09 health check reported
+storage and maintenance failures while the backup signal remained clear. The
+collector remained running with zero restarts. No firewall, Tailscale policy,
+router setting, or NVMe baseline was changed.
 
 ## Outcome
 
@@ -172,7 +173,9 @@ reported only the storage failure, and the backup failure state cleared. The
 WD mount and `Fotos` partial metadata remained unchanged. Do not mark
 maintenance complete until the NVMe counter discrepancy is reviewed and all
 required post-reboot checks pass. The maintenance window was marked aborted at
-15:05 SAST; the state remains visible until recovery.
+15:05 SAST; the 15:09 health check reported both storage and maintenance
+failures, with the backup signal clear. The aborted state remains visible until
+recovery.
 
 `wd-household-expand.service` remains in systemd's failed state from
 2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount

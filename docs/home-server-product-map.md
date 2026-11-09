@@ -254,8 +254,9 @@ point-in-time inventory; refresh it before maintenance.
   run reported only the NVMe/storage failure; the backup failure state cleared.
   The 15:03:45 health run still reported storage only, and the NVMe probe failed
   again at 15:04:21. The maintenance state was marked `aborted` at 15:05 SAST
-  per the runbook; it remains visible until recovery. The baseline was not
-  changed.
+  per the runbook; the 15:09 health check reported storage and maintenance
+  failures while backup remained clear. The aborted state remains visible until
+  recovery. The baseline was not changed.
 
 **Remaining for B acceptance**
 
