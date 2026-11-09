@@ -365,6 +365,8 @@ forced during deployment.
 
 ### D. Controlled maintenance and updates
 
+The [Section D maintenance runbook and candidate policy](../ops/home-server/maintenance/README.md) are ready for review. The live policy audit confirmed daily unattended upgrades are already enabled. Candidate activation and reboot acceptance are pending.
+
 **Outcome:** Security patching happens routinely, while disruptive changes and reboots happen only after safety checks and can be verified afterward.
 
 **Work map:**

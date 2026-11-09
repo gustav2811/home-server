@@ -4,6 +4,7 @@ umask 077
 
 readonly CONFIG_ROOT=/opt/homeassistant
 readonly BACKUP_DIR=/var/backups/homeassistant
+readonly VERIFICATION_DIR=/var/lib/homeassistant-backup
 readonly CONTAINER=homeassistant
 readonly REMOTE_ROOT=r2backup:home-collector-backups/homeassistant
 readonly ENV_FILE=/etc/home-collector/backup.env
@@ -24,7 +25,12 @@ source /usr/local/lib/home-server/r2-budget.sh
 
 install -d -o root -g root -m 0700 "$BACKUP_DIR"
 exec 9>/run/lock/homeassistant-backup.lock
-"$FLOCK" -n 9 || exit 0
+"$FLOCK" -n 9 || exit 1
+
+# This directory contains only a public timestamp, never backup material.
+install -d -o root -g root -m 0755 "$VERIFICATION_DIR"
+rm -f -- "$VERIFICATION_DIR/verified-at"
+sync -f "$VERIFICATION_DIR"
 
 running=$("$DOCKER" inspect --format '{{.State.Running}}' "$CONTAINER")
 [[ "$running" == true ]] || {
@@ -83,4 +89,9 @@ chmod 0600 "$tmp_file"
 mv -- "$tmp_file" "$backup_file"
 r2_budget_guarded_copyto "$backup_file" "$remote_object"
 "$RCLONE" cat "$remote_object" | cmp - "$backup_file"
+verification_tmp=$(mktemp "$VERIFICATION_DIR/.verified-at.XXXXXX")
+date -u +%Y-%m-%dT%H:%M:%SZ > "$verification_tmp"
+chmod 0644 "$verification_tmp"
+mv -T -- "$verification_tmp" "$VERIFICATION_DIR/verified-at"
+sync -f "$VERIFICATION_DIR"
 printf 'Home Assistant backup verified: %s\n' "$remote_object"

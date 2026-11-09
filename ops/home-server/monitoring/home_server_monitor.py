@@ -178,8 +178,15 @@ def collector_process_check() -> list[str]:
     return []
 
 
+BACKUP_UNITS = (
+    "homeassistant-backup.service",
+    "home-collector-backup.service",
+    "home-server-wd-backup.service",
+)
+
+
 def systemd_properties(unit: str, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> dict[str, str]:
-    if unit not in {"homeassistant-backup.service"}:
+    if unit not in BACKUP_UNITS:
         raise CheckFailure("monitor_configuration_invalid")
     try:
         result = runner(
@@ -212,7 +219,11 @@ def parse_systemd_timestamp(value: str, timezone_name: str | None = None) -> dat
         raise CheckFailure("homeassistant_backup_timestamp_invalid") from exc
 
 
-def homeassistant_backup_check(now: datetime | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> list[str]:
+def homeassistant_backup_check(
+    now: datetime | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    verification_dir: Path = Path("/var/lib/homeassistant-backup"),
+) -> list[str]:
     try:
         values = systemd_properties("homeassistant-backup.service", runner)
     except CheckFailure as exc:
@@ -231,10 +242,20 @@ def homeassistant_backup_check(now: datetime | None = None, runner: Callable[...
         return []
     if values.get("Result") != "success" or values.get("ExecMainStatus") != "0":
         return ["homeassistant_backup_not_successful"]
-    try:
-        completed_at = parse_systemd_timestamp(values.get("ExecMainExitTimestamp", ""))
-    except CheckFailure as exc:
-        return [exc.code]
+    if verification_dir.exists():
+        try:
+            recorded = (verification_dir / "verified-at").read_text(encoding="ascii").strip()
+            completed_at = datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except (OSError, ValueError):
+            return ["homeassistant_backup_verification_missing_or_invalid"]
+    else:
+        # Retain the current-boot evidence until the new backup writer runs.
+        try:
+            completed_at = parse_systemd_timestamp(values.get("ExecMainExitTimestamp", ""))
+        except CheckFailure as exc:
+            return [exc.code]
+    if completed_at > current:
+        return ["homeassistant_backup_timestamp_invalid"]
     if (current - completed_at).total_seconds() > int_setting("BACKUP_MAX_AGE_SECONDS", 108000):
         return ["homeassistant_backup_stale"]
     return []
@@ -539,6 +560,67 @@ def maintenance_finish(check_success: bool) -> int:
     return 0
 
 
+def maintenance_preflight(now: datetime | None = None) -> int:
+    current = now or now_utc()
+    local = current.astimezone(ZoneInfo("Africa/Johannesburg"))
+    weekly_start = local.replace(hour=7, minute=0, second=0, microsecond=0)
+    failures = set()
+    for unit in BACKUP_UNITS:
+        backup = systemd_properties(unit)
+        if backup.get("ActiveState") != "inactive":
+            failures.add(f"{unit}: backup_not_idle")
+        if unit == "home-server-wd-backup.service" and local.weekday() == 6 and local >= weekly_start:
+            # A timer with jitter can still be waiting when the window opens.
+            # Require this Sunday's backup to finish before maintenance begins.
+            try:
+                completed = parse_systemd_timestamp(backup.get("ExecMainExitTimestamp", ""))
+            except CheckFailure:
+                completed = None
+            if (
+                backup.get("Result") != "success"
+                or backup.get("ExecMainStatus") != "0"
+                or completed is None
+                or not weekly_start <= completed <= current
+            ):
+                failures.add("sunday_wd_backup_not_verified")
+    if not Path("/var/lib/homeassistant-backup/verified-at").is_file():
+        failures.add("homeassistant_backup_verification_missing_or_invalid")
+    for slug, codes in perform_health_checks().items():
+        failures.update(codes)
+    for code in sorted(failures):
+        print(code, file=sys.stderr)
+    return int(bool(failures))
+
+
+def maintenance_post_reboot(previous_boot_id: str) -> int:
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", previous_boot_id):
+        raise CheckFailure("maintenance_previous_boot_id_invalid")
+    try:
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        boot_times = [
+            int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+            if line.startswith("btime ")
+        ]
+        if len(boot_times) != 1 or boot_times[0] <= 0:
+            raise ValueError("missing boot time")
+        booted_at = datetime.fromtimestamp(boot_times[0], timezone.utc)
+    except (OSError, ValueError, OverflowError, IndexError) as exc:
+        raise CheckFailure("maintenance_current_boot_unavailable") from exc
+    if boot_id == previous_boot_id:
+        raise CheckFailure("maintenance_boot_id_unchanged")
+
+    current = now_utc()
+    collector = fetch_collector_status(current)["collector"]
+    for field, failure in (
+        ("latest_durable_observation_at", "maintenance_no_post_boot_observation"),
+        ("last_cloud_acknowledgement_at", "maintenance_no_post_boot_acknowledgement"),
+    ):
+        timestamp = collector[field]
+        if timestamp is None or not booted_at < parse_timestamp(timestamp, current) <= current:
+            raise CheckFailure(failure)
+    return maintenance_finish(True)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["heartbeat"]:
@@ -560,11 +642,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
     if args == ["maintenance-start"]:
         return maintenance_start()
+    if args == ["maintenance-preflight"]:
+        return maintenance_preflight()
     if args == ["maintenance-complete"]:
         return maintenance_finish(True)
+    if len(args) == 2 and args[0] == "maintenance-post-reboot":
+        try:
+            return maintenance_post_reboot(args[1])
+        except CheckFailure:
+            try:
+                maintenance_finish(False)
+            except CheckFailure as abort_error:
+                print(abort_error.code, file=sys.stderr)
+            raise
     if args == ["maintenance-abort"]:
         return maintenance_finish(False)
-    print("usage: home_server_monitor.py {heartbeat|check|maintenance-start|maintenance-complete|maintenance-abort}", file=sys.stderr)
+    print("usage: home_server_monitor.py {heartbeat|check|maintenance-preflight|maintenance-start|maintenance-complete|maintenance-abort|maintenance-post-reboot BOOT_ID}", file=sys.stderr)
     return 2
 
 

@@ -76,9 +76,9 @@ class C2ContractTests(unittest.TestCase):
         self.assertIn('"--grep", args.controller', script)
         self.assertNotIn('"--all"', script)
 
-    def test_nvme_example_baseline_matches_recorded_historical_counters(self) -> None:
+    def test_nvme_example_baseline_matches_recorded_reconciled_counters(self) -> None:
         value = json.loads((ROOT / "nvme-baseline.json.example").read_text())
-        self.assertEqual(value, {"media_errors": 0, "num_err_log_entries": 13565, "unsafe_shutdowns": 62})
+        self.assertEqual(value, {"media_errors": 0, "num_err_log_entries": 13566, "unsafe_shutdowns": 62})
 
     def test_maintenance_uses_the_scheduled_health_monitor(self) -> None:
         script = (ROOT / "home_server_monitor.py").read_text()

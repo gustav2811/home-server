@@ -1,0 +1,20 @@
+[Unit]
+Description=Compare home-server container image releases and notify the owner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=ntfy-publisher:/etc/home-server-maintenance/ntfy-publisher.json
+Environment=DOCKER_CONFIG=/run/home-server-image-review
+Environment=DOCKER_HOST=unix:///run/home-server-image-review/no-docker.sock
+RuntimeDirectory=home-server-image-review
+ExecStart=/usr/bin/python3 /opt/home-server-maintenance/check-image-update.py --weekly-report /etc/home-server-maintenance/images.json
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

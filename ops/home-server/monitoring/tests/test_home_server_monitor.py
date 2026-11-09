@@ -103,6 +103,97 @@ class HostChecksTests(unittest.TestCase):
         failed = subprocess.CompletedProcess([], 0, completed.stdout.replace("Result=success", "Result=exit-code"), "")
         self.assertEqual(monitor.homeassistant_backup_check(NOW, lambda *a, **kw: failed), ["homeassistant_backup_not_successful"])
 
+    def test_ha_backup_evidence_survives_reboot_and_missing_marker_fails(self) -> None:
+        rebooted = subprocess.CompletedProcess(
+            [], 0, "ActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n", ""
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            verification_dir = Path(directory)
+            marker = verification_dir / "verified-at"
+            runner = lambda *args, **kwargs: rebooted
+            marker.write_text("2026-11-06T11:55:00Z\n")
+            self.assertEqual(monitor.homeassistant_backup_check(NOW, runner, verification_dir), [])
+            marker.write_text("2026-11-04T11:55:00Z\n")
+            self.assertEqual(
+                monitor.homeassistant_backup_check(NOW, runner, verification_dir),
+                ["homeassistant_backup_stale"],
+            )
+            marker.unlink()
+            self.assertEqual(
+                monitor.homeassistant_backup_check(NOW, runner, verification_dir),
+                ["homeassistant_backup_verification_missing_or_invalid"],
+            )
+
+    def test_preflight_blocks_failed_health_check_and_active_wd_backup(self) -> None:
+        with (
+            patch.object(monitor, "systemd_properties", side_effect=lambda unit: {
+                "ActiveState": "active" if unit == "home-server-wd-backup.service" else "inactive"
+            }),
+            patch.object(monitor, "perform_health_checks", return_value={
+                "home-server-backups": ["homeassistant_backup_stale"]
+            }),
+            patch.object(Path, "is_file", return_value=True),
+            patch("sys.stderr") as stderr,
+        ):
+            self.assertEqual(monitor.maintenance_preflight(NOW), 1)
+            output = "".join(call.args[0] for call in stderr.write.call_args_list)
+            self.assertIn("home-server-wd-backup.service: backup_not_idle", output)
+            self.assertIn("homeassistant_backup_stale", output)
+
+    def test_sunday_preflight_waits_for_todays_wd_backup(self) -> None:
+        sunday = datetime(2026, 11, 8, 5, 10, tzinfo=timezone.utc)
+        backup = {
+            "ActiveState": "inactive",
+            "Result": "success",
+            "ExecMainStatus": "0",
+            "ExecMainExitTimestamp": "Sat 2026-11-07 07:05:00 SAST",
+        }
+        with (
+            patch.object(monitor, "systemd_properties", return_value=backup),
+            patch.object(monitor, "perform_health_checks", return_value={}),
+            patch.object(Path, "is_file", return_value=True),
+            patch("sys.stderr"),
+        ):
+            self.assertEqual(monitor.maintenance_preflight(sunday), 1)
+            backup["ExecMainExitTimestamp"] = "Sun 2026-11-08 07:05:00 SAST"
+            self.assertEqual(monitor.maintenance_preflight(sunday), 0)
+
+    def test_post_reboot_completion_requires_a_new_boot_and_new_cloud_ack(self) -> None:
+        previous = "11111111-1111-1111-1111-111111111111"
+        current = "22222222-2222-2222-2222-222222222222"
+        booted = datetime(2026, 11, 6, 11, 58, tzinfo=timezone.utc)
+        payload = {"collector": {
+            "latest_durable_observation_at": "2026-11-06T11:59:00Z",
+            "last_cloud_acknowledgement_at": "2026-11-06T11:57:59Z",
+        }}
+        with (
+            patch.object(Path, "read_text") as read_text,
+            patch.object(monitor, "now_utc", return_value=NOW),
+            patch.object(monitor, "fetch_collector_status", return_value=payload),
+            patch.object(monitor, "maintenance_finish", return_value=0) as finish,
+        ):
+            proc = [current, f"btime {int(booted.timestamp())}\n"]
+            read_text.side_effect = proc
+            with self.assertRaisesRegex(monitor.CheckFailure, "maintenance_boot_id_unchanged"):
+                monitor.maintenance_post_reboot(current)
+            read_text.side_effect = proc
+            with self.assertRaisesRegex(monitor.CheckFailure, "maintenance_no_post_boot_acknowledgement"):
+                monitor.maintenance_post_reboot(previous)
+            finish.assert_not_called()
+            payload["collector"]["last_cloud_acknowledgement_at"] = "2026-11-06T11:59:30Z"
+            read_text.side_effect = proc
+            self.assertEqual(monitor.maintenance_post_reboot(previous), 0)
+            finish.assert_called_once_with(True)
+
+    def test_post_reboot_failure_aborts_window_for_external_alert(self) -> None:
+        with (
+            patch.object(monitor, "maintenance_post_reboot", side_effect=monitor.CheckFailure("maintenance_no_post_boot_acknowledgement")),
+            patch.object(monitor, "maintenance_finish", return_value=0) as finish,
+        ):
+            with self.assertRaisesRegex(monitor.CheckFailure, "maintenance_no_post_boot_acknowledgement"):
+                monitor.main(["maintenance-post-reboot", "11111111-1111-1111-1111-111111111111"])
+            finish.assert_called_once_with(False)
+
     def test_maintenance_state_default_is_separate_from_c1_beszel_data(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
