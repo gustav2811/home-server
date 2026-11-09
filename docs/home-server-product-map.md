@@ -189,20 +189,23 @@ point-in-time inventory; refresh it before maintenance.
   tailscaled, with no other IGD entries; no separate NAT-PMP query was run.
   Selected TCP ports returned refused from the office. Static forwards,
   separate NAT-PMP state, and IPv6 WAN policy remain unverified.
-- Home Assistant is running with host networking and `privileged: true`; its
-  live Docker log driver is `json-file` with no size or file limit. The tracked
-  Compose now specifies 10 MiB × 3 rotation. It has not been deployed because
-  applying the Docker log-driver change recreates Home Assistant; schedule it
-  with the maintenance owner.
+- Home Assistant is running with host networking and `privileged: true`. At
+  13:18 SAST, its Docker `json-file` logs had no limits. The tracked Compose
+  specifies 10 MiB × 3 rotation, deployed at 14:09 SAST by recreating only
+  Home Assistant. The running container reports both limits and retained the
+  previous image digest. The prior live Compose file is preserved at
+  `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`.
 - The current Home Assistant process owns an auxiliary TCP listener on the LAN
   address and two auxiliary UDP listeners; their ports vary between snapshots
   and their exact integration purposes remain unverified. SSDP/mDNS listeners
   and go2rtc ports were also observed. See the [Section B plan](../ops/home-server/section-b-plan.md)
   for the current inventory, investigation sequence, and deployment gates.
-- The reboot-required marker remains present. Section B stays open until the
-  router and peer policy are reviewed, listener/privilege requirements are
-  documented, log rotation is deployed, and maintenance completes with the
-  required post-reboot checks.
+- The reboot-required maintenance was executed on 2026-11-09: 31 packages were
+  upgraded, 8 installed, none removed, and the host rebooted into kernel
+  `7.0.0-43-generic` (Docker 29.9.3, Compose 5.7.0, systemd 259.9, Tailscale
+  1.104.5). Section B remains open because the post-reboot health and NVMe probe
+  units fail and maintenance has not been completed; the router and peer policy
+  and listener/privilege requirements are also unresolved.
 - The photo-library `Fotos` staging copy is paused at the owner's request; its
   hidden partial set is unverified. A 13:18 SAST check found no active systemd
   job or matching common copy/hash process; no user tmux/screen session or
@@ -217,8 +220,29 @@ point-in-time inventory; refresh it before maintenance.
   backup services remained inactive with successful results at 06:17, 06:05,
   07:03, and 11:23 SAST; all three tailnet-only Serve routes were present. The
   noninteractive sudo check required a password, so privileged inspection and
-  deployment stopped without changing production. Refresh the sudo lease and
-  recheck media/backup state immediately before any deployment.
+  deployment stopped without changing production in that attempt. The owner
+  later unlocked sudo, and the gates passed again at 14:07 before deployment.
+- At 14:07 SAST, the media and backup gates passed again. The `Fotos` partial
+  directory remained present and unchanged; the owner-only operation marker
+  said `COMPLETE verified` with a 7 November timestamp, predating the later
+  pause note, so it was not treated as evidence that the partial set is
+  verified. At 14:09, the tracked 10 MiB × 3 Compose log limit was deployed.
+  Home Assistant returned HTTP 200 locally and through tailnet Serve, reported
+  the same image digest and new log limits, and the collector stayed running
+  with zero restarts. The WD usage and partial directory timestamp were
+  unchanged. The previous live Compose file is saved at
+  `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`. The
+  noninteractive sudo attempt at 13:54 had expired; the owner unlocked sudo
+  before the successful 14:09 deployment.
+- At 14:44 SAST after package maintenance and reboot, the host remained
+  reachable over Tailscale. Home Assistant was responsive and collector
+  diagnostics showed current observations and acknowledgements, zero pending
+  or quarantined batches, and a verified off-device backup. The WD mount and
+  the `Fotos` partial metadata were unchanged. The C2 health and NVMe probe
+  services are failed; the kernel-health probe succeeded. The current-boot
+  Home Assistant backup service has no recorded exit timestamp, which the
+  monitor requires. The exact protected NVMe probe failure code is not yet
+  available, so maintenance remains open pending diagnosis and passing checks.
 
 **Remaining for B acceptance**
 
@@ -227,15 +251,16 @@ point-in-time inventory; refresh it before maintenance.
   intended owner/household peers. The IGD result and selected WAN TCP probes
   are recorded, but do not prove the router has no other public exposure.
 - Identify the current auxiliary Home Assistant listeners and document the
-  requirements for its privileged/host-network configuration. Deploy the
-  bounded Docker log rotation in a planned maintenance window.
-- After confirming the archive integrity/recovery gates and that no media or
-  backup job is active, apply the pending maintenance updates and schedule the
-  required reboot with the migration owner.
+  requirements for its privileged/host-network configuration. Bounded Docker
+  log rotation is deployed and verified.
+- Resolve the post-reboot NVMe and Home Assistant backup health checks, then
+  complete and verify the maintenance window. Review the router's remaining
+  exposure and the Home Assistant listener/privilege requirements before
+  closing Section B.
 
-Section B has a documented read-only audit, but its acceptance criteria remain
-open until the unresolved network/container items are documented and the
-post-migration maintenance follow-up is complete.
+Section B has a documented live audit and a verified log-rotation deployment,
+but its acceptance criteria remain open until the unresolved network/container
+items are documented and the post-migration maintenance follow-up is complete.
 
 ### C. Monitoring and actionable alerts
 

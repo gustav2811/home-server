@@ -1,15 +1,16 @@
 # Section B — Security and host baseline plan
 
-**Status (2026-11-09):** Implementation has started. The read-only baseline
-was refreshed over Tailscale from the office, and the tracked Home Assistant
-Compose file now sets bounded Docker logs. That Compose change is not deployed;
-it takes effect when Home Assistant is recreated. A 13:54 SAST activity and
-backup check found no active systemd jobs or visible copy/hash processes, and
-all four required backup services were inactive with successful latest results.
-The noninteractive sudo check then failed because the cached sudo lease had
-expired, so privileged inspection and deployment stopped. No production
-service, firewall, Tailscale policy, router setting, package or reboot was
-changed.
+**Status (2026-11-09):** Bounded Docker logs were deployed to Home Assistant
+over Tailscale at 14:09 SAST after refreshing the media and backup gates. The
+running container reports `json-file` rotation at 10 MiB × 3, retains the same
+image digest, and returned HTTP 200 locally and through Tailscale Serve. The
+prior host Compose file is preserved at
+`/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`. Ubuntu updates
+were installed and the server rebooted at 14:30 SAST. Post-reboot checks found
+the host, Home Assistant, and collector responsive, but the C2 health and NVMe
+probe units are failing; maintenance remains open while those checks are
+investigated. The collector remained running with zero restarts. No firewall,
+Tailscale policy, or router setting was changed.
 
 ## Outcome
 
@@ -96,10 +97,63 @@ inactive with `Result=success`; their last exits remained 06:17, 06:05, 07:03,
 and 11:23 SAST. Tailscale Serve still showed the three tailnet-only routes on
 443, 8443, and 8766. These are point-in-time checks and do not establish that
 an unidentified transfer cannot resume. `sudo -n true` reported that a
-password is required; no privileged command or production change followed.
-Before deployment, the owner must refresh the existing sudo lease using the
-documented `ssh -tt home-server 'sudo -v'` command, then the media and backup
-gates must be rechecked immediately before the operation.
+password is required; no privileged command or production change followed in
+that attempt. The owner later unlocked sudo, and the next media and backup
+checks passed before the 14:09 deployment. Future privileged maintenance still
+requires a live `sudo -n` check and fresh media/backup gates.
+
+At 14:07 SAST, immediately before the Home Assistant log rollout, the refreshed
+systemd and process checks again found no jobs or common copy/hash process. The
+WD was still mounted `rw,noatime` with 992 GiB used and 2.6 TiB available. Its
+hidden `Fotos` partial directory remained present with its recorded 13:09
+modification time. The owner-only operation marker read `COMPLETE verified`
+with a 2026-11-07 timestamp, predating the 2026-11-09 note that the `Fotos`
+copy was paused; it was not treated as verification of that partial set. The
+four backup services were inactive with successful runs at 06:17, 06:05, 07:03,
+and 11:23 SAST. The local `stable` tag matched the running Home Assistant image
+digest `sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133`.
+
+At 14:09 SAST, the tracked Compose file was installed after backing up the
+previous host file to the path above. Compose config validation passed. Only
+the `homeassistant` service was recreated, with image pulls disabled. Docker
+then reported `max-size=10m`, `max-file=3`, the same image digest, and a running
+container. Home Assistant returned HTTP 200 locally and from the office over
+the tailnet Serve route. The collector remained running with zero restarts;
+the `Fotos` partial directory timestamp and WD capacity were unchanged, and no
+systemd jobs were left active. The sudo lease had expired during the earlier
+13:54 attempt; after the owner unlocked it, the 14:07 gates passed and the
+rollout completed. The deployed Compose SHA-256 is
+`220c6297c5421bb0b364ffcc2be56f9928a4f867e99d93293aa39879c8069696`; the
+preserved prior Compose SHA-256 is
+`c032feac480735c31b89bd089d0b6ab629c675a638ef7fbfcda1563d05cabac9`.
+
+At 14:25:41 SAST, the reviewed `apt-get full-upgrade` transaction completed
+successfully: 31 packages upgraded, 8 newly installed, and none removed. It
+included kernel `7.0.0-43`, Docker 29.9.3, Compose 5.7.0, systemd 259.9, and
+Tailscale 1.104.5. No package upgrades remained and `dpkg --audit` was empty.
+The pre-maintenance gates passed, including inactive successful backup services,
+no active systemd jobs or visible media copy/hash process, ample root/WD
+capacity, AC power, and unchanged `Fotos` partial metadata. The documented
+maintenance-start service was started before the package transaction. The
+server rebooted and returned to Tailscale at 14:30:44 SAST on kernel
+`7.0.0-43-generic`.
+
+The post-reboot host checks at 14:44 SAST found no active systemd jobs. The WD
+remained mounted `rw,noatime` at 992 GiB used / 2.6 TiB available, and the
+unverified `Fotos` partial directory remained unchanged at 13:09:45 SAST. The
+collector diagnostics endpoint reported current data, a durable observation
+and cloud acknowledgement at 12:42:30Z and 12:42:32Z, zero pending or
+quarantined batches, and a verified off-device backup. Home Assistant returned
+HTTP 200 and the Tailscale SSH route remained available. However,
+`home-server-health.service` and `home-server-nvme@nvme0.service` are failed;
+the kernel-health probe succeeded. The health monitor reported backup and
+storage failures after reboot. Its sanitized NVMe probe state is root-only, so
+the exact failure code remains unconfirmed. All four one-shot backup services
+are inactive, but their current-boot `ExecMainExitTimestamp` values are empty;
+the Home Assistant backup monitor requires a valid timestamp. Do not mark
+maintenance complete until the NVMe condition is understood, a current-boot
+verified Home Assistant backup restores its health check, and all required
+post-reboot checks pass. The maintenance window is still open.
 
 `wd-household-expand.service` remains in systemd's failed state from
 2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount
@@ -127,24 +181,23 @@ for the failure and later verification evidence.
    live config read-write or touching the collector. Only remove permissions
    shown to be unnecessary; preserve discovery and DBus behavior that the
    household uses.
-3. **Bounded logs (source implementation started).** The tracked
-   `homeassistant/compose.yaml` now configures Docker's `json-file` driver with
+3. **Bounded logs (deployed and verified).** The tracked
+   `homeassistant/compose.yaml` configures Docker's `json-file` driver with
    `max-size: 10m` and `max-file: 3`, matching the collector's existing bound.
-   Deploy during a planned window after checking the latest verified Home
-   Assistant backup, current container state, and that no media transfer, R2
-   backup, or WD backup/monitor job is active. Recreate only Home Assistant,
-   then confirm the running container reports the configured limits and the
-   application and Tailscale Serve route recover. Do not truncate existing
-   logs manually. Keep the previous Compose file available for rollback.
-4. **Patching and reboot (open).** The reboot-required marker is present.
-   Confirm WD recovery gates are met, the media transfer state is identified,
-   and the Home Assistant R2, collector R2, WD backup and WD monitor services
-   are inactive with recent verified successes. Review the available package
-   changes, agree a maintenance window, then install updates and reboot. Do not
-   restart the historical failed WD expansion unit. Afterward verify UFW,
-   Tailscale SSH and Serve, Home
-   Assistant, collector health/freshness/acknowledgements, timers, and verified
-   backups. Preserve the collector's identity and spool.
+   This was deployed on 2026-11-09 after checking the media operation state,
+   current container/image, all four backup services, and systemd jobs. The
+   prior Compose file is preserved at
+   `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`. Docker
+   reports the limits; the application and tailnet Serve route returned HTTP
+   200. Do not truncate existing logs manually.
+4. **Patching and reboot (executed; post-checks open).** The reviewed package
+   transaction and reboot completed on 2026-11-09 after the documented media,
+   backup, storage, and power gates passed. Do not restart the historical failed
+   WD expansion unit. Resolve the post-reboot NVMe and backup health failures,
+   then verify UFW, Tailscale SSH and Serve, Home Assistant, collector
+   health/freshness/acknowledgements, timers, and verified backups before
+   running `home-server-maintenance-complete.service`. Preserve the collector's
+   identity and spool.
 
 ## Acceptance
 

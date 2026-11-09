@@ -23,7 +23,8 @@ networking, so its local port is separately restricted by UFW and the captured
 nftables service/rule. The active Serve proxy does not prove Home Assistant's
 HTTP reverse-proxy trust is configured; see `ops/homeassistant/README.md` for
 the application-level status and owner setup. A no-credential request to the
-443 route from the office returned HTTP 200 on 2026-11-09; an authenticated
+443 route from the office returned HTTP 200 on 2026-11-09, including after the
+Home Assistant log-rotation recreation at 14:09 SAST; an authenticated
 application workflow was not checked.
 
 ## Host firewall boundary
