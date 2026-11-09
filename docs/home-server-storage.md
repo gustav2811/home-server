@@ -80,11 +80,11 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   2026-11-07. The duplicate source partition was then removed and the new
   partition expanded to the drive's available size. Offline filesystem checks
   passed before and after expansion.
-- The first full post-expansion SHA-256 pass was intentionally stopped at the
-  owner's request. Five small archive files were spot-checked successfully
-  after the permanent mount. A new low-priority pass started on 2026-11-07 at
-  22:01 SAST as `home-server-wd-archive-verify-20261107.service`; inspect its
-  systemd status and journal for the result before claiming a complete pass.
+- The full post-expansion SHA-256 pass finished successfully on 2026-11-08 at
+  00:33 SAST: all 30,339 regular files and 826,312,697,581 bytes in the saved
+  archive inventory matched. It ran at low priority from 22:01 on November 7
+  as `home-server-wd-archive-verify-20261107.service`. The result is in its
+  journal. This covers the inventoried archive, not later organised copies.
 - A protected SHA-256 inventory, copy/check logs and partition-layout records
   are on the SSD under `/var/lib/home-storage-migration/`. The old verification
   original helper refers to `/mnt/wd-next`. The overnight run uses the reviewed
@@ -97,14 +97,18 @@ collector's identity and SQLite spool. The fstab backup is root-only at
   complete physical copy: the WD. Folders on the same WD are not independent
   backups.
 - Local encrypted Home Assistant and collector backups were installed on
-  2026-11-07; their first recovery points decrypted and both SQLite databases
-  passed integrity checks. The collector identity matched. The Home Assistant
-  application was not started from this new recovery point. The WD timer is
-  enabled. Its separate Healthchecks/ntfy monitor passed a failure and
-  recovery notification test. See [WD backup operations](../ops/home-server/wd-backup/README.md).
-- Confirm physical missing-drive and startup behavior in a controlled
-  maintenance window, establish actionable storage and backup alerts, and
-  decide how to protect irreplaceable media. R2 backups remain separate and do
+  2026-11-07; both services' recovery points were decrypted and checked. On
+  2026-11-09 the latest Home Assistant WD recovery point also passed an
+  isolated application restore test. The WD timer is enabled, and the separate
+  Healthchecks/ntfy monitor passed a failure and recovery notification test.
+  See [WD backup operations](../ops/home-server/wd-backup/README.md).
+- On 2026-11-09, a private mount-namespace test obscured the WD mount and ran
+  the installed backup script. It rejected the missing/obscured drive and
+  wrote nothing beneath the mountpoint. The live drive stayed mounted and the
+  live backup status stayed successful. This was a simulation: physical USB
+  removal, reconnection and startup behavior remain untested because the owner
+  was away from the server.
+- Decide how to protect irreplaceable media. R2 backups remain separate and do
   not automatically include the media archive.
 
 ## Organisation and next steps

@@ -7,9 +7,15 @@ points and one Home Assistant recovery point were created successfully. One
 collector archive and the Home Assistant archive were decrypted on the owner's
 Mac; their SQLite databases passed integrity checks. A collector snapshot was
 also restored to a fresh SQLite file and its identity matched. The Home
-Assistant database was checked in isolation, not by starting
-the full application from this archive. Earlier application-level restore
-evidence is documented in `docs/home-server-recovery.md`.
+Assistant database was initially checked in isolation. On 2026-11-09 the WD
+recovery point `homeassistant-20261109T041649Z.tar.gz.age` was decrypted on the
+owner's Mac into a private temporary directory. Using Home Assistant 2026.10.4,
+`check_config` passed and a disposable restored instance, attached to Docker
+`--network none`, reached its loopback API with HTTP 401. The temporary
+instance and restored files were removed; the live Home Assistant instance was
+not changed. This verifies application startup from that recovery point, not a
+replacement-host recovery. Earlier restore evidence is documented in
+`docs/home-server-recovery.md`.
 
 **External alerting:** the WD freshness service uses its own Healthchecks.io
 check `home-server-wd-backup`, scheduled for 10:00 SAST with a one-hour grace
@@ -69,6 +75,6 @@ their decryption and restore on the Mac using the existing private age identity
 without printing or copying the key or extracted secrets. Restore the collector
 into a new isolated SQLite file, check integrity and identity without starting a
 second collector; exercise Home Assistant restoration in isolation as described
-in `docs/home-server-recovery.md`. An application-level restore of the new
-Home Assistant WD recovery point remains outstanding. The WD check must not
-overwrite the collector's R2 diagnostic.
+in `docs/home-server-recovery.md`. The WD check must not overwrite the
+collector's R2 diagnostic. The 2026-11-09 mount-namespace failure simulation
+passed, but physical unplug/reconnect and reboot tests remain outstanding.
