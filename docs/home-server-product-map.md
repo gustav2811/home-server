@@ -321,8 +321,8 @@ inventory and Home Assistant listeners are documented, the owner accepted the
 broad Tailscale peer policy, and the Home Assistant capability reduction is
 deployed. The service returned HTTP 200 with the existing image and Serve
 routes. A post-change integration action was not performed; the host has no
-active Bluetooth controller and one Kasa transport error appeared in the
-startup log summary. Confirm those integrations if the household relies on
+active Bluetooth controller and one Kasa transport logger entry appeared in
+the startup summary. Confirm those integrations if the household relies on
 them. Router local administration over HTTP remains a LAN-only hardening
 opportunity.
 

@@ -276,9 +276,10 @@ The current Home Assistant listener trace attributes its variable UDP
 discovery sockets to configured TP-Link Kasa discovery and its dynamic TCP
 callback to UPnP event subscriptions. SSDP/mDNS and go2rtc listeners were also
 identified; the port values are ephemeral. A sanitized post-startup log
-summary counted 30 errors and 4 warnings: 29 Bluetooth-related, one Kasa
-transport, three Home Assistant loader, and one Python warning entries. The
-message text was not emitted. The host has no active BlueZ controller, so
+summary counted 30 ERROR-level and 4 WARNING-level entries. Logger counts
+across both severities were 29 `habluetooth` entries, one Kasa transport,
+three Home Assistant loader, and one Python warning logger entry. The message
+text was not emitted. The host has no active BlueZ controller, so
 Bluetooth operation is not currently demonstrated. Core availability passed;
 the Kasa transport error is recorded for follow-up if its device control is
 not working.
