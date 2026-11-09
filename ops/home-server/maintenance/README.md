@@ -201,13 +201,13 @@ together. For the collector, supply the digest recorded by a successful
 before deploying any candidate. The registry checker needs no Docker socket
 and makes no image or container changes. Scheduled delivery still needs live verification.
 
-The owner chose a dedicated private ntfy topic for the weekly report.
-Reserve a topic with anonymous access denied and subscribe on the phone
-using the authorized account. Provision a dedicated publisher token directly
+The owner chose a dedicated long, randomly named topic on free ntfy.sh.
+Anyone who learns the topic name can read or publish to it. Subscribe on
+the phone and keep the topic name out of logs and Git. The phone alert is
+generic and image details stay in the Lenovo journal. Provision a dedicated publisher token directly
 on the host as a root-owned 0600 JSON credential at
 `/etc/home-server-maintenance/ntfy-publisher.json` with keys `topic` and
-`token`. Topic reservation support is required on hosted ntfy.
-See [ntfy publishing authentication](https://docs.ntfy.sh/publish/#authentication).
+`token`. See [ntfy publishing authentication](https://docs.ntfy.sh/publish/#authentication).
 
 Install the checker at `/opt/home-server-maintenance/check-image-update.py`
 and the adjacent service and timer under `/etc/systemd/system`. Install a
@@ -223,3 +223,10 @@ change and confirm phone receipt. Check its journal for successful comparisons
 and verify the next timer elapse. Then enable the timer. It publishes a
 weekly digest when it finds differences or a registry query fails. Roll back
 by disabling the timer and removing the service, checker and credentials.
+
+On 9 November 2026 the owner confirmed phone delivery from the Lenovo.
+The generic alert succeeded after the free-topic change. The deployed
+checker matched the repository file by SHA-256, and systemd showed the
+first scheduled run on 15 November at 07:00 SAST. The installed inventory
+currently covers Home Assistant. The previous checker is saved in
+`/var/backups/home-server-image-review.1NVr7nUR`.
