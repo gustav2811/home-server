@@ -101,6 +101,14 @@ deployed watchdog service/script and time-sync script are also not byte-identica
 to app-level operations files. Their deployed versions and timers are captured
 here so a rebuild does not silently substitute different behavior.
 
+On 2026-11-09, at the owner's direction, the R2 budget helper and collector and
+Home Assistant wrappers were synchronized to tracked commit `d45e5fc`. Installed
+SHA-256 hashes match tracked files; ownership stayed root:root and mode 0750.
+The old versions and their hashes are preserved in the root-only rollback
+directory `/var/backups/home-server-r2-sync.snUtuW`. Shell syntax checks passed;
+no backup was forced. Other deployed watchdog and time-sync files still differ
+from app-level operations files.
+
 The systemd files here are a deployment snapshot. Review and reconcile any
 future edits to the app-level operations files before updating this baseline.
 
@@ -162,8 +170,9 @@ services.
 The applied Cloudflare lifecycle policy keeps collector backups under
 `home-collector-` for 21 days and Home Assistant backups under `homeassistant/`
 for 30 days, while aborting incomplete multipart uploads after 7 days. The
-separate `investments-ingest` bucket has no deletion rule pending a retention
-decision. Lifecycle expiry can take up to 24 hours. These age windows do not
+separate `investments-ingest` bucket has no deletion rule and is excluded from
+this work at the owner's direction. Lifecycle expiry can take up to 24 hours.
+These age windows do not
 guarantee the same number of successful daily recovery points when backup jobs
 miss runs. Local Home Assistant archives are not pruned.
 
@@ -176,9 +185,10 @@ the collector's failed-backup diagnostic when blocked, and sends a Sentry event
 through the existing high-priority email route. It does not enumerate other R2
 buckets or writers outside the Lenovo. The root-only rclone config includes a
 read-only `r2ingest` remote for `investments-ingest`; the inventory read
-succeeded. The backup scripts and environment were installed
-without forcing a backup run, so live threshold notifications remain to be
-verified on a scheduled backup.
+succeeded. The scripts and environment were installed without forcing a backup
+run. The normal scheduled collector and Home Assistant R2 jobs both succeeded
+on 2026-11-09. The warning/refusal branches and a real Sentry email remain
+unverified.
 
 Run `bash ops/home-server/tests/test-r2-budget.sh` for mocked regression
 coverage. It verifies normal and warning-threshold uploads, that unreadable
@@ -196,11 +206,17 @@ is usage-billed; a zero subscription price is not a spending cap, and actual
 usage charges depend on measured billable usage. The dashboard-created,
 account-scoped Billing Read token was used for that query. Its Terraform block
 was a configuration example; no Terraform workspace is in use. Other product
-entitlements and current billable charges remain unverified. The owner reports
-adding a provider budget alert; its threshold and recipients have not been
-independently verified. Budget alerts are
-informational and do not stop charges. The local guard only checks on backup
-attempts and is not a provider-enforced cap.
+entitlements are excluded from current scope. A user-provided
+dashboard screenshot on 2026-11-09 shows a default US$1.00 budget alert for
+December 2026, one recipient, and US$0.00 of displayed December spend. This
+confirms the configuration shown, not delivery or a cap. The current Wrangler
+token lacks Billing Read access. The owner reports that Billable Usage shows $0
+to date and excludes further billing review from scope. Budget alerts are
+informational and do not stop charges.
+The local guard only checks on backup
+attempts and is not a provider-enforced cap. Read-only Wrangler checks on
+2026-11-09 found no object-lock rule on the in-scope collector backup bucket;
+its lifecycle expiry remains enabled.
 
 ## Install map
 

@@ -175,9 +175,10 @@ Ordered by recovery impact:
 
 1. **High — recovery depends on off-host credentials and key custody.** The age
    private identity is documented on the Mac, while R2 credentials are root-only
-   on the Lenovo; neither is in the application archives. A separate usable
-   recovery copy of the age identity was not verified during this audit. Confirm a
-   second secure copy and document how to provision replacement-host R2 access.
+   on the Lenovo; neither is in the application archives. On 2026-11-09 the owner
+   confirmed a separate copy of the age identity is stored in Bitwarden; its
+   retrieval was not independently tested. Document how to provision
+   replacement-host R2 access.
 2. **High — a full collector replacement has not been rehearsed.** Generation
    reconciliation requires a server-issued receipt and coordinated old-host
    shutdown. No replacement-host exercise has verified this end-to-end. Rehearse

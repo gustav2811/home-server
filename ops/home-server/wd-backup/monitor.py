@@ -37,9 +37,9 @@ def status_failures(path: Path = STATUS) -> list[str]:
 
 def main() -> int:
     sys.path.insert(0, "/opt/home-server-monitoring")
-    from home_server_monitor import load_healthchecks_heartbeat_url, send_healthchecks_heartbeat
+    from home_server_monitor import load_healthchecks_url_from_file, send_healthchecks_heartbeat
     problems = status_failures()
-    endpoint = load_healthchecks_heartbeat_url()
+    endpoint = load_healthchecks_url_from_file()
     send_healthchecks_heartbeat(endpoint.rstrip("/") + ("/fail" if problems else ""))
     if problems:
         print(",".join(problems), file=sys.stderr)

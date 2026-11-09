@@ -99,15 +99,24 @@ collector's identity and SQLite spool. The fstab backup is root-only at
 - Local encrypted Home Assistant and collector backups were installed on
   2026-11-07; both services' recovery points were decrypted and checked. On
   2026-11-09 the latest Home Assistant WD recovery point also passed an
-  isolated application restore test. The WD timer is enabled, and the separate
-  Healthchecks/ntfy monitor passed a failure and recovery notification test.
-  See [WD backup operations](../ops/home-server/wd-backup/README.md).
+  isolated application restore test, and the WD backup job succeeded at 07:03
+  SAST. The separate Healthchecks/ntfy monitor passed a failure and recovery
+  notification test on 2026-11-07, but its scheduled 10:00 run on 2026-11-09
+  failed before sending a heartbeat. Its unit sets
+  `HEALTHCHECKS_HEARTBEAT_URL_FILE` while the shared loader reads
+  `HEALTHCHECKS_PING_KEY_FILE`. This followed deployment of monitoring commit
+  `b71e13c` at 09:16 SAST; the WD unit remained on its 7 November credential-file
+  interface. The helper and WD monitor caller were fixed and deployed, then the
+  monitor completed successfully at 11:23 SAST. The owner confirmed receiving
+  the UP notification. See
+  [WD backup operations](../ops/home-server/wd-backup/README.md).
 - On 2026-11-09, a private mount-namespace test obscured the WD mount and ran
   the installed backup script. It rejected the missing/obscured drive and
   wrote nothing beneath the mountpoint. The live drive stayed mounted and the
   live backup status stayed successful. This was a simulation: physical USB
-  removal, reconnection and startup behavior remain untested because the owner
-  was away from the server.
+  removal, reconnection and startup behavior remain untested. The owner plans to
+  perform the physical reconnect and boot check on the evening of 2026-11-09;
+  record the result after it is completed.
 - Decide how to protect irreplaceable media. R2 backups remain separate and do
   not automatically include the media archive.
 

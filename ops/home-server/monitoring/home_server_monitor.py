@@ -374,6 +374,16 @@ def load_healthchecks_url(slug: str) -> str:
     return validate_healthchecks_url(f"https://{HEALTHCHECKS_HOST}/{key}/{slug}")
 
 
+def load_healthchecks_url_from_file(env_name: str = "HEALTHCHECKS_HEARTBEAT_URL_FILE") -> str:
+    """Read and validate a complete private Healthchecks URL from a systemd credential."""
+    raw = _read_healthchecks_credential(env_name)
+    try:
+        value = raw.decode("ascii").rstrip("\n")
+    except UnicodeDecodeError as exc:
+        raise CheckFailure("healthchecks_credential_invalid") from exc
+    return validate_healthchecks_url(value)
+
+
 def load_healthchecks_heartbeat_url() -> str:
     return load_healthchecks_url(HEARTBEAT_MONITOR)
 
