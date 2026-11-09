@@ -1,0 +1,26 @@
+[Unit]
+Description=Create an encrypted AdGuard and Caddy recovery point
+After=home-server-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-server-network-backup
+TimeoutStartSec=180s
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+AmbientCapabilities=

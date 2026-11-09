@@ -1,0 +1,20 @@
+[Unit]
+Description=AdGuard Home and Caddy for the home LAN
+After=docker.service network-online.target home-server-network-firewall.service
+Requires=docker.service home-server-network-firewall.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/home-server-network
+ExecStartPre=/usr/local/libexec/home-server-network-preflight
+ExecStart=/usr/bin/docker compose --project-name home-server-network --file /opt/home-server-network/compose.yaml up --no-color
+ExecStop=/usr/bin/docker compose --project-name home-server-network --file /opt/home-server-network/compose.yaml stop --timeout 30
+Restart=always
+RestartSec=10s
+TimeoutStartSec=150s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

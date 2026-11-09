@@ -1,0 +1,36 @@
+[Unit]
+Description=Probe home-server AdGuard DNS and report to Healthchecks.io
+After=network-online.target home-server-network.service
+Requires=home-server-network.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=home-server-monitoring
+Group=home-server-monitoring
+StateDirectory=home-server-monitoring-network
+StateDirectoryMode=0750
+LoadCredential=healthchecks-ping-key:/etc/home-server-monitoring/healthchecks-ping-key
+Environment=HEALTHCHECKS_PING_KEY_FILE=%d/healthchecks-ping-key
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/network_health.py
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run home-server AdGuard DNS probes every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=15s
+Unit=home-server-network-health.service
+
+[Install]
+WantedBy=timers.target

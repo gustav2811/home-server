@@ -476,7 +476,7 @@ The [Section D maintenance runbook and candidate policy](../ops/home-server/main
 
 - **Mealie:** recipes and meal planning, if it solves an actual household need.
 - **Homepage:** private links and selected status information.
-- **AdGuard Home:** test with one device first; avoid making the Lenovo a household-wide DNS dependency until recovery and availability are understood.
+- **AdGuard Home and Caddy:** pilot DNS filtering with one device, then use AdGuard on household DHCP after rollback and restore checks. Caddy gives Home Assistant and Beszel private `home.arpa` HTTPS names on the LAN. The single Lenovo remains the DNS host, so an extended outage requires restoring the router's saved DNS configuration.
 - **Paperless-ngx:** consider when there is a real document archive and backup/recovery is dependable.
 
 Defer photo libraries and password managers until storage, backup, restore, and ongoing ownership needs are deliberately addressed. Keep the service count small and review whether each service remains useful.
@@ -485,6 +485,12 @@ Defer photo libraries and password managers until storage, backup, restore, and 
 
 - Each added application has a specific household use case, an owner, a backup and restore approach, and a deliberate update procedure.
 - The service is recoverable from documented configuration and data, and remains useful after an initial trial.
+
+#### F1 — AdGuard Home and Caddy implementation package — 2026-11-09
+
+The reviewed-source package is staged under [ops/home-server/network](../ops/home-server/network/README.md). It pins official AdGuard Home and Caddy image digests, scopes DNS and HTTPS listeners to the LAN address, preserves the Lenovo's independent resolver and current Tailscale routes, and adds direct AdGuard probes to Healthchecks/ntfy. The runbook covers a seven-day Mac pilot, failure and restore drills, router cutover/rollback, Caddy CA trust, encrypted recovery points, and updates.
+
+**Status:** Source is not deployed. The pre-deployment review gate is open. The router model and IPv6 DNS/guest-network behavior need a live check, and `192.168.10.78` still needs a DHCP reservation before the service can start. The household DHCP cutover remains after the seven-day pilot and restore checks. No second resolver is planned.
 
 ## Suggested implementation path
 

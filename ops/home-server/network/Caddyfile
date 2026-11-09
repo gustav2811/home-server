@@ -1,0 +1,23 @@
+{
+	auto_https disable_redirects
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+ha.home.arpa {
+	bind 192.168.10.78
+	tls internal
+	reverse_proxy 127.0.0.1:8123
+}
+
+beszel.home.arpa {
+	bind 192.168.10.78
+	tls internal
+	reverse_proxy 127.0.0.1:8090 {
+		transport http {
+			read_timeout 360s
+		}
+	}
+}

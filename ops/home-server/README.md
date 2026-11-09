@@ -84,6 +84,8 @@ operational.
 | Deployed systemd services and timers | systemd/ |
 | Diagnostics runtime directory | tmpfiles.d/home-collector-diagnostics.conf |
 | Collector backup, watchdog, time-sync and deployed R2 budget scripts | scripts/ |
+| AdGuard Home and private LAN HTTPS package | network/ |
+| Direct AdGuard DNS probes | monitoring/network_health.py and monitoring/systemd/home-server-network-health.* |
 | R2 retention policy | r2-lifecycle.json |
 | Home Assistant backup script | ../homeassistant/backup-r2.sh |
 | Home Assistant image pin for a replacement host | env/homeassistant.env.example |
@@ -121,6 +123,8 @@ future edits to the app-level operations files before updating this baseline.
 | Tapo collector container | Digest-pinned GHCR image; linux/amd64; UID/GID 10001; read-only container root; no published ports; restart unless-stopped; persistent spool mounted from /var/lib/home-collector |
 | home-collector-diagnostics.service | Read-only observer on 127.0.0.1:8765; reads a bounded status snapshot from /run/home-collector/diagnostics |
 | homeassistant-firewall.service | Loads the Home Assistant nftables rule at boot |
+| home-server-network.service | Not yet deployed. Planned AdGuard Home and Caddy project, gated on reviewed source and a LAN address reservation |
+| home-server-network-firewall.service | Not yet deployed. Planned isolated nftables table for LAN DNS/HTTPS and the loopback-only first-run UI |
 | home-collector-time-sync.timer | Runs about every 60 seconds and records host NTP status |
 | home-collector-watchdog.timer | Runs about every 60 seconds; restarts only an unhealthy collector loop, with a three-per-hour limit and maintenance marker |
 | home-collector-backup.timer | Daily at 06:00 Africa/Johannesburg with up to 300 seconds randomized delay |
@@ -165,6 +169,15 @@ The Home Assistant Compose bind mounts are /opt/homeassistant/config,
 are /var/lib/home-collector, /run/home-collector/diagnostics and
 /etc/home-collector (read-only). There are no named Compose volumes for these
 services.
+
+## Section F network services
+
+The AdGuard Home and Caddy package, pilot, recovery, router cutover and
+rollback, monitoring, and update procedure are tracked in
+[network services](network/README.md). This package is not live. Its PR must be
+reviewed before privileged deployment. The current DHCP address is not
+reserved yet. Existing Home Assistant/collector services and Tailscale Serve
+routes stay outside this project.
 
 ## Cloudflare R2 budget and retention (A2)
 

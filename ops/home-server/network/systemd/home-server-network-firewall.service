@@ -1,0 +1,15 @@
+[Unit]
+Description=Restrict AdGuard and Caddy listeners to the home LAN
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target home-server-network.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/home-server-network.nft
+ExecStop=/usr/sbin/nft delete table inet home_server_network
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
