@@ -23,7 +23,19 @@ period and the owner's ntfy integration. On 2026-11-07 a deliberate failure
 ping and recovery ping both received successful responses, and the owner
 confirmed that both ntfy notifications arrived. This check is independent of
 the separate host heartbeat. The original home-server Sentry cron monitors
-remain disabled and are not used for this WD check.
+remain disabled and are not used for this WD check. On 2026-11-09 the scheduled
+WD backup job succeeded at 07:03 SAST, but the 10:00 freshness monitor exited
+before sending its ping. The unit provides a full URL through
+`HEALTHCHECKS_HEARTBEAT_URL_FILE`; the deployed shared loader instead looks for
+`HEALTHCHECKS_PING_KEY_FILE`, which is not set for this service. The latest
+monitor run therefore did not verify backup freshness externally. The mismatch
+followed deployment of shared loader commit `b71e13c` at 09:16 SAST; the WD unit
+still used its 7 November credential-file interface. On 2026-11-09 the helper
+and WD monitor caller were fixed and deployed. The monitor ran successfully at
+11:23 SAST, Healthchecks accepted the heartbeat, and the owner confirmed receipt
+of the UP notification. The pre-fix files are preserved in the root-only
+rollback directory `/var/backups/home-server-wd-monitor-sync.h99qLV`. Never
+expose the private URL while diagnosing this check.
 
 The intended daily job keeps an encrypted copy of the latest successful Home
 Assistant archive and creates a separate online SQLite snapshot of the collector

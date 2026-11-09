@@ -47,28 +47,33 @@ The server should be able to run routine operations unattended, provide clear an
 
 **Usage snapshot (4 November 2026, 09:00 UTC):** R2 Analytics reported 1,262,579,672 bytes across 17 objects in `home-collector-backups` and 33,711,923 bytes across 421 objects in `investments-ingest`, 1,296,291,595 bytes total (about 1.30 GB of current object data). The R2 month-to-date totals were 4,942 Class A and 4,974 Class B operations, far below the current 1 million and 10 million free allowances. R2 storage billing uses average GB-month usage, so this current-size snapshot is not the billed monthly storage measurement. See [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 
-The same audit observed 82,662 Workers requests across four scripts over 30 days, 159,259 D1 rows read and 645 rows written over 30 days, and a largest D1 database of 233,472 bytes. These observations are below current Free-plan limits: [Workers](https://developers.cloudflare.com/workers/platform/limits/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/). A later account-scoped Billing Read query returned one monthly `R2 Paid` subscription (`state=Paid`, `intent=PAYGO`, `price=0`). This confirms R2 Pay-as-you-go billing is enabled; the zero subscription price is not a spending cap, and usage above the applicable free allowances can still be charged. The query returned no other subscriptions. The token was created in the dashboard; its Terraform block is a configuration example, and no Terraform workspace is in use. The owner reports adding a Cloudflare budget alert; its threshold and recipients have not been independently verified. Other product entitlements and current billable charges remain unverified.
+**Current R2 inventory (9 November 2026):** read-only `rclone size` across the two roots configured in the deployed guard returned 2,579,225,731 bytes total. The oldest collector object is timestamped 22 October and the newest 9 November. This is current object size, not billable GB-month usage or a separate review of the excluded ingestion project.
 
-**Implementation status:** The `home-collector-backups` lifecycle policy is applied: delete `home-collector-` objects after 21 days, `homeassistant/` objects after 30 days, and abort incomplete multipart uploads after 7 days. R2 may take up to 24 hours to apply expiry; the oldest collector object was about 13 days old at the audit. No deletion rule was added to `investments-ingest` because its data-retention purpose was not established. Local Home Assistant archives are not pruned.
+The same 4 November audit observed 82,662 Workers requests across four scripts over 30 days, 159,259 D1 rows read and 645 rows written over 30 days, and a largest D1 database of 233,472 bytes. Those observations were below the then-current Free-plan limits: [Workers](https://developers.cloudflare.com/workers/platform/limits/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/). An account-scoped Billing Read query on that audit returned one monthly `R2 Paid` subscription (`state=Paid`, `intent=PAYGO`, `price=0`) and no others. This confirms R2 Pay-as-you-go billing was enabled then; zero subscription price is not a spending cap. The token was created in the dashboard; its Terraform block is a configuration example, and no Terraform workspace is in use.
 
-The host pre-upload guard is deployed on the Lenovo. It sums the two configured bucket roots (`home-collector-backups` and `investments-ingest`) plus the new archive, warns at 5,000,000,000 bytes, refuses uploads at or above a projected 7,000,000,000 bytes, and fails closed if usage cannot be read or the destination is not covered. It records a failed collector backup and emits to the local journal and the existing Sentry email route. The root-only rclone config has a read-only `r2ingest` remote for `investments-ingest`; its inventory read returned 421 objects and 33,680,547 bytes at deployment. Both backup timers are active, the collector is healthy, and its latest observation and cloud acknowledgement are current with zero pending batches. No backup was forced, so the next scheduled run will exercise the guard and alert path. This host-local check does not enumerate other R2 buckets or account writers and is not a Cloudflare-enforced spending cap.
+A user-supplied Cloudflare screenshot on 9 November shows the default budget alert set to **US$1.00** for December 2026, with one recipient, and US$0.00 of the displayed December budget spent at screenshot time. This confirms the alert configuration, not delivery or a spending cap. The owner reports that Manage Account > Billing > Billable Usage shows $0 usage to date and excludes further billable-usage review from this task. The current Wrangler token has account-read access but no Billing Read scope, so the value remains owner-reported. Budget alerts are informational and do not pause or cap usage.
 
-**Deployment process note:** The lifecycle policy was applied with Wrangler, and the Lenovo files/environment were installed directly from this unmerged worktree before review. This bypassed the separate reviewed-operation process recorded after PR #81. The changes are now captured in a reviewable pull request; do not make further production changes before that change is reviewed.
+**Implementation status:** Read-only Wrangler checks on 9 November confirmed the `home-collector-backups` lifecycle policy: delete `home-collector-` objects after 21 days, `homeassistant/` objects after 30 days, and abort incomplete multipart uploads after 7 days. R2 may take up to 24 hours to apply expiry. The owner excludes the separate ingestion project from this work, and it was left unchanged. The in-scope collector backup bucket has no object-lock rule. Local Home Assistant archives are not pruned.
+
+The host pre-upload guard is deployed on the Lenovo. It sums the two configured bucket roots (`home-collector-backups` and `investments-ingest`) plus the new archive, warns at 5,000,000,000 bytes, refuses uploads at or above a projected 7,000,000,000 bytes, and fails closed if usage cannot be read or the destination is not covered. It records a failed collector backup and emits to the local journal and the existing Sentry email route. A scheduled collector backup and Home Assistant R2 backup both succeeded on 9 November. At 10:41 SAST, collector status showed a durable observation at 08:41:46 UTC, cloud acknowledgement at 08:41:50 UTC, zero pending and quarantined batches, synchronized time, and a healthy off-device backup marker. The normal scheduled path has now run; no warning or refusal path was triggered, and actual Sentry email delivery remains unverified. This host-local check does not enumerate other R2 buckets or account writers and is not a Cloudflare-enforced spending cap.
+
+On 9 November, at the owner's direction, the deployed budget helper and two R2 wrappers were synchronized to the current tracked source at `d45e5fc`. Their installed SHA-256 hashes match tracked files, root ownership and mode were preserved, and `bash -n` passed. No backup job was forced. The pre-sync files are preserved under `/var/backups/home-server-r2-sync.snUtuW`; see the [infrastructure baseline](../ops/home-server/README.md).
+
+**Deployment process note:** The lifecycle policy was applied with Wrangler, and the initial Lenovo files/environment were installed directly from this unmerged worktree before review. This bypassed the separate reviewed-operation process recorded after PR #81. At the owner's explicit direction, the three R2 scripts were synchronized on 9 November and backed up for rollback. PR #82 still has no submitted reviews recorded. Future production changes should follow the reviewed-operation process.
 
 **Work map:**
 
-- Review the account's Billable Usage for actual/projected charges and confirm which other products are enabled; the subscription query confirmed one R2 Pay-as-you-go subscription only.
-- The mocked regression check at `bash ops/home-server/tests/test-r2-budget.sh` passes; verify the deployed guard and alert/failed-backup path on a scheduled run without changing production thresholds.
-- The owner reports adding a budget alert. Record its threshold and recipients and review actual/projected usage under Manage Account > Billing > Billable Usage. Pay-as-you-go budget alerts are email-only and [do not pause or cap usage](https://developers.cloudflare.com/billing/manage/budget-alerts/).
-- Review `investments-ingest` data ownership and retention before configuring deletion there. Continue tracking billable monthly R2 storage and operation usage separately from current object size.
-- Add a lightweight daily account-level R2 usage check as a follow-up; the Lenovo guard only runs during backup attempts and covers the two configured bucket roots.
-- Keep Workers and D1 on their Free plans when usage remains within limits; review other enabled Cloudflare products and their billing behavior.
+- The owner reports Billable Usage at $0 to date and excludes further billing review from scope. The 4 November subscription query found one R2 Pay-as-you-go subscription.
+- The mocked regression check at `bash ops/home-server/tests/test-r2-budget.sh` was previously recorded as passing. The scheduled normal backup path succeeded on 9 November. The warning/refusal paths and an actual Sentry email remain unverified; the owner accepts this level of evidence for now, and no live failure will be forced.
+- The owner-provided screenshot confirms a US$1.00 default budget alert for December 2026 and one recipient, and the owner reports Billable Usage at $0 to date. Further billing review is excluded from scope. The screenshot does not establish alert delivery. Pay-as-you-go budget alerts are informational and [do not pause or cap usage](https://developers.cloudflare.com/billing/manage/budget-alerts/).
+- `investments-ingest` and further account-level Billable Usage review are excluded from this work at the owner's direction; neither was changed.
+- The owner excludes account-wide usage monitoring and review of other Cloudflare products from this work. The Lenovo guard only runs during backup attempts and covers its configured bucket roots.
 
 **Acceptance criteria:**
 
-- The Cloudflare lifecycle rules apply 21-day and 30-day age-based expiration to the collector and Home Assistant prefixes; they do not guarantee 21 or 30 successful daily recovery points if backup jobs fail. The separate ingest bucket has no deletion rule pending an ownership/retention decision.
-- The deployed guard is configured to warn, refuse Lenovo uploads when storage cannot be verified or the projected ceiling would be exceeded, and alert without recording success. The mocked regression check covers the normal/warning/blocked upload paths, collector diagnostic update, and Sentry SDK handoff; a scheduled backup and actual Sentry email delivery still need verification.
-- The R2 Pay-as-you-go subscription is confirmed; actual billing usage and other product entitlements still need review. The owner reports a budget alert added; its threshold and recipients are not independently verified. Neither application checks nor provider alerts are a guaranteed charge cap.
+- The Cloudflare lifecycle rules apply 21-day and 30-day age-based expiration to the collector and Home Assistant prefixes; they do not guarantee 21 or 30 successful daily recovery points if backup jobs fail. The separate ingest bucket is excluded from scope and was not changed.
+- The deployed guard is configured to warn, refuse Lenovo uploads when storage cannot be verified or the projected ceiling would be exceeded, and alert without recording success. The mocked regression check covers the normal/warning/blocked upload paths, collector diagnostic update, and Sentry SDK handoff; the normal scheduled path succeeded on 9 November. A real warning/refusal and actual Sentry email delivery remain unverified and are accepted for now by the owner.
+- The last subscription query confirmed R2 Pay-as-you-go. Billable Usage is owner-reported at $0 to date; further billing review is out of scope. The screenshot confirms a US$1.00 budget alert configuration, but not delivery. Neither application checks nor provider alerts are a guaranteed charge cap.
 
 ### B. Security and host baseline
 
@@ -331,7 +336,7 @@ The stages below are sequencing guidance, not release gates. An agent can be ask
 1. **A1 — Verify existing recovery:** audit the R2 backups, test isolated restores, and document recovery requirements. Read-only investigation only; no live service changes, WD changes, new backup tools, or infrastructure migration.
 2. **E1 — Capture the infrastructure baseline:** version-control sanitized existing Compose files, systemd units, scripts, and procedures before changing them. Captured 2026-11-04; see [home server infrastructure baseline](../ops/home-server/README.md).
 3. **A2 — Protect Cloudflare free-tier usage:** audit account usage, define backup retention, add fail-closed storage-budget checks, and configure usage warnings.
-4. **A3 — Prepare household storage:** the WD has one mounted ext4 filesystem, an organised media library, scheduled encrypted service backups and a tested Healthchecks/ntfy backup alert. The archive checksum and isolated Home Assistant restore passed. A missing-drive simulation passed; physical unplug/reconnect, startup tests and mount guards for future services remain. See [home server storage](home-server-storage.md).
+4. **A3 — Prepare household storage:** the WD has one mounted ext4 filesystem, an organised media library, scheduled encrypted service backups and a Healthchecks/ntfy backup alert. The archive checksum and isolated Home Assistant restore passed. The WD backup succeeded on 9 November. Its 10:00 freshness monitor initially failed after the shared Healthchecks loader update; the mismatch was fixed and an 11:23 run delivered an UP notification confirmed by the owner. A missing-drive simulation passed; physical unplug/reconnect and startup checks are planned for tonight, and mount guards for future services remain. See [home server storage](home-server-storage.md).
 5. **B — Audit host security and health:** review ports, firewall, container privileges, battery, and disk health.
 6. **C — Deploy monitoring and alerts:** add service and data freshness checks, backup visibility, and an independent external heartbeat.
 7. **D — Automate maintenance:** add weekly preflight, approved updates, conditional reboot, and recovery verification only after A recovery confidence and C external heartbeat prerequisites are met.
@@ -351,18 +356,19 @@ The stages below are sequencing guidance, not release gates. An agent can be ask
 
 **Out of scope:** WD inspection or repartitioning, new backup tools, live service changes, and infrastructure migration. Those are separate work packages.
 
-### A1 audit status — 2026-11-04
+### A1 audit status — 2026-11-09
 
-The R2 jobs and deployed wrappers were inspected read-only. Both latest backups
-were present and both systemd jobs succeeded on the audit date. The latest Home
+The R2 jobs and deployed wrappers were inspected read-only. Collector and Home
+Assistant R2 backup services both succeeded on 9 November. The latest Home
 Assistant archive passed decryption, Recorder integrity, Core config validation
 and an isolated no-network startup test. A collector R2 recovery point was
 decrypted and restored to a new SQLite database; identity and spool contents
-survived verification. No production service, database, R2 object or WD drive was
-modified. The replacement-host runbook and remaining risks are in
-[home-server-recovery.md](home-server-recovery.md). A full collector
-replacement-host exercise remains open because it requires server-side generation
-reconciliation and a second host.
+survived verification. The recovery evidence and remaining risks are in
+[home-server-recovery.md](home-server-recovery.md). This meets A1's definition of
+done: application data has demonstrated recoverability and replacement-host
+obstacles are documented. A full collector replacement-host exercise remains
+open because it requires server-side generation reconciliation and a second
+host.
 
 ### E1 infrastructure baseline — 2026-11-04
 
@@ -375,11 +381,11 @@ read-only; no production service, file, database, route or backup setting change
 
 The deployed collector backup and watchdog support files differ from some
 app-level operations files. Both deployed behavior and the drift are documented
-so the baseline cannot silently replace the live R2 backup path. Recovery still
-depends on confirming a second secure copy of the age identity and obtaining a
-server-issued generation reconciliation receipt before a restored collector can
-send data. Neither the separate key copy nor full replacement-host recovery has
-been verified.
+so the baseline cannot silently replace the live R2 backup path. The owner
+confirmed on 2026-11-09 that a separate age identity copy is stored in Bitwarden;
+retrieval has not been independently tested. Recovery still depends on obtaining
+a server-issued generation reconciliation receipt before a restored collector
+can send data. Full replacement-host recovery has not been verified.
 
 ## Operating principles
 
