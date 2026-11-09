@@ -120,11 +120,12 @@ only initially.
 
 ## Credentials and data handling
 
-- Store the heartbeat ping URL in a root-owned credential file and inject it
-  only into `home-server-heartbeat.service` using systemd `LoadCredential`.
-- Store the five health ping URLs separately and inject them only into
-  `home-server-health.service` during phase two. Never place ping URLs in Git,
-  command-line arguments, unit literals, process output, or logs.
+- Store the shared project ping key in a root-owned credential file and inject
+  it into the heartbeat and health services using systemd `LoadCredential`.
+  Keep the separate read-write API key root-only and out of those services.
+  Retain the prior per-check URL credentials for rollback until retired.
+  Never place keys or full ping URLs in Git, command-line arguments, unit
+  literals, process output, or logs.
 - Use a random ntfy.sh topic and share it only with the owner's phone and the
   Healthchecks.io integration. Anyone who learns it may read or publish to it;
   do not treat the topic as server-side access control.
