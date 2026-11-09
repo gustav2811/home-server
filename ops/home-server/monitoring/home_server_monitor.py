@@ -360,17 +360,22 @@ def validate_healthchecks_url(value: Any) -> str:
     return value
 
 
-def load_healthchecks_url(env_name: str) -> str:
-    raw = _read_healthchecks_credential(env_name)
+def load_healthchecks_url(slug: str) -> str:
+    """Construct a secret URL from the service credential and a public slug."""
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", slug):
+        raise CheckFailure("healthchecks_slug_invalid")
+    raw = _read_healthchecks_credential("HEALTHCHECKS_PING_KEY_FILE")
     try:
-        value = raw.decode("utf-8")
+        key = raw.decode("ascii").rstrip("\n")
     except UnicodeDecodeError as exc:
         raise CheckFailure("healthchecks_credential_invalid") from exc
-    return validate_healthchecks_url(value.rstrip("\n"))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", key):
+        raise CheckFailure("healthchecks_credential_invalid")
+    return validate_healthchecks_url(f"https://{HEALTHCHECKS_HOST}/{key}/{slug}")
 
 
 def load_healthchecks_heartbeat_url() -> str:
-    return load_healthchecks_url("HEALTHCHECKS_HEARTBEAT_URL_FILE")
+    return load_healthchecks_url(HEARTBEAT_MONITOR)
 
 
 def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any] = http.client.HTTPSConnection, failure_codes: list[str] | None = None) -> None:
@@ -536,8 +541,7 @@ def main(argv: list[str] | None = None) -> int:
         for slug in MONITORS:
             failures = results[slug]
             try:
-                env_name = "HEALTHCHECKS_" + slug.removeprefix("home-server-").upper().replace("-", "_") + "_URL_FILE"
-                if not report_health_signal(slug, failures, state_dir, lambda: load_healthchecks_url(env_name)):
+                if not report_health_signal(slug, failures, state_dir, lambda: load_healthchecks_url(slug)):
                     ok = False
                     print(f"{slug}: health_check_failed", file=sys.stderr)
             except CheckFailure as exc:

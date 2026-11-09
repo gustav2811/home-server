@@ -10,8 +10,8 @@ Group=home-server-monitoring
 StateDirectory=home-server-monitoring-c2
 StateDirectoryMode=0750
 EnvironmentFile=/etc/home-server-monitoring/health.env
-LoadCredential=healthchecks-heartbeat-url:/etc/home-server-monitoring/healthchecks-heartbeat-url
-Environment=HEALTHCHECKS_HEARTBEAT_URL_FILE=%d/healthchecks-heartbeat-url
+LoadCredential=healthchecks-ping-key:/etc/home-server-monitoring/healthchecks-ping-key
+Environment=HEALTHCHECKS_PING_KEY_FILE=%d/healthchecks-ping-key
 ExecStart=/opt/home-server-monitoring/venv/bin/python /opt/home-server-monitoring/home_server_monitor.py heartbeat
 UMask=0077
 NoNewPrivileges=true

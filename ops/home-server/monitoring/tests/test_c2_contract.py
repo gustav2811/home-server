@@ -14,10 +14,10 @@ class C2ContractTests(unittest.TestCase):
         service = (ROOT / "systemd" / "home-server-heartbeat.service").read_text()
         self.assertIn("home_server_monitor.py heartbeat", service)
         self.assertIn(
-            "LoadCredential=healthchecks-heartbeat-url:/etc/home-server-monitoring/healthchecks-heartbeat-url",
+            "LoadCredential=healthchecks-ping-key:/etc/home-server-monitoring/healthchecks-ping-key",
             service,
         )
-        self.assertIn("HEALTHCHECKS_HEARTBEAT_URL_FILE=%d/healthchecks-heartbeat-url", service)
+        self.assertIn("HEALTHCHECKS_PING_KEY_FILE=%d/healthchecks-ping-key", service)
         self.assertNotIn("sentry-dsn", service)
         for forbidden in ("docker.service", "homeassistant.service", "home-collector.service", "docker.sock", "/v1/status"):
             self.assertNotIn(forbidden, service)
@@ -27,8 +27,8 @@ class C2ContractTests(unittest.TestCase):
         script = (ROOT / "home_server_monitor.py").read_text()
         self.assertIn("home_server_monitor.py check", service)
         self.assertNotIn("sentry-dsn", service)
-        for name in ("applications", "data-freshness", "backups", "storage", "maintenance"):
-            self.assertIn(f"LoadCredential=healthchecks-{name}-url:/etc/home-server-monitoring/healthchecks-{name}-url", service)
+        self.assertIn("LoadCredential=healthchecks-ping-key:/etc/home-server-monitoring/healthchecks-ping-key", service)
+        self.assertNotIn("management-api-key", service)
         self.assertIn('HTTPConnection("127.0.0.1"', script)
         self.assertNotIn("docker exec", script)
         self.assertNotIn("docker.sock", script)

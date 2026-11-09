@@ -219,3 +219,48 @@ email fallback, and phone delivery pass acceptance.
 - [Healthchecks.io notification integrations](https://healthchecks.io/docs/configuring_notifications/)
 - [Healthchecks.io plan limits](https://healthchecks.io/pricing/)
 - [Healthchecks.io feature comparison showing ntfy integration](https://healthchecks.io/docs/healthchecks_sentry_comparison/)
+
+## Shared ping key and Management API (prepared; not deployed)
+
+The monitor units use one root-owned project ping key, injected with systemd
+`LoadCredential`. Public slugs live in code. The assembled ping URL still
+contains the project key and must never appear in logs, Git, commands or chat.
+The separate read-write Management API key has broader authority and must not
+be loaded into either recurring monitoring service. Store it root:root 0600 and
+use only the root-owned `healthchecks_manage.py` tool. This migration does not
+change the WD backup job or remove the prior credentials; preserve those for
+rollback. A shared project ping key can signal every check in its project.
+
+Install the reviewed `home_server_monitor.py`, `healthchecks_manage.py`,
+`setup_healthchecks_credentials.py`, and the two units as root-owned 0644
+files. After provisioning the two key files privately with the setup script,
+run `sudo -n /opt/home-server-monitoring/venv/bin/python
+/opt/home-server-monitoring/healthchecks_manage.py verify-migration` before
+replacing units. This guard checks key ownership and mode, compares the shared
+key with all six existing slug URL credentials, and verifies unique matching
+slugs through the Management API. It prints no credentials. If it fails, stop;
+leave both units and all old credentials intact. The setup takes the existing heartbeat *slug*
+URL and a read-write Management API key as hidden terminal input; neither is
+included in command arguments or logs. Keep the old credentials and prior
+script/units for rollback, compare current files before replacement, verify
+units, reload systemd, and confirm accepted pings from both services. Do not
+use `?create=1`: its default schedule and integrations do not match C2.
+
+The management command accepts no credentials on its command line. For example:
+
+```bash
+sudo -n /opt/home-server-monitoring/venv/bin/python /opt/home-server-monitoring/healthchecks_manage.py list
+sudo -n /opt/home-server-monitoring/venv/bin/python /opt/home-server-monitoring/healthchecks_manage.py ensure home-server-example --period 300 --grace 420 --notify ntfy
+```
+
+`ensure` creates or updates the matching slug with explicit interval, grace and
+notification kinds; it refuses duplicate slugs, missing or ambiguous requested
+integrations, and returns sanitized status only. Existing notification routes
+are preserved unless `--replace-notifications` is explicitly supplied; absent
+requested routes otherwise make the command fail rather than silently remove or
+change routes. Use `--notify email` as an
+additional argument only when both routes are intended. It does not delete or
+pause checks. The current access policy requires the owner's temporary sudo
+session for this command; no sudoers or SSH policy is changed by this work.
+The API can create and configure checks, but creating a new ntfy integration
+itself is not covered by this command.
