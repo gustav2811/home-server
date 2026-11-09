@@ -203,10 +203,10 @@ point-in-time inventory; refresh it before maintenance.
 - The reboot-required maintenance was executed on 2026-11-09: 31 packages were
   upgraded, 8 installed, none removed, and the host rebooted into kernel
   `7.0.0-43-generic` (Docker 29.9.3, Compose 5.7.0, systemd 259.9, Tailscale
-  1.104.5). Section B remains open because the post-reboot NVMe probe fails and
-  maintenance was marked aborted after its required checks could not pass; the
-  router and peer policy and listener/privilege requirements are also
-  unresolved.
+  1.104.5). The post-reboot NVMe entry was reviewed and the baseline reconciled
+  with owner approval; the probe, maintenance completion, and C2 health run
+  passed at 15:39 SAST. Section B remains open for router/peer review and Home
+  Assistant listener/privilege requirements.
 - The photo-library `Fotos` staging copy is paused at the owner's request; its
   hidden partial set is unverified. A 13:18 SAST check found no active systemd
   job or matching common copy/hash process; no user tmux/screen session or
@@ -246,17 +246,24 @@ point-in-time inventory; refresh it before maintenance.
   `nvme_error_log_entries_increased`: the counter is 13,566 versus the recorded
   baseline 13,565. SMART passed overall (critical warning 0, spare 100%, 3%
   used, media errors 0, unsafe shutdowns 62); the latest error-log entry says
-  `Invalid Field in Command`. The source and timing are unknown. The baseline
-  was left unchanged, following the runbook's instruction to review rather than
-  raise it to silence a new health error.
+  `Invalid Field in Command`. The source and timing are unknown, the counter
+  remained stable through later probes, and the current-boot kernel journal had
+  no matching NVMe error. After reviewing this evidence, the owner approved
+  reconciliation from 13,565 to 13,566. The previous live file is preserved on
+  the host; subsequent probes still detect future counter increases.
 - A new encrypted Home Assistant backup was uploaded and round-trip verified at
   14:57 SAST as `homeassistant-20261109T125735Z.tar.gz.age`. The 14:58:30 health
   run reported only the NVMe/storage failure; the backup failure state cleared.
   The 15:03:45 health run still reported storage only, and the NVMe probe failed
   again at 15:04:21. The maintenance state was marked `aborted` at 15:05 SAST
   per the runbook; the 15:09 health check reported storage and maintenance
-  failures while backup remained clear. The aborted state remains visible until
-  recovery. The baseline was not changed.
+  failures while backup remained clear. That aborted state was cleared after
+  the approved baseline reconciliation and successful maintenance completion
+  recorded below.
+- After the owner-approved baseline reconciliation, the NVMe probe passed at
+  15:39:18, maintenance completion succeeded at 15:39:28, and the full health
+  run succeeded at 15:39:41. The aborted state and all C2 failure markers were
+  cleared; the heartbeat also succeeded at 15:39:33.
 
 **Remaining for B acceptance**
 
@@ -267,14 +274,9 @@ point-in-time inventory; refresh it before maintenance.
 - Identify the current auxiliary Home Assistant listeners and document the
   requirements for its privileged/host-network configuration. Bounded Docker
   log rotation is deployed and verified.
-- Review and resolve the post-reboot NVMe error-log counter discrepancy without
-  suppressing the monitor. Then complete and verify the maintenance window.
-  Review the router's remaining exposure and the Home Assistant
-  listener/privilege requirements before closing Section B.
-
-Section B has a documented live audit and a verified log-rotation deployment,
-but its acceptance criteria remain open until the unresolved network/container
-items are documented and the post-migration maintenance follow-up is complete.
+Section B has a documented live audit, verified bounded logs, and completed
+post-reboot maintenance. Its acceptance criteria remain open until the
+unresolved network and Home Assistant container requirements are documented.
 
 ### C. Monitoring and actionable alerts
 
@@ -349,11 +351,17 @@ signals are deployed. The owner confirmed the heartbeat's five-minute period
 and seven-minute grace, and email and ntfy Down/Up delivery passed on a separate
 temporary check. On 9 November the shared ping key and Management API tooling
 were deployed; all six C2 checks were Up with advancing ping counts after the
-cutover. The five-signal failure/recovery and phone-alert behavior has not been
-accepted, so C2 remains open. The API credential was confirmed to expose
-read-write fields; an API write was not forced during deployment. See the
+cutover. At 15:39 SAST the NVMe probe, maintenance completion, full health run,
+and heartbeat succeeded, and all six C2 check-ins were accepted. The
+five-signal failure/recovery and phone-alert behavior has not been accepted, so
+C2 remains open. The screenshot shared in this task exposed project Ping URLs;
+the owner plans to rotate the shared key and update the root-owned host
+credential at `/etc/home-server-monitoring/healthchecks-ping-key`, then verify
+all six check-ins again. See the
 [notification migration and operations plan](../ops/home-server/ntfy-migration-plan.md)
-for state policy, credential handling, rollback, and remaining acceptance.
+for state policy, credential handling, rollback, and remaining acceptance. The
+API credential was confirmed to expose read-write fields; an API write was not
+forced during deployment.
 
 ### D. Controlled maintenance and updates
 

@@ -444,22 +444,26 @@ replacement route and its acceptance gates.
 
 After the 14:30 SAST kernel update reboot, the NVMe probe reported
 `nvme_error_log_entries_increased`: the live error-log counter was 13,566
-versus the reviewed baseline of 13,565. A read-only SMART query passed overall
+versus the recorded baseline of 13,565. A read-only SMART query passed overall
 with critical warning 0, spare 100%, 3% used, media errors 0, and unsafe
 shutdowns 62. The newest error-log record reports `Invalid Field in Command`;
-its source and timing remain unknown. Keep the storage alert visible and do not
-raise the baseline to silence it. Review the evidence in the
-[Section B plan](section-b-plan.md) before any baseline change.
+its source and timing remain unknown, but the count was stable on later probes
+and the current-boot kernel journal had no matching NVMe error. After reviewing
+this evidence, the owner approved reconciling the baseline to 13,566. The
+previous live file is preserved at
+`/etc/home-server-monitoring/nvme-baseline.json.pre-section-b-20261109T153800`.
+The probe and health checks passed afterward. Future counter increases still
+require review; the monitor remains enabled.
 
 The post-reboot Home Assistant backup monitor initially failed because systemd
 had no current-boot service-exit timestamp, despite the 06:17 SAST backup having
 completed successfully before reboot. A fresh encrypted backup was verified
 to R2 at 14:57 SAST; the subsequent health run reported only the storage issue
 and cleared the backup failure state. The maintenance window was marked
-aborted at 15:05 SAST because the NVMe counter discrepancy still fails the
-post-check; its state remains visible until recovery. The 15:09 health run
-reported storage and maintenance failures, while the backup signal remained
-clear.
+aborted at 15:05 SAST while the NVMe probe failed. After the approved baseline
+reconciliation, the probe passed at 15:39:18, maintenance completion succeeded
+at 15:39:28, and the health run passed at 15:39:41. All C2 failure markers were
+cleared; the heartbeat also succeeded at 15:39:33.
 
 ### Install map
 

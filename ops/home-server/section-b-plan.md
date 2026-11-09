@@ -8,14 +8,13 @@ prior host Compose file is preserved at
 `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`. Ubuntu updates
 were installed and the server rebooted at 14:30 SAST. The collector and Home
 Assistant recovered; a new encrypted Home Assistant backup passed its R2
-round-trip check at 14:57 SAST, clearing the backup health failure. The
-post-reboot NVMe probe still reports one new error-log entry over the recorded
-baseline, so storage monitoring remains failed pending review. The maintenance
-window was marked aborted at 15:05 SAST after the required post-checks could not
-pass; its state remains visible until recovery. The 15:09 health check reported
-storage and maintenance failures while the backup signal remained clear. The
-collector remained running with zero restarts. No firewall, Tailscale policy,
-router setting, or NVMe baseline was changed.
+round-trip check at 14:57 SAST, clearing the backup health failure. The owner
+reviewed and approved reconciling the NVMe error-log baseline from 13,565 to
+13,566 for one stable `Invalid Field in Command` entry. The previous root-owned
+baseline is preserved on the host. The probe, maintenance completion, and full
+C2 health run passed at 15:39 SAST; the aborted maintenance state was cleared
+and all monitor pings were accepted. No firewall, Tailscale policy, or router
+setting changed. The collector remained running with zero restarts.
 
 ## Outcome
 
@@ -158,9 +157,16 @@ At 14:55 SAST, the sanitized NVMe probe state reported
 critical warning 0, spare 100% (10% threshold), 3% used, media errors 0, and
 unsafe shutdowns 62. The error-log counter was 13,566 versus the recorded
 13,565 baseline; the newest entry reports `Invalid Field in Command`. Its
-source and timing are not established. The monitor correctly remains failed;
-do not raise the baseline to silence this new entry. See the C2 baseline review
-instruction in [the host runbook](README.md).
+source and timing are not established, and no matching NVMe error appeared in
+the current-boot kernel journal. The counter remained stable at 13,566 across
+subsequent probes. After reviewing this evidence, the owner approved
+reconciling the baseline to 13,566. The previous live file was preserved at
+`/etc/home-server-monitoring/nvme-baseline.json.pre-section-b-20261109T153800`
+(SHA-256 `2b0e4a682eab28c210ee6ad4309c6e064e0f2049e005330f9cdf801795f6967b`).
+The deployed baseline matches the tracked example (SHA-256
+`5eeab965c327470cbb6c26903a7d49bcd9269cbc0d34ab039a9dc195739ed288`). Future
+counter increases still require review; this one-time reconciliation does not
+disable the probe.
 
 The daily Home Assistant backup had already succeeded at 06:17 SAST before the
 reboot, but systemd had no current-boot exit timestamp, which made the C2 backup
@@ -170,19 +176,20 @@ encrypted backup service was run at 14:57. It uploaded and read back
 `homeassistant-20261109T125735Z.tar.gz.age`; the service exited successfully
 and recorded its current-boot timestamp. The next health run at 14:58:30
 reported only the storage failure, and the backup failure state cleared. The
-WD mount and `Fotos` partial metadata remained unchanged. Do not mark
-maintenance complete until the NVMe counter discrepancy is reviewed and all
-required post-reboot checks pass. The maintenance window was marked aborted at
-15:05 SAST; the 15:09 health check reported both storage and maintenance
-failures, with the backup signal clear. The aborted state remains visible until
-recovery.
+WD mount and `Fotos` partial metadata remained unchanged. The maintenance
+window had been marked aborted at 15:05 SAST. After the approved baseline
+reconciliation, the NVMe probe succeeded at 15:39:18,
+`home-server-maintenance-complete.service` succeeded at 15:39:28, and the full
+health run succeeded at 15:39:41. The maintenance state and all C2 failure
+markers were removed; heartbeat also succeeded at 15:39:33. The WD mount and
+`Fotos` partial metadata remained unchanged.
 
-`wd-household-expand.service` remains in systemd's failed state from
-2026-11-07, when `resize2fs` requested a filesystem check. The current WD mount
-is ext4 at its full recorded capacity, and the storage notes record later
-post-expansion checks. Do not rerun that historical unit; reconcile it before
-any future WD maintenance. See the [storage record](../../docs/home-server-storage.md)
-for the failure and later verification evidence.
+`wd-household-expand.service` had a failed run on 2026-11-07, when `resize2fs`
+requested a filesystem check. After the 2026-11-09 reboot, its current systemd
+state is inactive/success; the historical failure remains in the journal. Do
+not rerun that unit; reconcile it before any future WD maintenance. See the
+[storage record](../../docs/home-server-storage.md) for the failure and later
+post-expansion verification evidence.
 
 ## Work sequence
 
@@ -212,15 +219,14 @@ for the failure and later verification evidence.
    `/opt/homeassistant/compose.yaml.pre-section-b-20261109T140927`. Docker
    reports the limits; the application and tailnet Serve route returned HTTP
    200. Do not truncate existing logs manually.
-4. **Patching and reboot (executed; post-checks open).** The reviewed package
+4. **Patching and reboot (executed and verified).** The reviewed package
    transaction and reboot completed on 2026-11-09 after the documented media,
-   backup, storage, and power gates passed. The Home Assistant R2 backup check
-   recovered after a new verified backup. The NVMe error-log counter is one
-   above its recorded baseline; follow the runbook's review gate and do not
-   change the baseline to suppress it. Do not restart the historical failed WD
-   expansion unit. Once the counter discrepancy is reviewed and all post-reboot
-   checks pass, start a new maintenance window and complete its checks. Preserve
-   the collector's identity and spool.
+   backup, storage, and power gates passed. A new verified Home Assistant R2
+   backup restored the backup check. After owner-approved reconciliation of the
+   one stable NVMe error-log entry, the probe and C2 health checks passed and the
+   maintenance window completed. Future counter increases require review. Do
+   not restart the historical failed WD expansion unit. Preserve the collector's
+   identity and spool.
 
 ## Acceptance
 
