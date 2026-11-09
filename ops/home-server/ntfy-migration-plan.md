@@ -120,11 +120,12 @@ only initially.
 
 ## Credentials and data handling
 
-- Store the heartbeat ping URL in a root-owned credential file and inject it
-  only into `home-server-heartbeat.service` using systemd `LoadCredential`.
-- Store the five health ping URLs separately and inject them only into
-  `home-server-health.service` during phase two. Never place ping URLs in Git,
-  command-line arguments, unit literals, process output, or logs.
+- Store the shared project ping key in a root-owned credential file and inject
+  it into the heartbeat and health services using systemd `LoadCredential`.
+  Keep the separate read-write API key root-only and out of those services.
+  Retain the prior per-check URL credentials for rollback until retired.
+  Never place keys or full ping URLs in Git, command-line arguments, unit
+  literals, process output, or logs.
 - Use a random ntfy.sh topic and share it only with the owner's phone and the
   Healthchecks.io integration. Anyone who learns it may read or publish to it;
   do not treat the topic as server-side access control.
@@ -220,7 +221,18 @@ email fallback, and phone delivery pass acceptance.
 - [Healthchecks.io plan limits](https://healthchecks.io/pricing/)
 - [Healthchecks.io feature comparison showing ntfy integration](https://healthchecks.io/docs/healthchecks_sentry_comparison/)
 
-## Shared ping key and Management API (prepared; not deployed)
+## Shared ping key and Management API (deployed)
+
+**Deployment (2026-11-09):** PR #93 merged as
+`94d7a336694ecdade210f8c60c9a28b1afd2bb1b` and was installed on the Lenovo.
+The migration guard matched the shared key to all six previous credentials and
+confirmed unique project checks. The Management API returned read-write key
+fields; both services completed successfully and their six check ping counts
+advanced. Previous script and units are retained under
+`/opt/home-server-monitoring/healthchecks-rollback.ENcRtfGO`, and the six
+previous URL credential files remain available for rollback. The WD backup
+configuration was not changed. API writes and phone Down/Up alerts were not
+forced during deployment.
 
 The monitor units use one root-owned project ping key, injected with systemd
 `LoadCredential`. Public slugs live in code. The assembled ping URL still

@@ -23,6 +23,12 @@ health run succeeded. See the [migration plan](ntfy-migration-plan.md#phase-2-re
 for the deployment record and remaining acceptance. C2 is not complete until
 the five advancing pings and failure/recovery and phone alerts are accepted.
 
+On 2026-11-09 the heartbeat and five health signals switched to a shared
+root-owned project ping key. A separate root-only Management API key enables
+sanitized check management; both services and all six API check-ins succeeded
+after cutover. The [deployment record](ntfy-migration-plan.md#shared-ping-key-and-management-api-deployed)
+includes rollback and the current sudo access requirement.
+
 ## Current monitoring deployment status
 
 The C1 record below describes its original deployment with SMART disabled.
@@ -56,7 +62,7 @@ service units, and Python environment are installed; the health, heartbeat,
 NVMe, and kernel timers are enabled. The independent heartbeat now sends to the
 `home-server-heartbeat` Healthchecks.io check every five minutes. A real ping
 from the Lenovo was confirmed, and the ping URL is stored outside Git in the
-root-owned `/etc/home-server-monitoring/healthchecks-heartbeat-url` credential.
+root-owned project ping key credential.
 The owner confirms the production check uses a five-minute period and
 seven-minute grace, matching the timer. The separate `My First Check` test
 demonstrated email and ntfy Down/Up delivery on the iPhone with Wi-Fi disabled;
@@ -430,13 +436,14 @@ replacement route and its acceptance gates.
 | `monitoring/sysusers.d/home-server-monitoring.conf` | `/etc/sysusers.d/home-server-monitoring.conf` | root:root 0644 |
 | `monitoring/tmpfiles.d/home-server-monitoring.conf` | `/etc/tmpfiles.d/home-server-monitoring.conf` | root:root 0644 |
 | `monitoring/systemd/*.service` and `*.timer` | `/etc/systemd/system/` | root:root 0644 |
-| Healthchecks heartbeat URL (provisioned outside Git) | `/etc/home-server-monitoring/healthchecks-heartbeat-url` | root:root 0600; loaded only by the heartbeat service |
+| Healthchecks project ping key (provisioned outside Git) | `/etc/home-server-monitoring/healthchecks-ping-key` | root:root 0600; loaded only by the health and heartbeat services |
+| Healthchecks Management API key (provisioned outside Git) | `/etc/home-server-monitoring/healthchecks-management-api-key` | root:root 0600; used only for management |
 | Python venv and maintenance state | `/opt/home-server-monitoring/venv`, `/var/lib/home-server-monitoring-c2/` | root-owned venv; monitoring user state, 0750 |
 | sanitized probe results | `/run/home-server-monitoring/{nvme-health,kernel-health}.json` | root:home-server-monitoring 0640 |
 
 The existing Sentry DSN remains at `/etc/home-collector/sentry_dsn` for
 application and collector reporting. The heartbeat and health services load
-their separate Healthchecks credentials through systemd; never put URLs in Git
+the shared Healthchecks ping credential through systemd; never put URLs in Git
 or logs. Keep Sentry application-error and collector alerting intact; see
 [ntfy-migration-plan.md](ntfy-migration-plan.md) for acceptance steps.
 
