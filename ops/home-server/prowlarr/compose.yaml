@@ -1,0 +1,34 @@
+services:
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr@sha256:431d7efebcef466e56adaa40a7a2fa2b0e85159a037b8bf465eaadbf0cf5bedf
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Africa/Johannesburg
+    ports:
+      - "127.0.0.1:9696:9696"
+    volumes:
+      - type: bind
+        source: /var/lib/prowlarr
+        target: /config
+        bind:
+          create_host_path: false
+    networks:
+      - arr
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --show-error, http://127.0.0.1:9696/ping]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+networks:
+  arr:
+    external: true
+    name: media-arr_default

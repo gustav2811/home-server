@@ -8,8 +8,11 @@ subtitle pilot.
 The containers share the default Compose bridge so Bazarr can reach the
 other applications by service name and query subtitle providers over HTTPS.
 Each UI is published on host loopback. App state lives under
-`/var/lib/media-arr` on the SSD. The media bind mounts target only the
-existing Movies and Shows library roots. The apps use UID/GID 1000.
+`/var/lib/media-arr` on the SSD. Radarr and Sonarr mount `/srv/home-storage/household` at `/media`, preserving
+their existing library paths and allowing a future `/media/downloads`
+directory on the same filesystem for hardlink imports. Bazarr mounts the
+two library roots. The apps use UID/GID 1000. See the [Prowlarr runbook](../prowlarr/README.md)
+for indexer sync on the same Docker network.
 
 ## Validate from the checkout
 
@@ -62,7 +65,8 @@ ssh -N -o ExitOnForwardFailure=yes \
   -o HostName=home-server.tail26188d.ts.net -o HostKeyAlias=192.168.10.78 \
   -L 127.0.0.1:8989:127.0.0.1:8989 \
   -L 127.0.0.1:7878:127.0.0.1:7878 \
-  -L 127.0.0.1:6767:127.0.0.1:6767 home-server
+  -L 127.0.0.1:6767:127.0.0.1:6767 \
+  -L 127.0.0.1:9696:127.0.0.1:9696 home-server
 ```
 
 Open [Sonarr](http://127.0.0.1:8989), [Radarr](http://127.0.0.1:7878) and

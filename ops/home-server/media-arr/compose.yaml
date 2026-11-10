@@ -22,8 +22,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/home-storage/household/series/Library
-        target: /media/series/Library
+        source: /srv/home-storage/household
+        target: /media
         bind:
           create_host_path: false
 
@@ -39,8 +39,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/home-storage/household/movies/Library
-        target: /media/movies/Library
+        source: /srv/home-storage/household
+        target: /media
         bind:
           create_host_path: false
 
