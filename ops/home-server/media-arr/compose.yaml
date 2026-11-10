@@ -1,0 +1,67 @@
+name: media-arr
+
+x-app: &app
+  platform: linux/amd64
+  environment:
+    PUID: "1000"
+    PGID: "1000"
+    TZ: Africa/Johannesburg
+    UMASK: "022"
+  restart: "no"  # systemd gates startup on the WD mount.
+
+services:
+  sonarr:
+    <<: *app
+    image: lscr.io/linuxserver/sonarr@sha256:b5f192993722f6e97b561c3ee3536cf42190db770db30e2723cc1117da093374
+    ports:
+      - "127.0.0.1:8989:8989"
+    volumes:
+      - type: bind
+        source: /var/lib/media-arr/sonarr
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/series/Library
+        target: /media/series/Library
+        bind:
+          create_host_path: false
+
+  radarr:
+    <<: *app
+    image: lscr.io/linuxserver/radarr@sha256:90fc402fd050506460369cf263feb1193888ebd06cbf5fa665e9a247f9c02b83
+    ports:
+      - "127.0.0.1:7878:7878"
+    volumes:
+      - type: bind
+        source: /var/lib/media-arr/radarr
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/movies/Library
+        target: /media/movies/Library
+        bind:
+          create_host_path: false
+
+  bazarr:
+    <<: *app
+    image: lscr.io/linuxserver/bazarr@sha256:5730b1bccef8e0b2b12f8ea704c85195a400824afc3ecaa8e1e66dc09200fdd8
+    ports:
+      - "127.0.0.1:6767:6767"
+    volumes:
+      - type: bind
+        source: /var/lib/media-arr/bazarr
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/series/Library
+        target: /media/series/Library
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/movies/Library
+        target: /media/movies/Library
+        bind:
+          create_host_path: false

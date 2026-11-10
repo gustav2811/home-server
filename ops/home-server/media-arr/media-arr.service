@@ -1,0 +1,17 @@
+[Unit]
+Description=Sonarr, Radarr and Bazarr
+BindsTo=docker.service srv-home\x2dstorage.mount
+After=docker.service srv-home\x2dstorage.mount
+PartOf=docker.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/mountpoint -q /srv/home-storage
+ExecStart=/usr/bin/docker compose --file /opt/media-arr/compose.yaml up --pull never --abort-on-container-exit --no-color
+ExecStop=/usr/bin/docker compose --file /opt/media-arr/compose.yaml stop --timeout 30
+Restart=always
+RestartSec=10s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target
