@@ -70,6 +70,68 @@ Open [Sonarr](http://127.0.0.1:8989), [Radarr](http://127.0.0.1:7878) and
 setup. Enter the OpenSubtitles.com credentials directly in Bazarr.
 Private tailnet URLs are the long-term access plan.
 
+## Configure the apps after deployment
+
+1. Enable Forms login in all three apps. In Sonarr and Radarr, set
+   **Authentication Required** to **Enabled**. For **Allowed Hosts**, use
+   `127.0.0.1,localhost,sonarr` in Sonarr and
+   `127.0.0.1,localhost,radarr` in Radarr. Test each login in a fresh browser
+   session. Keep passwords and API keys out of Git.
+2. Leave video renaming and metadata writers off. Use Library Import to
+   register existing files in place under `/media/series/Library` in Sonarr
+   and `/media/movies/Library` in Radarr. Review title and year matches.
+   Leave the titles unmonitored during this phase to avoid automatic grabs
+   or upgrades when download infrastructure is added later.
+3. In Bazarr's library settings, connect to `sonarr:8989` and `radarr:7878`
+   over HTTP using the API keys from each app. Leave path mappings empty
+   because the paths match inside the containers. Keep the monitored-only
+   sync and download filters off so Bazarr covers these titles.
+4. In Bazarr, use an **English** profile with full subtitles even for English
+   audio. Set it as the default for new movies and series and assign it
+   manually to titles that synced before the default was enabled. Save
+   subtitles alongside the video with language codes in the filenames.
+   Count suitable embedded English tracks, leave the fallback for unlabelled
+   embedded tracks unset, and leave automatic upgrades off during rollout.
+5. Enable **OpenSubtitles.com** under Bazarr's Providers and enter the account
+   credentials in the UI. A `DownloadLimitExceeded` status means the provider
+   quota was reached. Let Bazarr retry at the displayed time. Resetting
+   Bazarr's provider status does not reset the provider's quota. Check
+   **History** for downloads and **Wanted** for gaps.
+6. On the viewer's Jellyfin profile, prefer **English** and use **Always play
+   subtitles**. Keep **Secondary Subtitles** off for single-track playback.
+   Jellyfin can pick up the sidecar on a library scan. The Bazarr Jellyfin
+   integration was left disabled during rollout.
+
+## Rollout record
+
+On 10 November 2026, the stack was deployed from `master` at `71849c1`.
+The installed Compose file, tmpfiles declaration and systemd unit matched
+the committed files. All three admin pages returned HTTP 200 through SSH
+forwarding over the tailnet, the systemd unit was enabled at boot, and
+Jellyfin's health endpoint responded successfully.
+
+Bazarr showed both library connections **LIVE**. The initial library import
+recorded **7 series and 160 episode files** in Sonarr and **62 movies with
+files** in Radarr. The owner confirmed all titles were unmonitored after
+the import. Bazarr showed English coverage for all five existing
+*The Rings of Power* episode files. Bazarr also logged an English download
+for *Forrest Gump* at **91.11%**, and the owner confirmed Jellyfin could play
+the external track after sorting out its display. After the full import,
+Bazarr showed **142 Wanted** at the time of the screenshot and an
+OpenSubtitles quota pause with a retry in about six hours. Backlog completion
+and a backup restore test are still pending.
+
+## Recover a Bazarr login
+
+For a Forms login lockout, follow the
+[Bazarr password reset procedure](https://wiki.bazarr.media/Troubleshooting/FAQ/#how-do-i-reset-my-password).
+On the Lenovo, make a private backup of
+`/var/lib/media-arr/bazarr/config/config.yaml`, set only `auth.type` to
+`null`, and run `sudo -n systemctl restart media-arr.service`. This
+briefly restarts all three apps. Open Bazarr through the SSH tunnel,
+enable Forms login with a new password, and verify it in a fresh private
+window. Keep the config and its backup on the server.
+
 ## Stop and recover
 
 Run `sudo -n systemctl disable --now media-arr.service` to stop the
