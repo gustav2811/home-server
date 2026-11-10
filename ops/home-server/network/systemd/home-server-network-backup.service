@@ -18,7 +18,8 @@ ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
 ProtectKernelLogs=true
-RestrictSUIDSGID=true
+# GNU tar needs normal file metadata operations while archiving the mounted
+# service state; this backup-only unit omits RestrictSUIDSGID for that reason.
 RestrictRealtime=true
 RestrictNamespaces=true
 RestrictAddressFamilies=AF_UNIX
