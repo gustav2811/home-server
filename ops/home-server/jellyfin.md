@@ -1,0 +1,69 @@
+# Jellyfin on home-server
+
+Jellyfin 12.4.0 was deployed on the Lenovo on 9 November 2026 as a
+separate Docker Compose project. The owner verified Safari playback at home,
+including subtitles, and verified Tailscale access from a mobile hotspot.
+The HTTPS health endpoint responded on 10 November 2026.
+
+| Component | Deployment |
+| --- | --- |
+| Compose file | `/opt/jellyfin/compose.yaml` |
+| Image | `ghcr.io/jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771` |
+| Persistent state | `/var/lib/jellyfin/config` mounted at `/config` on the internal SSD |
+| Cache | `/var/lib/jellyfin/cache` mounted at `/cache` on the internal SSD |
+| Home access | [Jellyfin on the LAN](http://192.168.10.78:8096/), Docker bound to `192.168.10.78:8096` |
+| Away access | [Jellyfin over Tailscale](https://home-server.tail26188d.ts.net:8444/), private HTTPS Serve on TCP 8444 forwarding to the second Docker binding, `127.0.0.1:8096` |
+| Movies mount | `/srv/home-storage/household/movies` → `/media/movies`, read-only |
+| Shows mount | `/srv/home-storage/household/series` → `/media/series`, read-only |
+| Transcoding | Intel VA-API on `/dev/dri/renderD128`, with host render group 991 passed to the container; a forced Safari transcode produced frames with the hardware encoder |
+
+The container runs as UID/GID 1000 and uses `restart: unless-stopped`.
+Jellyfin uses local user accounts. Tailscale controls access to the private
+HTTPS endpoint. Each viewer can have a separate non-admin account with access
+to Movies and Shows and independent watch history and subtitle preferences.
+
+## Libraries and artwork
+
+The existing movie files are under `/media/movies/Library`. Configure the
+Shows library root as `/media/series/Library` so each show directory sits
+directly below the root. Scanning its parent misidentified the intermediate
+`Library` directory as a single series.
+
+MediUX artwork is stored alongside the videos as `poster.jpg` or
+`poster.png` for movies, shows and seasons, and `<episode filename
+stem>-thumb.<extension>` for episodes. The installed batches cover four
+Harry Potter films, three Hobbit films, three Star Wars prequels, all four
+Avengers films, and the Tintin and Last Ship series and seasons on disk.
+Tintin also has 21 episode thumbnails, with the first episode's artwork
+used when one file spans two episodes. Its Specials poster was skipped
+because there is no Specials folder.
+
+Scan the affected library after adding artwork. If the old image persists,
+refresh metadata with **Replace existing images** for the affected item.
+Artwork file installation was verified and the owner confirmed the new
+artwork displays in Jellyfin.
+
+## Operations
+
+From the Mac, use the repo's existing SSH and non-interactive sudo procedure.
+Confirm the WD filesystem is mounted before recreating Jellyfin. The
+Compose media bind mounts have `create_host_path: false`.
+
+```bash
+ssh home-server 'findmnt --mountpoint /srv/home-storage'
+ssh home-server 'sudo -n docker compose -f /opt/jellyfin/compose.yaml ps'
+ssh home-server 'tailscale serve status'
+curl -fsS http://192.168.10.78:8096/health
+curl -fsS https://home-server.tail26188d.ts.net:8444/health
+```
+
+If restoring just the Jellyfin Serve route, use
+`sudo -n tailscale serve --bg --https=8444 http://127.0.0.1:8096`.
+Other ports on the node serve other applications.
+
+## Deferred work
+- Confirm whether Jellyfin's persistent configuration and database are
+  covered by backups, then test restore coverage. Protect the WD media
+  separately from the service state.
+- Verify startup ordering and recovery with the WD media mount after a reboot.
+- Live TV and torrents are parked.

@@ -25,7 +25,7 @@ to identify it.
 ```
 
 The household movie and series collections are organised in `movies/Library`
-and `series/Library`; Jellyfin has not yet been configured. On 2026-11-07
+and `series/Library`. The deployed [Jellyfin runbook](../ops/home-server/jellyfin.md) records how they are served. On 2026-11-07
 `incoming`, `movies`, `personal-videos`, `photos`, and `series` were made
 writable by `gustav`; `app-data` and `backups` remain root-owned pending
 service-specific access decisions. A copy and checksum comparison of the old

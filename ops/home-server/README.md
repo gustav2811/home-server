@@ -119,7 +119,7 @@ future edits to the app-level operations files before updating this baseline.
 | Service | Current role and boundary |
 | --- | --- |
 | Home Assistant container | Image `ghcr.io/home-assistant/home-assistant:stable`; host network; unprivileged with all capabilities dropped except `NET_ADMIN` and `NET_RAW`; restart unless-stopped; `/config` writable and `/run/dbus` read-only; local port 8123 guarded by UFW and nftables. Docker `json-file` logs are bounded at 10 MiB × 3. After the 2026-11-09 capability rollout, see the [Section B plan](section-b-plan.md) for the image digest, previous Compose backup, and live checks. |
-| Jellyfin container | Observed healthy on 2026-11-09 at 19:10 SAST; Compose file `/opt/jellyfin/compose.yaml`; TCP 8096 is published on the LAN interface only. The movies and series mounts from `/srv/home-storage` are read-only. This was observed during Section B and left unchanged. |
+| Jellyfin | Compose on the Lenovo with read-only media mounts, LAN access and private Tailscale HTTPS. See the [Jellyfin runbook](jellyfin.md). |
 | Tapo collector container | Digest-pinned GHCR image; linux/amd64; UID/GID 10001; read-only container root; no published ports; restart unless-stopped; persistent spool mounted from /var/lib/home-collector |
 | home-collector-diagnostics.service | Read-only observer on 127.0.0.1:8765; reads a bounded status snapshot from /run/home-collector/diagnostics |
 | homeassistant-firewall.service | Loads the Home Assistant nftables rule at boot |
