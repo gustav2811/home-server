@@ -65,3 +65,26 @@ services:
         target: /media/movies/Library
         bind:
           create_host_path: false
+
+  qbittorrent:
+    <<: *app
+    image: lscr.io/linuxserver/qbittorrent@sha256:c848051844a2e2c34e557cafe74f548fe46b3fa27560e3af95904c3a51284b2b
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Africa/Johannesburg
+      UMASK: "022"
+      WEBUI_PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - type: bind
+        source: /var/lib/media-arr/qbittorrent
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/downloads
+        target: /media/downloads
+        bind:
+          create_host_path: false

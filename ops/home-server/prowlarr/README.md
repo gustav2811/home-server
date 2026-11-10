@@ -19,7 +19,9 @@ ssh -N -L 9696:127.0.0.1:9696 \
 
 To add a public torrent indexer, use **Indexers → Add Indexer** and filter for **Torrent** and **Public**. Choose a built-in integration, test it, and save it. Prowlarr connects to Radarr and Sonarr with **Add and Remove Only** sync. It uses each application's configured categories to decide where to send a new indexer. Private torrent trackers and Usenet indexers use the same catalog and app connections.
 
-The initial deployment left indexer selection to the operator. Internet Archive, LimeTorrents, The Pirate Bay, and YTS were subsequently enabled in the UI. Interactive searches returned results in both Radarr and Sonarr. qBittorrent setup is pending.
+The initial deployment left indexer selection to the operator. Internet Archive, LimeTorrents, The Pirate Bay, and YTS were subsequently enabled in the UI. Interactive searches returned results in both Radarr and Sonarr.
+
+Radarr and Sonarr send approved grabs to qBittorrent. See the [media stack runbook](../media-arr/README.md#configure-qbittorrent-and-the-download-clients) for download categories and import verification.
 
 For Forms login, set **Allowed Hosts** to `127.0.0.1,localhost,prowlarr` so both the SSH tunnel and the Docker service URL work. Use **Indexers → Test All Indexers** to check provider connectivity. If an indexer is unavailable, test it individually and check **System → Events** for the cause.
 

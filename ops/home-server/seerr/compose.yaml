@@ -1,0 +1,42 @@
+name: seerr
+
+services:
+  seerr:
+    # Seerr v3.5.1, Linux AMD64 manifest.
+    image: ghcr.io/seerr-team/seerr@sha256:2636191726a315dbd75228537f7be74b2fa7498998bb22e37b5b5c8756018fba
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    environment:
+      TZ: Africa/Johannesburg
+      LOG_LEVEL: info
+    ports:
+      - "127.0.0.1:5055:5055"
+    volumes:
+      - type: bind
+        source: /var/lib/seerr
+        target: /app/config
+        bind:
+          create_host_path: false
+    networks:
+      - arr
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: [CMD, wget, --no-verbose, --tries=1, --spider, http://127.0.0.1:5055/api/v1/settings/public]
+      start_period: 20s
+      timeout: 3s
+      interval: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  arr:
+    external: true
+    name: media-arr_default

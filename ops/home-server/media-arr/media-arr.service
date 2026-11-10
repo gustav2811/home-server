@@ -1,5 +1,5 @@
 [Unit]
-Description=Sonarr, Radarr and Bazarr
+Description=Sonarr, Radarr, Bazarr and qBittorrent
 BindsTo=docker.service srv-home\x2dstorage.mount
 After=docker.service srv-home\x2dstorage.mount
 PartOf=docker.service

@@ -11,13 +11,17 @@ running Lenovo during baseline capture.
 
 ## Observed routes
 
+Jellyfin and Seerr were verified on 2026-11-10.
+
 | Tailnet listener | Backend | Purpose |
 | --- | --- | --- |
 | HTTPS 443 at home-server.tail26188d.ts.net, path / | http://127.0.0.1:8123 | Home Assistant |
 | HTTPS 8443 at home-server.tail26188d.ts.net, path / | http://127.0.0.1:8090 | Beszel Hub |
+| HTTPS 8444 at home-server.tail26188d.ts.net, path / | http://127.0.0.1:8096 | Jellyfin |
+| HTTPS 8445 at home-server.tail26188d.ts.net, path / | http://127.0.0.1:5055 | Seerr |
 | TCP 8766 at home-server.tail26188d.ts.net | tcp://127.0.0.1:8765 | Read-only collector diagnostics |
 
-The observed Serve status showed all three routes as tailnet-only. The
+The observed Serve status showed all five routes as tailnet-only. The
 collector container publishes no host ports. Home Assistant uses host
 networking, so its local port is separately restricted by UFW and the captured
 nftables service/rule. The active Serve proxy does not prove Home Assistant's
@@ -76,10 +80,12 @@ Do not infer the absence of other public exposure from these checks alone.
 
 Enroll and authorize the replacement as a new Tailscale node first. Do not copy
 the old node's Tailscale state or credentials. Confirm the local services are
-listening, preserve the tailnet access policy, and then configure the three routes:
+listening, preserve the tailnet access policy, and then configure these routes. Complete the Seerr owner setup before enabling its listener.
 
     tailscale serve --bg --https=443 http://127.0.0.1:8123
     tailscale serve --bg --https=8443 http://127.0.0.1:8090
+    tailscale serve --bg --https=8444 http://127.0.0.1:8096
+    tailscale serve --bg --https=8445 http://127.0.0.1:5055
     tailscale serve --bg --tcp=8766 tcp://127.0.0.1:8765
 
 Review the result with tailscale serve status and verify access from an

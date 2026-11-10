@@ -1,0 +1,10 @@
+services:
+  beszel-agent:
+    volumes:
+      - type: bind
+        source: /var/lib/home-server-monitoring/beszel-disks
+        target: /extra-filesystems
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rslave

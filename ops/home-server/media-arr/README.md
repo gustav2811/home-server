@@ -1,6 +1,6 @@
 # Media management stack
 
-The Compose project contains Sonarr, Radarr and Bazarr. The images are
+The Compose project contains Sonarr, Radarr, Bazarr and qBittorrent. The images are
 upstream LinuxServer stable releases pinned to their Linux AMD64 manifest
 digests. The [rollout plan](../media-arr-plan.md) covers the library and
 subtitle pilot.
@@ -9,8 +9,8 @@ The containers share the default Compose bridge so Bazarr can reach the
 other applications by service name and query subtitle providers over HTTPS.
 Each UI is published on host loopback. App state lives under
 `/var/lib/media-arr` on the SSD. Radarr and Sonarr mount `/srv/home-storage/household` at `/media`, preserving
-their existing library paths and allowing a future `/media/downloads`
-directory on the same filesystem for hardlink imports. Bazarr mounts the
+their existing library paths. qBittorrent mounts the WD downloads directory
+at `/media/downloads` for hardlink imports. Bazarr mounts the
 two library roots. The apps use UID/GID 1000. See the [Prowlarr runbook](../prowlarr/README.md)
 for indexer sync on the same Docker network.
 
@@ -35,6 +35,12 @@ SYSTEMD_UNIT_PATH=/run/systemd/generator: systemd-analyze verify ./media-arr.ser
 sudo -n install -d -m 0755 /opt/media-arr
 sudo -n install -m 0644 media-arr.conf /etc/tmpfiles.d/media-arr.conf
 sudo -n systemd-tmpfiles --create /etc/tmpfiles.d/media-arr.conf
+sudo -n install -d -o 1000 -g 1000 -m 0775 \
+  /srv/home-storage/household/downloads \
+  /srv/home-storage/household/downloads/incomplete \
+  /srv/home-storage/household/downloads/complete \
+  /srv/home-storage/household/downloads/complete/movies \
+  /srv/home-storage/household/downloads/complete/tv
 sudo -n install -m 0644 compose.yaml /opt/media-arr/compose.yaml
 sudo -n install -m 0644 media-arr.service /etc/systemd/system/media-arr.service
 sudo -n docker compose -f /opt/media-arr/compose.yaml pull
@@ -46,13 +52,13 @@ Use systemd for start, stop and restart. Its mount dependency and explicit
 mountpoint check gate startup, and it stops the project when the mount
 unit stops. Docker's container restart policy is disabled so the daemon
 cannot bypass the mount gate after a reboot. If a container exits, Compose
-stops the project and systemd restarts all three together. This keeps each
+stops the project and systemd restarts all four together. This keeps each
 restart behind the same mount check.
 
 ```sh
 systemctl status media-arr.service --no-pager
 sudo -n docker compose -f /opt/media-arr/compose.yaml ps
-ss -lnt '( sport = :8989 or sport = :7878 or sport = :6767 )'
+ss -lnt '( sport = :8989 or sport = :7878 or sport = :6767 or sport = :8080 )'
 curl -fsS http://127.0.0.1:8096/health
 ```
 
@@ -66,6 +72,7 @@ ssh -N -o ExitOnForwardFailure=yes \
   -L 127.0.0.1:8989:127.0.0.1:8989 \
   -L 127.0.0.1:7878:127.0.0.1:7878 \
   -L 127.0.0.1:6767:127.0.0.1:6767 \
+  -L 127.0.0.1:8080:127.0.0.1:8080 \
   -L 127.0.0.1:9696:127.0.0.1:9696 home-server
 ```
 
@@ -84,8 +91,7 @@ Private tailnet URLs are the long-term access plan.
 2. Leave video renaming and metadata writers off. Use Library Import to
    register existing files in place under `/media/series/Library` in Sonarr
    and `/media/movies/Library` in Radarr. Review title and year matches.
-   Leave the titles unmonitored during this phase to avoid automatic grabs
-   or upgrades when download infrastructure is added later.
+   Keep existing titles unmonitored until you want automatic grabs or upgrades.
 3. In Bazarr's library settings, connect to `sonarr:8989` and `radarr:7878`
    over HTTP using the API keys from each app. Leave path mappings empty
    because the paths match inside the containers. Keep the monitored-only
@@ -132,7 +138,7 @@ For a Forms login lockout, follow the
 On the Lenovo, make a private backup of
 `/var/lib/media-arr/bazarr/config/config.yaml`, set only `auth.type` to
 `null`, and run `sudo -n systemctl restart media-arr.service`. This
-briefly restarts all three apps. Open Bazarr through the SSH tunnel,
+briefly restarts all four apps. Open Bazarr through the SSH tunnel,
 enable Forms login with a new password, and verify it in a fresh private
 window. Keep the config and its backup on the server.
 
@@ -143,3 +149,97 @@ project and disable boot startup. Configs and subtitles persist. Take
 app-consistent backups of the private config directories with the service
 stopped before upgrading the image digests. Restore into an isolated
 project and verify the restored app databases before relying on the backup.
+
+
+## Configure qBittorrent and the download clients
+
+The Web UI binds to Lenovo loopback. Use the SSH tunnel above and open
+[qBittorrent](http://127.0.0.1:8080/) as `admin`. The bootstrap script generates
+a password and stores it on the Lenovo at
+`/var/lib/media-arr/qbittorrent-webui.password` with mode `0600` and root
+ownership. Retrieve it privately from the host when signing in. Back up
+the password file together with the private qBittorrent state.
+
+After restoring or creating the Radarr and Sonarr library roots and starting
+the stack, run the repository script on the Lenovo from the staged directory.
+
+```sh
+sudo -n python3 connect-qbittorrent.py --apply
+sudo -n python3 connect-qbittorrent.py
+```
+
+The second invocation verifies the live configuration. Both clients use
+`qbittorrent:8080` on `media-arr_default` with authentication and matching
+container paths. No remote path mapping is needed. Both Arr apps use
+completed download handling and hardlinks. Client-side removal is disabled
+so an imported torrent can keep seeding.
+
+| Category | Completed downloads | Library root |
+| --- | --- | --- |
+| `radarr` | `/media/downloads/complete/movies` | `/media/movies/Library` |
+| `sonarr` | `/media/downloads/complete/tv` | `/media/series/Library` |
+
+qBittorrent uses automatic torrent management and stages unfinished files in
+`/media/downloads/incomplete`. Only the Web UI port is published, on loopback.
+Peer traffic uses the container network's outbound connectivity.
+
+### Deployment and verification on 10 November 2026
+
+The Lenovo was accessed over Tailscale SSH. Before changing the stack,
+the running Compose and mount-gate files matched `baac16d` and
+`media-arr_default` contained Radarr, Sonarr, Bazarr and Prowlarr.
+The qBittorrent deployment reused that network and systemd mount gate.
+The documented tunnel returned HTTP 200 for the login page and HTTP 403
+for an unauthenticated API request. The deployed Compose SHA-256 matched
+the repository manifest.
+
+Both Arr clients passed their connection tests with their own category.
+All three containers created and removed write probes as UID/GID
+`1000:1000` in their download paths. Radarr and Sonarr also wrote to their
+existing library roots. All tested paths reported filesystem device `2049`.
+
+The Radarr test used [Blender’s Big Buck Bunny](https://studio.blender.org/projects/big-buck-bunny/)
+via [Blender Video’s 480p torrent](https://video.blender.org/lazy-static/torrents/77166af9-af41-4a40-8e9b-28eb48418c28-480.torrent).
+The test title was added unmonitored and the torrent was submitted directly
+to qBittorrent with category `radarr`. A temporary per-torrent speed cap made
+the incomplete file observable before completion. The download moved to
+`complete/movies` and Radarr recorded a completed-download import for the
+same torrent hash. Both files reported device `2049`, inode `75629196`, and
+link count `2`. qBittorrent retained the completed source in upload mode
+(`stalledUP`, waiting for peers), with zero uploaded bytes at verification.
+Jellyfin was healthy. Its container decoded a 10-second sample of the
+imported H.264 video and AAC audio without errors, and the owner confirmed
+playback in Jellyfin.
+
+A follow-up Sonarr test grabbed *The Rings of Power* S01E06, “Udûn,”
+from Interactive Search. qBittorrent downloaded it under category
+`sonarr`, and Sonarr imported it into the existing series library. The
+completed file under `complete/tv` and the library file both reported device
+`2049`, inode `75629200`, and link count `2`. Bazarr found embedded English
+subtitles for the imported episode. The subsequent monitored search
+imported the full Season 2 pack. S01E07 was still fetching torrent metadata
+at the last check, and all eight Season 3 episodes were monitored.
+
+### Roll back qBittorrent
+
+The deployment backup is `/var/backups/media-arr-qbittorrent.thtm88fq`.
+It contains the previous manifests and an app-consistent private archive
+of Radarr and Sonarr state. Remove the qBittorrent client from each Arr app
+before stopping the project. Restore the previous manifests on the Lenovo.
+
+```sh
+set -eu
+backup=/var/backups/media-arr-qbittorrent.thtm88fq
+sudo -n systemctl stop media-arr.service
+sudo -n docker compose -f /opt/media-arr/compose.yaml rm -f qbittorrent
+sudo -n install -m 0644 "$backup/compose.yaml" /opt/media-arr/compose.yaml
+sudo -n install -m 0644 "$backup/media-arr.conf" /etc/tmpfiles.d/media-arr.conf
+sudo -n install -m 0644 "$backup/media-arr.service" /etc/systemd/system/media-arr.service
+sudo -n systemctl daemon-reload
+sudo -n systemctl start media-arr.service
+sudo -n docker compose -f /opt/media-arr/compose.yaml ps
+```
+
+Keep the downloads and application state for recovery. Restore the full Arr
+archive only if needed, with the stack stopped. It predates the deployment
+and restoring it would also rewind later Arr changes.

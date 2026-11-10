@@ -43,6 +43,12 @@ refresh metadata with **Replace existing images** for the affected item.
 Artwork file installation was verified and the owner confirmed the new
 artwork displays in Jellyfin.
 
+The Rings of Power (TVDB 367506) uses [willtong93's MediUX set 22457](https://mediux.pro/sets/22457).
+The batch added a series poster and backdrop, Season 1 and 2 posters
+(including both existing Season 1 folder spellings), and thumbnails for
+the 15 episodes present at the time. The S01E07 thumbnail and Specials
+poster can be applied when their matching video and folder exist.
+
 ## Operations
 
 From the Mac, use the repo's existing SSH and non-interactive sudo procedure.
@@ -66,4 +72,4 @@ Other ports on the node serve other applications.
   covered by backups, then test restore coverage. Protect the WD media
   separately from the service state.
 - Verify startup ordering and recovery with the WD media mount after a reboot.
-- Live TV and torrents are parked.
+- Live TV is deferred. Torrent imports are documented in the [media stack runbook](media-arr/README.md).

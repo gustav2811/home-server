@@ -1,0 +1,15 @@
+[Unit]
+Description=Expose the WD capacity probe to Beszel
+BindsTo=srv-home\x2dstorage.mount
+After=srv-home\x2dstorage.mount
+Before=docker.service
+ConditionPathIsMountPoint=/srv/home-storage
+
+[Mount]
+What=/srv/home-storage/.beszel
+Where=/var/lib/home-server-monitoring/beszel-disks/sda1__WD
+Type=none
+Options=bind,ro
+
+[Install]
+WantedBy=srv-home\x2dstorage.mount

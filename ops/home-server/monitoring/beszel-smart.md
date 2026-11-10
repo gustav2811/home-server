@@ -100,3 +100,5 @@ To roll back, restore the preserved Compose file and recreate only
 Hub and collector remain healthy. Preserve all data and credentials. Snapshot
 files are not independent backups. A read-only mount of the WD for the agent
 is intentionally not part of this change.
+
+WD filesystem capacity was added separately. See [WD usage in Beszel](beszel-wd-usage.md).
