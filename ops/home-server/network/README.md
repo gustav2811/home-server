@@ -9,11 +9,35 @@ remote access path.
 
 ## Current state and deployment gate
 
-The source package is tracked in this directory and
-`ops/home-server/monitoring/network_health.py`. The merged release is staged
-under `/home/gustav/home-server-network-stage/5cfc56f` on the Lenovo; services
-are not installed or started. The repository's pre-deployment procedure
-requires a reviewed PR before privileged production commands.
+The stack is deployed and running on the Lenovo as of 2026-11-10. The network
+package came from merged commit `5cfc56f` (PR #98), the firewall hardening from
+`36f64f6` (PR #99), and the encrypted-backup unit fix from `1b56b81` (PR #100).
+Running images are pinned to AdGuard Home
+`docker.io/adguard/adguardhome@sha256:e2e1b48c832f7705be915873f95de0d5114de573736441d7f2923a8a6293027c`
+and Caddy
+`docker.io/library/caddy@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee`.
+
+The owner completed AdGuard first-run setup. Its listeners are DNS TCP/UDP
+`192.168.10.78:53` and admin UI `127.0.0.1:13000`; Cloudflare DoH is the sole
+upstream with bootstrap resolvers `1.1.1.1` and `1.0.0.1`. DHCP and private
+reverse DNS are disabled. The stock AdGuard DNS filter is enabled, query-log
+retention is 24 hours, IPv4 blocking mode is `null_ip`, and the probe rule and
+both `home.arpa` rewrites are configured. Direct Lenovo probes for public DNS
+over UDP and TCP, the blocked probe name, and both rewrites succeeded.
+
+The `home-server-network` Healthchecks monitor is configured for a 300-second
+period and grace with the existing ntfy channel. Its five-minute systemd timer
+is enabled and the probe is reporting Up. The initial encrypted recovery point
+was created on 2026-11-10; its root-only copy and exported copy have matching
+SHA-256 checksums. Pulling it to the owner's Mac, decrypt verification, and the
+isolated restore drill remain pending. The public Caddy root certificate was
+exported to the Mac and its SHA-256 fingerprint matched; Mac trust enrollment
+and home-LAN HTTPS acceptance remain pending.
+
+The seven-day Mac DNS pilot has not started. The router's DHCP DNS remains
+`192.168.10.1`; household DNS cutover has not occurred. Keep the router
+unchanged until the owner completes the pilot, rollback, reboot, and restore
+checks below.
 
 On 2026-11-09, the authenticated Cudy WR1300 V4.0 router (firmware
 `2.5.41-20261014-101624`) showed DHCP enabled for `192.168.10.10` through
