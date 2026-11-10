@@ -28,12 +28,12 @@ API keys, admin authentication state and subtitle provider credentials.
 set -eu
 mountpoint -q /srv/home-storage
 sudo -n docker compose -f compose.yaml config --quiet
+SYSTEMD_UNIT_PATH=/run/systemd/generator: systemd-analyze verify ./media-arr.service
 sudo -n install -d -m 0755 /opt/media-arr
 sudo -n install -m 0644 media-arr.conf /etc/tmpfiles.d/media-arr.conf
 sudo -n systemd-tmpfiles --create /etc/tmpfiles.d/media-arr.conf
 sudo -n install -m 0644 compose.yaml /opt/media-arr/compose.yaml
 sudo -n install -m 0644 media-arr.service /etc/systemd/system/media-arr.service
-sudo -n systemd-analyze verify /etc/systemd/system/media-arr.service
 sudo -n docker compose -f /opt/media-arr/compose.yaml pull
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable --now media-arr.service
