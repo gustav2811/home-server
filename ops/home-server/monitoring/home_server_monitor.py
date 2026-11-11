@@ -273,6 +273,22 @@ def homeassistant_check(backup_active: bool) -> list[str]:
     return []
 
 
+def media_application_checks() -> list[str]:
+    failures = []
+    for name, port, path in (
+        ("jellyfin", 8096, "/health"),
+        ("sonarr", 8989, "/ping"),
+        ("radarr", 7878, "/ping"),
+    ):
+        try:
+            status, _ = local_get(port, path, 1024)
+        except CheckFailure:
+            status = None
+        if status != 200:
+            failures.append(f"{name}_unavailable")
+    return failures
+
+
 def root_free_space_failure(statvfs: Any, min_free_percent: int | None = None, min_free_bytes: int | None = None) -> bool:
     total = int(statvfs.f_blocks) * int(statvfs.f_frsize)
     available = int(statvfs.f_bavail) * int(statvfs.f_frsize)
@@ -628,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args == ["check"]:
         results = perform_health_checks()
+        results["home-server-applications"].extend(media_application_checks())
         ok = True
         state_dir = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/home-server-monitoring-c2"))
         for slug in MONITORS:

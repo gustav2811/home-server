@@ -69,6 +69,21 @@ class CollectorStatusTests(unittest.TestCase):
 
 
 class HostChecksTests(unittest.TestCase):
+    def test_periodic_applications_signal_reports_media_outages(self) -> None:
+        def get(port: int, path: str, limit: int) -> tuple[int, bytes]:
+            self.assertEqual((path, limit), ("/health" if port == 8096 else "/ping", 1024))
+            if port == 8096:
+                raise monitor.CheckFailure("local_service_unavailable")
+            return (503 if port == 8989 else 200), b""
+
+        results = {slug: [] for slug in monitor.MONITORS}
+        with patch.object(monitor, "local_get", side_effect=get), patch.object(
+            monitor, "perform_health_checks", return_value=results
+        ), patch.object(monitor, "report_health_signal", return_value=True) as report:
+            self.assertEqual(monitor.main(["check"]), 0)
+        alerts = {call.args[0]: call.args[1] for call in report.call_args_list}
+        self.assertEqual(alerts["home-server-applications"], ["jellyfin_unavailable", "sonarr_unavailable"])
+
     def test_root_filesystem_threshold_uses_available_blocks(self) -> None:
         # A 100 GiB root with 21 GiB available clears both default gates.
         statvfs = type("Stat", (), {"f_blocks": 100, "f_bavail": 21, "f_frsize": monitor.GIB})()
