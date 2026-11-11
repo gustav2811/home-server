@@ -118,14 +118,14 @@ future edits to the app-level operations files before updating this baseline.
 
 | Service | Current role and boundary |
 | --- | --- |
-| Home Assistant container | Image `ghcr.io/home-assistant/home-assistant:stable`; host network; unprivileged with all capabilities dropped except `NET_ADMIN` and `NET_RAW`; restart unless-stopped; `/config` writable and `/run/dbus` read-only; local port 8123 guarded by UFW and nftables. Docker `json-file` logs are bounded at 10 MiB × 3. After the 2026-11-09 capability rollout, see the [Section B plan](section-b-plan.md) for the image digest, previous Compose backup, and live checks. |
+| Home Assistant container | Digest-pinned image; host networking with `NET_ADMIN` and `NET_RAW` after dropping all default capabilities; restart unless-stopped; config mounted from `/opt/homeassistant/config`; port 8123 guarded by UFW and nftables. Docker readiness checks the local API and `json-file` logs rotate at `10m` × 3. See the [11 November rollout record](../../docs/home-server-maintenance-audit-2026-11-11.md#deployment-record). |
 | Jellyfin | Compose on the Lenovo with read-only media mounts, LAN access and private Tailscale HTTPS. See the [Jellyfin runbook](jellyfin.md). |
 | Sonarr, Radarr and Bazarr | Separate Compose project for cataloguing existing media and adding English subtitles. See the [media management runbook](media-arr/README.md). |
 | Tapo collector container | Digest-pinned GHCR image; linux/amd64; UID/GID 10001; read-only container root; no published ports; restart unless-stopped; persistent spool mounted from /var/lib/home-collector |
 | home-collector-diagnostics.service | Read-only observer on 127.0.0.1:8765; reads a bounded status snapshot from /run/home-collector/diagnostics |
 | homeassistant-firewall.service | Loads the Home Assistant nftables rule at boot |
-| home-server-network.service | Not yet deployed. Planned AdGuard Home and Caddy project, gated on reviewed source and a LAN address reservation |
-| home-server-network-firewall.service | Not yet deployed. Planned isolated nftables table for LAN DNS/HTTPS and the loopback-only first-run UI |
+| home-server-network.service | Active AdGuard Home and Caddy Compose project with LAN DNS and HTTPS and loopback-only readiness checks |
+| home-server-network-firewall.service | Loads the isolated nftables table for LAN DNS/HTTPS and the loopback-only first-run UI |
 | home-collector-time-sync.timer | Runs about every 60 seconds and records host NTP status |
 | home-collector-watchdog.timer | Runs about every 60 seconds; restarts only an unhealthy collector loop, with a three-per-hour limit and maintenance marker |
 | home-collector-backup.timer | Daily at 06:00 Africa/Johannesburg with up to 300 seconds randomized delay |
@@ -139,11 +139,9 @@ workflow and record its successful run and published digest.
 
 The running Home Assistant image was version 2026.10.4, with repo digest
 ghcr.io/home-assistant/home-assistant@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133.
-The host Compose file uses the mutable stable tag. This baseline keeps stable
-as its default but allows HOMEASSISTANT_IMAGE to pin a tested digest; the
-replacement-host example pins the version used for the verified 2026-11-04
-restore. For a different recovery point, confirm and test its matching Core
-version before starting it.
+The host Compose file defaults to this verified digest. `HOMEASSISTANT_IMAGE`
+can select a different tested digest for a reviewed rollout. For a different
+recovery point, confirm and test its matching Core version before starting it.
 
 ## Persistent data and configuration
 
@@ -175,10 +173,8 @@ services.
 
 The AdGuard Home and Caddy package, pilot, recovery, router cutover and
 rollback, monitoring, and update procedure are tracked in
-[network services](network/README.md). This package is not live. Its PR must be
-reviewed before privileged deployment. The current DHCP address is not
-reserved yet. Existing Home Assistant/collector services and Tailscale Serve
-routes stay outside this project.
+[network services](network/README.md). AdGuard Home and Caddy are running.
+Router DHCP cutover and its LAN acceptance checks remain separate.
 
 ## Cloudflare R2 budget and retention (A2)
 

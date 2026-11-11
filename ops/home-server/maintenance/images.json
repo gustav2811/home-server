@@ -1,0 +1,62 @@
+[
+  {
+    "name": "Home Assistant",
+    "deployed": "ghcr.io/home-assistant/home-assistant@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133",
+    "candidate": "ghcr.io/home-assistant/home-assistant:stable"
+  },
+  {
+    "name": "AdGuard Home",
+    "deployed": "docker.io/adguard/adguardhome@sha256:e2e1b48c832f7705be915873f95de0d5114de573736441d7f2923a8a6293027c",
+    "candidate": "docker.io/adguard/adguardhome:latest"
+  },
+  {
+    "name": "Caddy",
+    "deployed": "docker.io/library/caddy@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee",
+    "candidate": "docker.io/library/caddy:2-alpine"
+  },
+  {
+    "name": "Beszel Hub",
+    "deployed": "docker.io/henrygd/beszel@sha256:8514a69d9bbbcb74f371a3205561ee231fc0289739cea64e8131f341d695b770",
+    "candidate": "docker.io/henrygd/beszel:latest"
+  },
+  {
+    "name": "Beszel agent",
+    "deployed": "docker.io/henrygd/beszel-agent@sha256:cb6868012964d7a68debaa2c84bb72285e5f08531e81f506bd4c493bf052e41c",
+    "candidate": "docker.io/henrygd/beszel-agent:latest"
+  },
+  {
+    "name": "Jellyfin",
+    "deployed": "ghcr.io/jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771",
+    "candidate": "ghcr.io/jellyfin/jellyfin:latest"
+  },
+  {
+    "name": "Sonarr",
+    "deployed": "lscr.io/linuxserver/sonarr@sha256:b5f192993722f6e97b561c3ee3536cf42190db770db30e2723cc1117da093374",
+    "candidate": "lscr.io/linuxserver/sonarr:latest"
+  },
+  {
+    "name": "Radarr",
+    "deployed": "lscr.io/linuxserver/radarr@sha256:90fc402fd050506460369cf263feb1193888ebd06cbf5fa665e9a247f9c02b83",
+    "candidate": "lscr.io/linuxserver/radarr:latest"
+  },
+  {
+    "name": "Bazarr",
+    "deployed": "lscr.io/linuxserver/bazarr@sha256:5730b1bccef8e0b2b12f8ea704c85195a400824afc3ecaa8e1e66dc09200fdd8",
+    "candidate": "lscr.io/linuxserver/bazarr:latest"
+  },
+  {
+    "name": "qBittorrent",
+    "deployed": "lscr.io/linuxserver/qbittorrent@sha256:c848051844a2e2c34e557cafe74f548fe46b3fa27560e3af95904c3a51284b2b",
+    "candidate": "lscr.io/linuxserver/qbittorrent:latest"
+  },
+  {
+    "name": "Prowlarr",
+    "deployed": "lscr.io/linuxserver/prowlarr@sha256:431d7efebcef466e56adaa40a7a2fa2b0e85159a037b8bf465eaadbf0cf5bedf",
+    "candidate": "lscr.io/linuxserver/prowlarr:latest"
+  },
+  {
+    "name": "Seerr",
+    "deployed": "ghcr.io/seerr-team/seerr@sha256:2636191726a315dbd75228537f7be74b2fa7498998bb22e37b5b5c8756018fba",
+    "candidate": "ghcr.io/seerr-team/seerr:latest"
+  }
+]

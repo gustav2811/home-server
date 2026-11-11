@@ -2,6 +2,8 @@
 
 This is a product map for improving the Lenovo home server over time. It groups work into sections that can be implemented independently; it is intentionally not an installation spec or a record of every live setting.
 
+The [11 November maintenance record](home-server-maintenance-audit-2026-11-11.md#deployment-record) records the live media, networking, monitoring and image review rollout.
+
 ## Product direction
 
 Make the existing Ubuntu server dependable, recoverable, observable, and straightforward to maintain without turning it into a full-time infrastructure project. Preserve working Home Assistant and telemetry services, and add services only when there is a real household use for them.

@@ -62,6 +62,23 @@ ss -lnt '( sport = :8989 or sport = :7878 or sport = :6767 or sport = :8080 )'
 curl -fsS http://127.0.0.1:8096/health
 ```
 
+## Apply the health and logging update
+
+The staged probes require HTTP 200 on Sonarr and Radarr's `/ping` and on the
+Bazarr and qBittorrent UI roots. The UI probes check web availability. An
+unhealthy status is visible in Docker and Beszel. Process exits continue to
+trigger the existing systemd restart policy. Docker keeps up to three 10 MB
+log files per service.
+
+In a maintenance window, confirm app-consistent backups and an isolated
+restore of the media configuration. From the staged directory on the Lenovo,
+validate `compose.yaml` and save a root-only copy of the deployed manifest
+before replacing it. Run `sudo -n systemctl restart media-arr.service` to
+recreate the four containers. Check `docker compose ps` for four healthy
+services, verify Prowlarr and Seerr are still attached to `media-arr_default`,
+and verify existing downloads and imports. To roll back, restore the saved
+manifest and restart `media-arr.service` again.
+
 ## Initial admin access
 
 From your Mac, open the temporary tunnels over the tailnet.

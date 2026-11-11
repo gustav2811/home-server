@@ -67,6 +67,46 @@ If restoring just the Jellyfin Serve route, use
 `sudo -n tailscale serve --bg --https=8444 http://127.0.0.1:8096`.
 Other ports on the node serve other applications.
 
+## Mount-aware startup migration
+
+The [staged Compose manifest](jellyfin/compose.yaml) keeps the deployed image,
+bindings and state paths. The [systemd unit](jellyfin/jellyfin.service) owns
+startup and stops Jellyfin when the mount unit stops. It checks that exactly
+one filesystem is mounted at `/srv/home-storage` and that its UUID and type
+match the WD. After reconnecting the drive, verify the mount and start
+Jellyfin through systemd.
+
+In a maintenance window, verify the Jellyfin configuration backup and an
+isolated restore first. Run these commands on the Lenovo from the staged
+`jellyfin/` directory. Record the printed rollback directory.
+
+```bash
+set -eu
+sudo -n systemctl start home-server-maintenance-preflight.service
+sudo -n docker compose -f compose.yaml config --quiet
+SYSTEMD_UNIT_PATH=/run/systemd/generator: systemd-analyze verify ./jellyfin.service
+findmnt --mountpoint /srv/home-storage
+rollback=$(sudo -n mktemp -d /var/backups/jellyfin-compose.XXXXXXXX)
+printf 'Rollback directory %s\n' "$rollback"
+sudo -n install -m 0600 /opt/jellyfin/compose.yaml "$rollback/compose.yaml"
+sudo -n docker compose -f /opt/jellyfin/compose.yaml stop
+sudo -n install -m 0644 compose.yaml /opt/jellyfin/compose.yaml
+sudo -n install -m 0644 jellyfin.service /etc/systemd/system/jellyfin.service
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable --now jellyfin.service
+```
+
+Confirm the systemd unit is active and Compose reports Jellyfin healthy.
+Verify the LAN and Tailscale paths, direct playback and a hardware transcode.
+During a supervised missing-drive test, verify Jellyfin stays stopped when the
+WD is absent, then verify startup and playback after restoring the mount.
+
+To roll back, disable and stop `jellyfin.service`, remove the installed unit,
+and reload systemd. Restore `/opt/jellyfin/compose.yaml` from the recorded
+rollback directory. With the WD verified and mounted, run
+`sudo -n docker compose -f /opt/jellyfin/compose.yaml up -d --pull never`.
+Repeat the health and playback checks.
+
 ## Deferred work
 - Confirm whether Jellyfin's persistent configuration and database are
   covered by backups, then test restore coverage. Protect the WD media

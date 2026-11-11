@@ -29,8 +29,8 @@ The `home-server-network` Healthchecks monitor is configured for a 300-second
 period and grace with the existing ntfy channel. Its five-minute systemd timer
 is enabled and the probe is reporting Up. The initial encrypted recovery point
 was created on 2026-11-10; its root-only copy and exported copy have matching
-SHA-256 checksums. Pulling it to the owner's Mac, decrypt verification, and the
-isolated restore drill remain pending. The public Caddy root certificate was
+SHA-256 checksums. A fresh recovery point created on 11 November was copied to the Mac,
+decrypted and validated in isolation. The public Caddy root certificate was
 exported to the Mac and its SHA-256 fingerprint matched; Mac trust enrollment
 and home-LAN HTTPS acceptance remain pending.
 
@@ -53,6 +53,8 @@ A read-only SSH check on 2026-11-09 confirmed `/usr/bin/dig`, `/usr/bin/age`,
 `/usr/sbin/nft`, Docker Compose 5.7.0, and `/usr/bin/openssl` are available on
 the Lenovo. systemd-networkd is active, and the host resolver is still
 `192.168.10.1`.
+
+See the [11 November maintenance record](../../../docs/home-server-maintenance-audit-2026-11-11.md#deployment-record) for current health checks and rollback paths.
 
 ## Network and service design
 
@@ -163,7 +165,7 @@ Tailscale Serve, or WD mounts for this deployment.
    internal CA root fingerprint on the Lenovo with
    `openssl x509 -in /var/lib/home-server-network/caddy/data/caddy/pki/authorities/local/root.crt -noout -fingerprint -sha256`.
    Copy only the public root to the existing readable exports directory with
-   `sudo -n docker cp home-server-caddy:/data/caddy/pki/authorities/local/root.crt /var/lib/home-server-network/exports/caddy-root.crt`,
+   `sudo -n docker compose -f /opt/home-server-network/compose.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt /var/lib/home-server-network/exports/caddy-root.crt`,
    then run `sudo -n chown root:root /var/lib/home-server-network/exports/caddy-root.crt`
    and `sudo -n chmod 0644 /var/lib/home-server-network/exports/caddy-root.crt`.
    Fetch it on the Mac with
@@ -226,6 +228,12 @@ Lenovo outage requires the documented router rollback. Do not add router
 forwards, Tailscale Funnel, AdGuard DHCP, or Tailnet DNS settings.
 
 ## Monitoring, backups, and updates
+
+Caddy's Docker health check uses a loopback-only HTTP listener at
+`127.0.0.1:8181/healthz`. The LAN client check exercises the two TLS virtual
+hosts and their backends with the trusted internal CA. AdGuard's Docker
+probe resolves the local Home Assistant name. Its external DNS check covers
+upstream resolution, filtering and local rewrites.
 
 The dedicated `home-server-network-health.timer` runs every five minutes. Its
 check queries AdGuard directly at `192.168.10.78` for public A records over

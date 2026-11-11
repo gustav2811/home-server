@@ -1,0 +1,18 @@
+[Unit]
+Description=Jellyfin media server
+Wants=network-online.target
+BindsTo=docker.service srv-home\x2dstorage.mount
+After=network-online.target docker.service srv-home\x2dstorage.mount
+PartOf=docker.service
+
+[Service]
+Type=exec
+ExecStartPre=:/bin/sh -ec 'test "$(/usr/bin/findmnt --noheadings --raw --output UUID,FSTYPE --mountpoint /srv/home-storage)" = "237acf70-f474-4a5e-af5e-da1e7bf9fed6 ext4"'
+ExecStart=/usr/bin/docker compose --file /opt/jellyfin/compose.yaml up --pull never --abort-on-container-exit --no-color
+ExecStop=/usr/bin/docker compose --file /opt/jellyfin/compose.yaml stop --timeout 30
+Restart=always
+RestartSec=10s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+name: jellyfin
+
+services:
+  jellyfin:
+    image: ghcr.io/jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+    user: "1000:1000"
+    group_add:
+      - "991"
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    restart: "no"  # systemd gates startup on the WD mount.
+    ports:
+      - "192.168.10.78:8096:8096"
+      - "127.0.0.1:8096:8096"
+    volumes:
+      - /var/lib/jellyfin/config:/config
+      - /var/lib/jellyfin/cache:/cache
+      - type: bind
+        source: /srv/home-storage/household/movies
+        target: /media/movies
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/series
+        target: /media/series
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local

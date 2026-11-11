@@ -245,3 +245,12 @@ live preflight refused maintenance because the updated backup writer had
 yet to produce its first verified timestamp. Confirm the next successful
 scheduled backup, repeat preflight, and record a supervised reboot and
 external alert acceptance when a reboot is required.
+
+On 11 November 2026, maintenance preflight passed after the verified Home
+Assistant backup marker was available. The image review inventory expanded
+to 12 upstream channels in [images.json](images.json). A read-only registry
+comparison completed for every channel. Home Assistant and Bazarr had newer
+candidates for review. Home Assistant was recreated using its existing image
+digest. Tapo collector releases remain tracked through the repository's
+published GHCR workflow. The next weekly report remains 15 November at
+07:00 SAST.

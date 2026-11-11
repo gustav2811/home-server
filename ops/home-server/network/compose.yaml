@@ -5,7 +5,6 @@ services:
     # AdGuard Home v0.107.80, official multi-architecture image index.
     image: docker.io/adguard/adguardhome@sha256:e2e1b48c832f7705be915873f95de0d5114de573736441d7f2923a8a6293027c
     platform: linux/amd64
-    container_name: home-server-adguard-home
     network_mode: host
     restart: unless-stopped
     cap_drop:
@@ -22,6 +21,12 @@ services:
       - /var/lib/home-server-network/adguard/work:/opt/adguardhome/work
     mem_limit: 256m
     cpus: "0.50"
+    healthcheck:
+      test: [CMD, nslookup, -type=A, ha.home.arpa, 192.168.10.78]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options:
@@ -32,7 +37,6 @@ services:
     # Caddy 2.11.9 Alpine, official multi-architecture image index.
     image: docker.io/library/caddy@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
     platform: linux/amd64
-    container_name: home-server-caddy
     network_mode: host
     restart: unless-stopped
     user: "1000:1000"
@@ -51,6 +55,12 @@ services:
       - /var/lib/home-server-network/caddy/config:/config
     mem_limit: 128m
     cpus: "0.25"
+    healthcheck:
+      test: [CMD, wget, -q, -T, "3", -O, /dev/null, http://127.0.0.1:8181/healthz]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options:

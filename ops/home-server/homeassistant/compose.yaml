@@ -1,10 +1,10 @@
+name: homeassistant
+
 services:
   homeassistant:
-    container_name: homeassistant
-    image: ${HOMEASSISTANT_IMAGE:-ghcr.io/home-assistant/home-assistant:stable}
+    image: ${HOMEASSISTANT_IMAGE:-ghcr.io/home-assistant/home-assistant@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133}
     restart: unless-stopped
     network_mode: host
-    privileged: false
     cap_drop:
       - ALL
     cap_add:
@@ -16,6 +16,20 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          from http.client import HTTPConnection;
+          conn = HTTPConnection('127.0.0.1', 8123, timeout=3);
+          conn.request('GET', '/api/');
+          raise SystemExit(conn.getresponse().status not in (200, 401))
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     environment:
       TZ: Africa/Johannesburg
     volumes:

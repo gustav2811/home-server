@@ -1,0 +1,21 @@
+[Unit]
+Description=Check Beszel metric freshness
+After=docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=15s
+ExecStart=/usr/bin/python3 /opt/home-server-monitoring/beszel_freshness.py
+User=root
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadOnlyPaths=/var/lib/home-server-monitoring/beszel/hub/data.db
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service

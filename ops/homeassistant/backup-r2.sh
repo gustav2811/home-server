@@ -5,7 +5,6 @@ umask 077
 readonly CONFIG_ROOT=/opt/homeassistant
 readonly BACKUP_DIR=/var/backups/homeassistant
 readonly VERIFICATION_DIR=/var/lib/homeassistant-backup
-readonly CONTAINER=homeassistant
 readonly REMOTE_ROOT=r2backup:home-collector-backups/homeassistant
 readonly ENV_FILE=/etc/home-collector/backup.env
 readonly DOCKER=/usr/bin/docker
@@ -32,7 +31,12 @@ install -d -o root -g root -m 0755 "$VERIFICATION_DIR"
 rm -f -- "$VERIFICATION_DIR/verified-at"
 sync -f "$VERIFICATION_DIR"
 
-running=$("$DOCKER" inspect --format '{{.State.Running}}' "$CONTAINER")
+container=$("$DOCKER" compose --file "$CONFIG_ROOT/compose.yaml" ps --quiet homeassistant)
+[[ "$container" =~ ^[a-f0-9]{64}$ ]] || {
+  echo 'Expected exactly one running Home Assistant Compose container; skipping backup' >&2
+  exit 1
+}
+running=$("$DOCKER" inspect --format '{{.State.Running}}' "$container")
 [[ "$running" == true ]] || {
   echo 'Home Assistant is not running; skipping backup' >&2
   exit 1
@@ -48,7 +52,7 @@ stopped=0
 cleanup() {
   local result=$?
   if [[ "$stopped" == 1 ]]; then
-    if "$DOCKER" start "$CONTAINER" >/dev/null; then
+    if "$DOCKER" start "$container" >/dev/null; then
       stopped=0
     else
       echo 'Failed to restart Home Assistant after backup' >&2
@@ -64,10 +68,10 @@ trap 'exit 143' TERM
 
 # Stop HA briefly so SQLite and .storage files share one consistent snapshot.
 stopped=1
-"$DOCKER" stop --time 60 "$CONTAINER" >/dev/null
+"$DOCKER" stop --time 60 "$container" >/dev/null
 "$TAR" -C "$CONFIG_ROOT" -czf - config \
   | "$AGE" --encrypt --recipient "$AGE_RECIPIENT" > "$tmp_file"
-"$DOCKER" start "$CONTAINER" >/dev/null
+"$DOCKER" start "$container" >/dev/null
 
 ready=0
 for _ in {1..60}; do

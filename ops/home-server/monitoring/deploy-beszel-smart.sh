@@ -4,6 +4,9 @@ set -euo pipefail
 stage=${1:?provide the staged, verified source directory}
 project=/opt/home-server-monitoring
 envfile=/etc/home-server-monitoring/monitoring.env
+agent_container() {
+  docker compose -p home-server-monitoring -f "$project/compose.yaml" --env-file "$envfile" ps -q beszel-agent
+}
 baseline=3b7d544e65911b75b82940593d46a63385f936cf5dcbc9e62b61f9149f293e85
 manifest_hash=9a17f78aa42de3d739f2bbdd16b35567dbeb4ba0b842dfdab07d7c554bab6de9
 test "$(id -u)" = 0
@@ -33,7 +36,8 @@ rollback() {
     if (( compose_changed )); then
       cp -a "$release/compose.yaml" "$project/compose.yaml"
       docker compose -p home-server-monitoring -f "$project/compose.yaml" --env-file "$envfile" up -d --no-deps beszel-agent || restored=0
-      if [ "$(docker inspect -f '{{.State.Running}}' home-server-beszel-agent 2>/dev/null || true)" != true ]; then
+      agent_id=$(agent_container || true)
+      if [ -z "$agent_id" ] || [ "$(docker inspect -f '{{.State.Running}}' "$agent_id" 2>/dev/null || true)" != true ]; then
         restored=0
       fi
     fi
@@ -82,6 +86,8 @@ install -o root -g root -m 0644 "$stage/compose.yaml" "$project/compose.yaml"
 compose_changed=1
 docker compose -p home-server-monitoring -f "$project/compose.yaml" --env-file "$envfile" config --quiet
 docker compose -p home-server-monitoring -f "$project/compose.yaml" --env-file "$envfile" up -d --no-deps beszel-agent
-test "$(docker inspect -f '{{.State.Running}}' home-server-beszel-agent)" = true
+agent_id=$(agent_container)
+test -n "$agent_id"
+test "$(docker inspect -f '{{.State.Running}}' "$agent_id")" = true
 printf 'Beszel agent recreated with read-only SMART snapshots; backup: %s\n' "$release"
 trap - EXIT

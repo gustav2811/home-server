@@ -69,6 +69,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(agent["environment"]["SMART_INTERVAL"], "10m")
         self.assertEqual(agent["environment"]["FILESYSTEM"], "/var/lib/beszel-agent")
         self.assertNotIn("ports", agent)
+        self.assertEqual(agent["healthcheck"]["test"], ["CMD", "/agent", "health"])
         self.assertNotIn("cap_add", agent)
         self.assertNotIn("privileged", agent)
         self.assertNotIn("devices", agent)

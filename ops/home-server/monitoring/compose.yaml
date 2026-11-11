@@ -5,7 +5,6 @@ services:
     # Beszel 0.21.1 multi-architecture image index digest.
     image: docker.io/henrygd/beszel@sha256:8514a69d9bbbcb74f371a3205561ee231fc0289739cea64e8131f341d695b770
     platform: linux/amd64
-    container_name: home-server-beszel-hub
     restart: unless-stopped
     ports:
       - "127.0.0.1:8090:8090"
@@ -42,7 +41,6 @@ services:
     # Beszel 0.21.1 multi-architecture image index digest.
     image: docker.io/henrygd/beszel-agent@sha256:cb6868012964d7a68debaa2c84bb72285e5f08531e81f506bd4c493bf052e41c
     platform: linux/amd64
-    container_name: home-server-beszel-agent
     restart: unless-stopped
     network_mode: host
     environment:
@@ -82,3 +80,9 @@ services:
       options:
         max-size: 5m
         max-file: "2"
+    healthcheck:
+      test: ["CMD", "/agent", "health"]
+      interval: 120s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

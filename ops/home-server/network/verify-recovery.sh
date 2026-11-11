@@ -64,7 +64,7 @@ done
   exit 1
 }
 
-"$docker_command" run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+"$docker_command" run --rm --network none --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
   --volume "$restore_dir/var/lib/home-server-network/adguard/conf:/opt/adguardhome/conf:ro" \
   --volume "$restore_dir/var/lib/home-server-network/adguard/work:/opt/adguardhome/work" \
   --entrypoint /opt/adguardhome/AdGuardHome "$adguard_image" \
@@ -82,9 +82,20 @@ done
 for hostname in ha.home.arpa beszel.home.arpa; do
   certificate="$caddy_data/caddy/certificates/local/$hostname/$hostname.crt"
   [[ -r "$certificate" ]] || { echo 'network_recovery_tls_certificate_missing' >&2; exit 1; }
-  /usr/bin/openssl verify -CAfile "$root_cert" -purpose sslserver "$certificate" >/dev/null
-  /usr/bin/openssl x509 -in "$certificate" -noout -ext subjectAltName \
-    | /usr/bin/grep -Fq "DNS:$hostname" || {
+  /usr/bin/openssl verify -CAfile "$root_cert" -untrusted "$certificate" \
+    -purpose sslserver "$certificate" >/dev/null
+  /usr/bin/openssl x509 -in "$certificate" -noout -text \
+    | /usr/bin/awk -v expected="DNS:$hostname" '
+        /X509v3 Subject Alternative Name:/ {
+          getline
+          count = split($0, names, ",")
+          for (i = 1; i <= count; i++) {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", names[i])
+            if (names[i] == expected) matched = 1
+          }
+        }
+        END { exit !matched }
+      ' || {
       echo 'network_recovery_tls_hostname_invalid' >&2
       exit 1
     }
