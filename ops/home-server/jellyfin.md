@@ -5,9 +5,18 @@ separate Docker Compose project. The owner verified Safari playback at home,
 including subtitles, and verified Tailscale access from a mobile hotspot.
 The HTTPS health endpoint responded on 10 November 2026.
 
+On 13 November 2026, a service restart hit a transient failure to bind the
+configured LAN address. Docker left the running container without a network
+endpoint or published ports. The container was recreated through
+`jellyfin.service` with the existing pinned image; the config, cache, and media
+mounts were preserved. Loopback, LAN, and Tailscale health checks returned
+HTTP 200, and the application monitor returned Up. The systemd unit now waits
+up to 60 seconds for the LAN address before starting Compose.
+
 | Component | Deployment |
 | --- | --- |
 | Compose file | `/opt/jellyfin/compose.yaml` |
+| LAN address startup guard | `/opt/jellyfin/wait-for-address.sh`; waits up to 60 seconds for `192.168.10.78` before Compose starts |
 | Image | `ghcr.io/jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771` |
 | Persistent state | `/var/lib/jellyfin/config` mounted at `/config` on the internal SSD |
 | Cache | `/var/lib/jellyfin/cache` mounted at `/cache` on the internal SSD |
@@ -53,7 +62,9 @@ poster can be applied when their matching video and folder exist.
 
 From the Mac, use the repo's existing SSH and non-interactive sudo procedure.
 Confirm the WD filesystem is mounted before recreating Jellyfin. The
-Compose media bind mounts have `create_host_path: false`.
+Compose media bind mounts have `create_host_path: false`. Systemd also waits
+for the fixed LAN address used by the Docker port bindings before starting the
+container.
 
 ```bash
 ssh home-server 'findmnt --mountpoint /srv/home-storage'
@@ -84,13 +95,19 @@ isolated restore first. Run these commands on the Lenovo from the staged
 set -eu
 sudo -n systemctl start home-server-maintenance-preflight.service
 sudo -n docker compose -f compose.yaml config --quiet
+sh -n wait-for-address.sh
 SYSTEMD_UNIT_PATH=/run/systemd/generator: systemd-analyze verify ./jellyfin.service
 findmnt --mountpoint /srv/home-storage
 rollback=$(sudo -n mktemp -d /var/backups/jellyfin-compose.XXXXXXXX)
 printf 'Rollback directory %s\n' "$rollback"
 sudo -n install -m 0600 /opt/jellyfin/compose.yaml "$rollback/compose.yaml"
+sudo -n install -m 0600 /etc/systemd/system/jellyfin.service "$rollback/jellyfin.service"
+if sudo -n test -f /opt/jellyfin/wait-for-address.sh; then
+  sudo -n install -m 0600 /opt/jellyfin/wait-for-address.sh "$rollback/wait-for-address.sh"
+fi
 sudo -n docker compose -f /opt/jellyfin/compose.yaml stop
 sudo -n install -m 0644 compose.yaml /opt/jellyfin/compose.yaml
+sudo -n install -m 0755 wait-for-address.sh /opt/jellyfin/wait-for-address.sh
 sudo -n install -m 0644 jellyfin.service /etc/systemd/system/jellyfin.service
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable --now jellyfin.service
@@ -101,11 +118,17 @@ Verify the LAN and Tailscale paths, direct playback and a hardware transcode.
 During a supervised missing-drive test, verify Jellyfin stays stopped when the
 WD is absent, then verify startup and playback after restoring the mount.
 
-To roll back, disable and stop `jellyfin.service`, remove the installed unit,
-and reload systemd. Restore `/opt/jellyfin/compose.yaml` from the recorded
-rollback directory. With the WD verified and mounted, run
+To roll back the initial systemd migration, disable and stop `jellyfin.service`,
+remove the installed unit, and reload systemd. Restore
+`/opt/jellyfin/compose.yaml` from the recorded rollback directory. With the WD
+verified and mounted, run
 `sudo -n docker compose -f /opt/jellyfin/compose.yaml up -d --pull never`.
 Repeat the health and playback checks.
+
+To roll back a later update to the systemd-managed deployment, stop
+`jellyfin.service`, restore its unit and any startup guard from the recorded
+rollback directory, restore Compose only if it changed, reload systemd, and
+start the service. Preserve the existing config, cache, and media bind mounts.
 
 ## Deferred work
 - Confirm whether Jellyfin's persistent configuration and database are

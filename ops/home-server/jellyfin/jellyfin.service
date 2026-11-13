@@ -8,6 +8,7 @@ PartOf=docker.service
 [Service]
 Type=exec
 ExecStartPre=:/bin/sh -ec 'test "$(/usr/bin/findmnt --noheadings --raw --output UUID,FSTYPE --mountpoint /srv/home-storage)" = "237acf70-f474-4a5e-af5e-da1e7bf9fed6 ext4"'
+ExecStartPre=/opt/jellyfin/wait-for-address.sh
 ExecStart=/usr/bin/docker compose --file /opt/jellyfin/compose.yaml up --pull never --abort-on-container-exit --no-color
 ExecStop=/usr/bin/docker compose --file /opt/jellyfin/compose.yaml stop --timeout 30
 Restart=always
