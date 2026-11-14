@@ -1,0 +1,7 @@
+[Unit]
+Description=Blocklist dead Sonarr and Radarr torrent grabs
+After=media-arr.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/media-arr/clean-stalled.py

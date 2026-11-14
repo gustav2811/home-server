@@ -30,7 +30,10 @@ HEARTBEAT_MONITOR = "home-server-heartbeat"
 SAFE_FAILURE_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
 HEALTHCHECKS_HOST = "hc-ping.com"
 MAX_HEALTHCHECKS_CREDENTIAL_BYTES = 4096
-HEALTHCHECKS_TIMEOUT_SECONDS = 5
+# The home link slows to multi-second TCP connects while qBittorrent saturates it.
+# Each attempt gets room for that, and one fresh connection retries network errors.
+HEALTHCHECKS_TIMEOUT_SECONDS = 15
+HEALTHCHECKS_ATTEMPTS = 2
 
 
 class CheckFailure(Exception):
@@ -426,30 +429,35 @@ def load_healthchecks_heartbeat_url() -> str:
 
 
 def send_healthchecks_heartbeat(url: str, connection_factory: Callable[..., Any] = http.client.HTTPSConnection, failure_codes: list[str] | None = None) -> None:
-    """Send one bounded successful heartbeat without exposing its ping URL."""
+    """Send one bounded ping without exposing its URL; retry network errors on a fresh connection."""
     endpoint = validate_healthchecks_url(url)
     parsed = urlsplit(endpoint)
-    connection = None
-    try:
-        connection = connection_factory(parsed.hostname, port=443, timeout=HEALTHCHECKS_TIMEOUT_SECONDS)
-        connection.request(
-            "POST",
-            parsed.path + ("/fail" if failure_codes is not None else ""),
-            body=("\n".join(failure_codes).encode("ascii") if failure_codes is not None else None),
-            headers={"Accept": "text/plain", "Connection": "close"},
-        )
-        response = connection.getresponse()
-        response_body = response.read(3)
-    except Exception as exc:
-        raise CheckFailure("healthchecks_ping_failed") from exc
-    finally:
-        if connection is not None:
-            try:
-                connection.close()
-            except Exception:
-                pass
-    if response.status != 200 or response_body != b"OK":
-        raise CheckFailure("healthchecks_ping_rejected")
+    last_error: Exception | None = None
+    for _ in range(HEALTHCHECKS_ATTEMPTS):
+        connection = None
+        try:
+            connection = connection_factory(parsed.hostname, port=443, timeout=HEALTHCHECKS_TIMEOUT_SECONDS)
+            connection.request(
+                "POST",
+                parsed.path + ("/fail" if failure_codes is not None else ""),
+                body=("\n".join(failure_codes).encode("ascii") if failure_codes is not None else None),
+                headers={"Accept": "text/plain", "Connection": "close"},
+            )
+            response = connection.getresponse()
+            response_body = response.read(3)
+        except Exception as exc:
+            last_error = exc
+            continue
+        finally:
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+        if response.status != 200 or response_body != b"OK":
+            raise CheckFailure("healthchecks_ping_rejected")
+        return
+    raise CheckFailure("healthchecks_ping_failed") from last_error
 
 
 def report_health_signal(slug: str, failures: list[str], state_dir: Path, url: Callable[[], str]) -> bool:

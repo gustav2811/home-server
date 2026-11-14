@@ -23,7 +23,7 @@ The initial deployment left indexer selection to the operator. Internet Archive,
 
 Radarr and Sonarr send approved grabs to qBittorrent. See the [media stack runbook](../media-arr/README.md#configure-qbittorrent-and-the-download-clients) for download categories and import verification.
 
-For Forms login, set **Allowed Hosts** to `127.0.0.1,localhost,prowlarr` so both the SSH tunnel and the Docker service URL work. Use **Indexers → Test All Indexers** to check provider connectivity. If an indexer is unavailable, test it individually and check **System → Events** for the cause.
+For Forms login, set **Allowed Hosts** to `127.0.0.1,localhost,prowlarr,home-server.tail26188d.ts.net` so the SSH tunnel, the Docker service URL, and Tailscale Serve on port 8453 all work. Without the tailnet name, Serve reaches Prowlarr and Prowlarr answers HTTP 400. Use **Indexers → Test All Indexers** to check provider connectivity. If an indexer is unavailable, test it individually and check **System → Events** for the cause.
 
 ## Recreate or verify
 

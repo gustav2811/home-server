@@ -1,0 +1,11 @@
+[Unit]
+Description=Blocklist dead Sonarr and Radarr torrent grabs
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+Persistent=true
+Unit=media-arr-clean-stalled.service
+
+[Install]
+WantedBy=timers.target

@@ -19,16 +19,46 @@ STATE = Path("/var/lib/media-arr")
 PASSWORD = STATE / "qbittorrent-webui.password"
 QBIT = "http://127.0.0.1:8080"
 DOWNLOADS = "/media/downloads"
+# qBittorrent ships with queueing on and a tiny active set: 3 downloads, 3
+# uploads, 5 torrents total, and slow torrents still consume a slot. That
+# stalls a backlog behind a few dead downloads. These values are the deployed
+# policy. qBittorrent's own UPnP client stays off. Proton forwards the peer
+# port, and gluetun writes it into listen_port after every reconnect.
 PREFERENCES = {
     "save_path": DOWNLOADS + "/complete",
     "temp_path": DOWNLOADS + "/incomplete",
     "temp_path_enabled": True,
     "auto_tmm_enabled": True,
-    "bypass_local_auth": False,
+    # Only gluetun shares qBittorrent's loopback; it posts the forwarded port. Other
+    # containers arrive from the Docker subnet and still need the password.
+    "bypass_local_auth": True,
     "bypass_auth_subnet_whitelist_enabled": False,
-    "web_ui_domain_list": "127.0.0.1;localhost;qbittorrent",
+    "web_ui_domain_list": "127.0.0.1;localhost;gluetun",
     "web_ui_host_header_validation_enabled": True,
+    "random_port": False,
+    "upnp": False,
+    "queueing_enabled": True,
+    "max_active_downloads": 5,
+    "max_active_uploads": 25,
+    "max_active_torrents": 30,
+    "dont_count_slow_torrents": True,
+    # Overnight and evening samples showed Healthchecks connects stretching to
+    # 2-5 s and gateway latency rising to 30-140 ms while the downloads ran at
+    # 4-10 MB/s. Cap in bytes per second to leave headroom on the home link.
+    "dl_limit": 7 * 1024 * 1024,
+    "up_limit": 3 * 1024 * 1024,
+    # Seeding forever uploaded 328 GiB in four days and kept 42 torrents
+    # competing for the upstream link. Stop (not remove) at ratio 2 or 72 hours.
+    # Imports are hardlinks, so a stopped torrent costs no extra disk.
+    "max_ratio_enabled": True,
+    "max_ratio": 2.0,
+    "max_seeding_time_enabled": True,
+    "max_seeding_time": 72 * 60,
+    "max_ratio_act": 0,
 }
+# Sonarr and Radarr accepted releases with one stale seed, so grabs sat on
+# "downloading metadata". Public trackers over-report seeds, so require three.
+MINIMUM_SEEDERS = 3
 APPS = (
     ("radarr", 7878, "movieCategory", "movies", "/media/movies/Library"),
     ("sonarr", 8989, "tvCategory", "tv", "/media/series/Library"),
@@ -145,7 +175,7 @@ def configure_arr(name, port, category, root, password, apply):
     client = clients[0] if clients else None
     if client and client["implementation"] != "QBittorrent":
         raise RuntimeError(f"{name} has a conflicting client named qBittorrent.")
-    values = {"host": "qbittorrent", "port": 8080, "useSsl": False,
+    values = {"host": "gluetun", "port": 8080, "useSsl": False,
               "username": "admin", "password": password, category: name}
     if apply:
         if client is None:
@@ -167,7 +197,18 @@ def configure_arr(name, port, category, root, password, apply):
     if any(fields.get(key) != value for key, value in values.items() if key != "password"):
         raise RuntimeError(f"{name} client settings mismatch.")
     arr("downloadclient/test", client)
-    print(f"{name}: client test passed, category {name}, hardlinks enabled, library {root}")
+    for indexer in arr("indexer"):
+        seeders = next((field for field in indexer["fields"] if field["name"] == "minimumSeeders"), None)
+        if seeders is None:
+            continue
+        if apply and seeders["value"] != MINIMUM_SEEDERS:
+            seeders["value"] = MINIMUM_SEEDERS
+            arr(f"indexer/{indexer['id']}", indexer, "PUT")
+    for indexer in arr("indexer"):
+        seeders = next((field for field in indexer["fields"] if field["name"] == "minimumSeeders"), None)
+        if seeders is not None and seeders["value"] != MINIMUM_SEEDERS:
+            raise RuntimeError(f"{name} indexer {indexer['name']} minimum seeders mismatch.")
+    print(f"{name}: client test passed, category {name}, hardlinks enabled, library {root}, minimum seeders {MINIMUM_SEEDERS}")
 
 
 def main():

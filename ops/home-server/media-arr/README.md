@@ -197,8 +197,77 @@ so an imported torrent can keep seeding.
 | `sonarr` | `/media/downloads/complete/tv` | `/media/series/Library` |
 
 qBittorrent uses automatic torrent management and stages unfinished files in
-`/media/downloads/incomplete`. Only the Web UI port is published, on loopback.
-Peer traffic uses the container network's outbound connectivity.
+`/media/downloads/incomplete`. qBittorrent has no network of its own: it shares
+the namespace of the `gluetun` container, so every peer connection leaves through
+Proton VPN. The Web UI stays on loopback, published by `gluetun`.
+
+The client keeps qBittorrent's queue, with a larger active set than the
+factory defaults (3 downloads, 3 uploads, 5 torrents, slow torrents counting
+against the cap). The deployed policy is 5 downloads, 25 uploads and 30
+active torrents, and slow torrents do not consume a slot. A torrent below
+2 KiB/s drops out of the active count after 60 seconds, so a dead swarm
+cannot pin the queue. [connect-qbittorrent.py](connect-qbittorrent.py)
+writes and checks these preferences. Re-run it with `--apply` after a
+recreate.
+
+Speed is capped at 7 MiB/s down and 3 MiB/s up. A 14 November sample showed
+that downloads at 4-10 MB/s pushed gateway latency to 30-140 ms and stretched
+connects to Healthchecks to 2-5 s, which made the host monitors miss pings. The
+same script sets these limits. Raise them only after watching latency.
+
+Seeding stops at ratio 2 or 72 hours, whichever comes first. The action is
+stop, not remove, so imported files and the Arr history are untouched. Imports
+are hardlinks, so a stopped torrent uses no extra disk. Before this limit,
+42 torrents seeded forever and uploaded 328 GiB in four days.
+
+Sonarr and Radarr require at least 3 seeders on every indexer. Public trackers
+over-report seeds, and a minimum of 1 let dead releases through. The same script
+sets this and verifies it. Sonarr also ranks LimeTorrents (priority 40) below
+The Pirate Bay (25); all 14 blocklisted dead releases came from LimeTorrents.
+Sonarr, Radarr and Prowlarr log at Info. Debug filled the logs and database
+with search traffic.
+
+A grab that stays `stalledDL` or `metaDL` with no seeds is a dead release.
+In Sonarr or Radarr, remove that queue item with **Remove from download
+client** and **Blocklist and search**. Do not remove a `queuedDL` item that
+has not been given a slot yet; qBittorrent reports no seeds until it starts.
+
+### Proton VPN
+
+`gluetun` runs a Proton WireGuard tunnel with a kill switch: if the tunnel drops,
+qBittorrent has no route and nothing leaks. Only qBittorrent uses it. Sonarr,
+Radarr, Bazarr, Tailscale and the monitors use the normal connection. Sonarr and
+Radarr reach the client at host `gluetun`, port 8080.
+
+The WireGuard file is root-only at `/var/lib/media-arr/proton/wg0.conf`. Install
+a new one with [install-proton-wireguard.sh](install-proton-wireguard.sh), which
+validates it and never prints the keys. Generate it at account.protonvpn.com with
+NAT-PMP on, on a P2P server without the Smart Routing globe (ZA#58 in Johannesburg).
+Proton forwards a new port on every reconnect, and `gluetun` writes it into
+qBittorrent's `listen_port`. qBittorrent's loopback login bypass is on for that
+call. Only `gluetun` shares that loopback.
+
+Check it: `docker exec media-arr-gluetun-1 wget -qO- https://ipinfo.io/ip` must
+not be the home WAN address, and the qBittorrent `listen_port` must equal the
+forwarded port in `docker logs media-arr-gluetun-1`.
+
+### Indexers, delay and stalled-grab cleanup
+
+Prowlarr runs LimeTorrents, The Pirate Bay, YTS (movies), and EZTV (TV) plus 1337x.
+EZTV and 1337x sit behind Cloudflare, so they carry the `flaresolverr` tag and
+Prowlarr reaches the `flaresolverr` container (see
+[prowlarr/compose.yaml](../prowlarr/compose.yaml)). Nyaa.si is disabled: 257 queries,
+no grabs. Prowlarr analytics are off. Prowlarr's app sync is add-only, so after adding
+an indexer re-run `connect-qbittorrent.py --apply` to enforce 3 minimum seeders.
+
+Sonarr and Radarr wait 45 minutes before grabbing a torrent, so better-seeded
+releases can appear first.
+
+[clean-stalled.py](clean-stalled.py) runs hourly from `media-arr-clean-stalled.timer`.
+A torrent that has sat on metadata or stalled for 6 hours is removed from qBittorrent and
+blocklisted, and Sonarr or Radarr search for another release. Queued items waiting for
+a slot are never touched. Install it with `install -m 0755 clean-stalled.py /opt/media-arr/`
+and the two units into `/etc/systemd/system/`.
 
 ### Deployment and verification on 10 November 2026
 

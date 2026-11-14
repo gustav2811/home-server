@@ -21,6 +21,48 @@ x-app: &app
       max-file: "3"
 
 services:
+  gluetun:
+    platform: linux/amd64
+    image: qmcgaw/gluetun@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+    restart: "no"  # systemd gates startup on the WD mount.
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    # qBittorrent shares this network namespace, so its Web UI is published here.
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TZ: Africa/Johannesburg
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      # Reads /gluetun/wireguard/wg0.conf, installed by install-proton-wireguard.sh.
+      VPN_PORT_FORWARDING: "on"
+      VPN_PORT_FORWARDING_PROVIDER: protonvpn
+      # Proton hands out a new forwarded port on every reconnect. Push it into
+      # qBittorrent's listen port. Loopback inside this namespace is the only
+      # client that skips the Web UI login.
+      VPN_PORT_FORWARDING_UP_COMMAND: >-
+        /bin/sh -c 'wget -O- -q --retry-connrefused --tries=10 --waitretry=3
+        --post-data "json={\"listen_port\":{{PORTS}}}"
+        http://127.0.0.1:8080/api/v2/app/setPreferences'
+      # Replies to Sonarr and Radarr on the Docker network must bypass the tunnel.
+      # Prowlarr and Seerr keep media-arr_default alive, so its subnet is stable.
+      FIREWALL_OUTBOUND_SUBNETS: 172.21.0.0/16
+      FIREWALL_INPUT_PORTS: "8080"
+    volumes:
+      - type: bind
+        source: /var/lib/media-arr/proton/wg0.conf
+        target: /gluetun/wireguard/wg0.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
   sonarr:
     <<: *app
     image: lscr.io/linuxserver/sonarr@sha256:b5f192993722f6e97b561c3ee3536cf42190db770db30e2723cc1117da093374
@@ -95,8 +137,12 @@ services:
       TZ: Africa/Johannesburg
       UMASK: "022"
       WEBUI_PORT: "8080"
-    ports:
-      - "127.0.0.1:8080:8080"
+    # All traffic leaves through gluetun's Proton tunnel. If the tunnel drops, the
+    # gluetun firewall leaves qBittorrent with no route, so nothing leaks.
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
     healthcheck:
       <<: *healthcheck
       test: [CMD-SHELL, 'test "$$(curl --noproxy "*" -fsS --max-time 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/)" = 200']

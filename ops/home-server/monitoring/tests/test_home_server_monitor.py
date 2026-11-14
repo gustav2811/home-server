@@ -374,6 +374,46 @@ class HealthchecksHeartbeatTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "healthchecks_ping_failed")
         self.assertNotIn("should-not-appear", str(error.exception))
 
+    def test_network_error_is_retried_once_on_a_fresh_connection(self) -> None:
+        connections: list[HealthchecksHeartbeatTests.Connection] = []
+        good = self.factory(self.Response(), connections)
+
+        class FlakyConnection:
+            def request(self, *_: object, **__: object) -> None:
+                raise TimeoutError("slow link")
+
+            def close(self) -> None:
+                pass
+
+        attempts = {"count": 0}
+
+        def build(host: str, port: int, timeout: int) -> object:
+            attempts["count"] += 1
+            return FlakyConnection() if attempts["count"] == 1 else good(host, port, timeout)
+
+        monitor.send_healthchecks_heartbeat(self.URL, build)
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual(len(connections), 1)
+
+    def test_persistent_network_error_stops_after_the_configured_attempts(self) -> None:
+        attempts = {"count": 0}
+
+        def build(*_args: object, **_kwargs: object) -> object:
+            attempts["count"] += 1
+            raise TimeoutError("slow link")
+
+        with self.assertRaises(monitor.CheckFailure) as error:
+            monitor.send_healthchecks_heartbeat(self.URL, build)
+        self.assertEqual(error.exception.code, "healthchecks_ping_failed")
+        self.assertEqual(attempts["count"], monitor.HEALTHCHECKS_ATTEMPTS)
+
+    def test_rejected_response_is_not_retried(self) -> None:
+        connections: list[HealthchecksHeartbeatTests.Connection] = []
+        with self.assertRaises(monitor.CheckFailure) as error:
+            monitor.send_healthchecks_heartbeat(self.URL, self.factory(self.Response(500), connections))
+        self.assertEqual(error.exception.code, "healthchecks_ping_rejected")
+        self.assertEqual(len(connections), 1)
+
     def test_connection_factory_failure_is_sanitized(self) -> None:
         secret = "https://hc-ping.com/credential-must-not-appear"
 

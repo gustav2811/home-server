@@ -28,6 +28,22 @@ services:
       retries: 3
       start_period: 40s
 
+  # Solves Cloudflare challenges for indexers tagged flaresolverr in Prowlarr.
+  # Internal only: no published port.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    restart: unless-stopped
+    environment:
+      TZ: Africa/Johannesburg
+      LOG_LEVEL: info
+    networks:
+      - arr
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 networks:
   arr:
     external: true
