@@ -12,7 +12,7 @@ readonly age=/usr/bin/age docker=/usr/bin/docker systemctl=/usr/bin/systemctl
 
 case "$project" in
   jellyfin) compose=/opt/jellyfin/compose.yaml; state=(/var/lib/jellyfin/config); units=(jellyfin.service);;
-  media-arr) compose=/opt/media-arr/compose.yaml; state=(/var/lib/media-arr); units=(media-arr.service);;
+  media-arr) compose=/opt/media-arr/compose.yaml; state=(/var/lib/media-arr /var/lib/prowlarr); units=(media-arr.service);;
   prowlarr) compose=/opt/prowlarr/compose.yaml; state=(/var/lib/prowlarr); units=();;
   seerr) compose=/opt/seerr/compose.yaml; state=(/var/lib/seerr); units=();;
 esac
