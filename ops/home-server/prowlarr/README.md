@@ -1,13 +1,13 @@
 # Prowlarr on the Lenovo
 
-Prowlarr runs as its own Compose project and joins the existing `media-arr_default` network. Radarr and Sonarr reach it at `http://prowlarr:9696`. Prowlarr reaches them at `http://radarr:7878` and `http://sonarr:8989`. The host publishes the UI on loopback.
+Prowlarr is part of the [media-arr Compose project](../media-arr/compose.yaml) and shares the `gluetun` Proton VPN network namespace, so indexer lookups leave through the tunnel. `gluetun` carries the alias `prowlarr`, so Radarr and Sonarr still reach it at `http://prowlarr:9696`. Prowlarr reaches them at `http://radarr:7878` and `http://sonarr:8989`. The host publishes the UI on loopback.
 
 | Item | Location |
 | --- | --- |
-| Compose manifest | `/opt/prowlarr/compose.yaml` |
+| Compose manifest | `/opt/media-arr/compose.yaml` (service `prowlarr`, systemd unit `media-arr.service`) |
 | Persistent application state | `/var/lib/prowlarr` mounted at `/config` |
 | Private UI | `127.0.0.1:9696` on the Lenovo |
-| Image | LinuxServer Prowlarr, pinned to the registry digest in [compose.yaml](compose.yaml) |
+| Image | LinuxServer Prowlarr, pinned to the registry digest in [media-arr/compose.yaml](../media-arr/compose.yaml) |
 
 Open the UI from the Mac by leaving this SSH tunnel running and browsing to [Prowlarr](http://127.0.0.1:9696/). If Prowlarr shows its first-run authentication screen, choose Forms authentication and set a username and password there.
 
@@ -27,12 +27,6 @@ For Forms login, set **Allowed Hosts** to `127.0.0.1,localhost,prowlarr,home-ser
 
 ## Recreate or verify
 
-Install the manifest at its recorded path and create the state directory with owner `1000:1000` and mode `0700` for a fresh deployment. Then run these commands on the Lenovo with the existing sudo session.
-
-```bash
-sudo -n docker compose -p prowlarr -f /opt/prowlarr/compose.yaml pull
-sudo -n docker compose -p prowlarr -f /opt/prowlarr/compose.yaml up -d --wait
-sudo -n docker compose -p prowlarr -f /opt/prowlarr/compose.yaml ps
-```
+Deploy it with the media-arr stack: see [the media-arr runbook](../media-arr/README.md). Create `/var/lib/prowlarr` with owner `1000:1000` and mode `0700` for a fresh deployment. FlareSolverr runs in the same namespace, so its Prowlarr proxy host is `http://127.0.0.1:8191/`.
 
 [connect-arr.py](connect-arr.py) tests both app connections and prints catalog and configuration counts. Run it on the Lenovo with `sudo -n python3`, passing `--apply` on a fresh deployment to save the verified connections. The script uses the apps' API keys locally and emits only status summaries. Back up `/var/lib/prowlarr` with the existing private service backup workflow before upgrading.

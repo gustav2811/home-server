@@ -255,8 +255,8 @@ forwarded port in `docker logs media-arr-gluetun-1`.
 
 Prowlarr runs LimeTorrents, The Pirate Bay, YTS (movies), and EZTV (TV) plus 1337x.
 EZTV and 1337x sit behind Cloudflare, so they carry the `flaresolverr` tag and
-Prowlarr reaches the `flaresolverr` container (see
-[prowlarr/compose.yaml](../prowlarr/compose.yaml)). Nyaa.si is disabled: 257 queries,
+Prowlarr and the `flaresolverr` container both run inside the `gluetun`
+namespace, because Cloudflare ties its clearance cookie to the client address. Nyaa.si is disabled: 257 queries,
 no grabs. Prowlarr analytics are off. Prowlarr's app sync is add-only, so after adding
 an indexer re-run `connect-qbittorrent.py --apply` to enforce 3 minimum seeders.
 

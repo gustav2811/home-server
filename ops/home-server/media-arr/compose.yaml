@@ -29,9 +29,15 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
-    # qBittorrent shares this network namespace, so its Web UI is published here.
+    # qBittorrent and Prowlarr share this network namespace, so their UIs are
+    # published here. The alias keeps http://prowlarr:9696 working for Sonarr and Radarr.
+    networks:
+      default:
+        aliases:
+          - prowlarr
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9696:9696"
     environment:
       TZ: Africa/Johannesburg
       VPN_SERVICE_PROVIDER: custom
@@ -49,7 +55,7 @@ services:
       # Replies to Sonarr and Radarr on the Docker network must bypass the tunnel.
       # Prowlarr and Seerr keep media-arr_default alive, so its subnet is stable.
       FIREWALL_OUTBOUND_SUBNETS: 172.21.0.0/16
-      FIREWALL_INPUT_PORTS: "8080"
+      FIREWALL_INPUT_PORTS: "8080,9696"
     volumes:
       - type: bind
         source: /var/lib/media-arr/proton/wg0.conf
@@ -57,6 +63,45 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Indexer lookups leave through the VPN too: some indexers are ISP-blocked and
+  # the searches stay private. Reached by Sonarr and Radarr at prowlarr:9696.
+  prowlarr:
+    <<: *app
+    image: lscr.io/linuxserver/prowlarr@sha256:431d7efebcef466e56adaa40a7a2fa2b0e85159a037b8bf465eaadbf0cf5bedf
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD-SHELL, 'test "$$(curl --noproxy "*" -fsS --max-time 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:9696/ping)" = 200']
+    volumes:
+      - type: bind
+        source: /var/lib/prowlarr
+        target: /config
+        bind:
+          create_host_path: false
+
+  # Solves Cloudflare challenges for indexers tagged flaresolverr in Prowlarr.
+  # Shares the tunnel with Prowlarr: Cloudflare ties its clearance cookie to the
+  # client address, so both must leave from the same one. Prowlarr reaches it at
+  # http://127.0.0.1:8191/.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    restart: "no"  # systemd gates startup on the WD mount.
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      TZ: Africa/Johannesburg
+      LOG_LEVEL: info
     logging:
       driver: json-file
       options:
