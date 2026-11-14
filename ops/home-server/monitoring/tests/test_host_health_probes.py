@@ -52,10 +52,15 @@ class NvmeProbeTests(unittest.TestCase):
         self.assertEqual(state["failure_codes"], [])
         self.assertNotIn("model_name", json.dumps(state))
 
+    def test_a_few_new_error_log_entries_from_a_reboot_do_not_alert(self) -> None:
+        payload = healthy_smart()
+        payload["nvme_smart_health_information_log"]["num_err_log_entries"] = 13565 + nvme.ERROR_LOG_SLACK
+        self.assertTrue(nvme.parse_smartctl(payload, BASELINE)["ok"])
+
     def test_new_media_error_critical_warning_low_spare_and_counter_increase_alert(self) -> None:
         payload = healthy_smart()
         fields = payload["nvme_smart_health_information_log"]
-        fields.update({"critical_warning": 1, "available_spare": 5, "media_errors": 1, "num_err_log_entries": 13566, "unsafe_shutdowns": 63})
+        fields.update({"critical_warning": 1, "available_spare": 5, "media_errors": 1, "num_err_log_entries": 13565 + nvme.ERROR_LOG_SLACK + 1, "unsafe_shutdowns": 63})
         state = nvme.parse_smartctl(payload, BASELINE)
         self.assertEqual(
             state["failure_codes"],

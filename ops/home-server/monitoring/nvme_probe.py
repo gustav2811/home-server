@@ -15,6 +15,9 @@ import tempfile
 from typing import Any, Callable
 
 CONTROLLER = re.compile(r"^/dev/nvme([0-9]+)$")
+# Each reboot adds one harmless "Invalid Field in Command" entry (13,565 -> 13,566 on
+# 9 November, -> 13,567 on 14 November). Alert on a burst, not on single entries.
+ERROR_LOG_SLACK = 20
 BASELINE_KEYS = {"media_errors", "num_err_log_entries", "unsafe_shutdowns"}
 SMART_FIELDS = (
     "critical_warning",
@@ -78,7 +81,7 @@ def parse_smartctl(payload: Any, baseline: dict[str, int]) -> dict[str, Any]:
         failures.add("nvme_available_spare_low")
     if log["media_errors"] > baseline["media_errors"]:
         failures.add("nvme_media_errors_increased")
-    if log["num_err_log_entries"] > baseline["num_err_log_entries"]:
+    if log["num_err_log_entries"] > baseline["num_err_log_entries"] + ERROR_LOG_SLACK:
         failures.add("nvme_error_log_entries_increased")
     if log["unsafe_shutdowns"] > baseline["unsafe_shutdowns"]:
         failures.add("nvme_unsafe_shutdowns_increased")

@@ -451,6 +451,16 @@ enabled timers do not make C2 operational while Sentry ignores their
 check-ins. Follow [ntfy-migration-plan.md](ntfy-migration-plan.md) for the
 replacement route and its acceptance gates.
 
+### NVMe error-log slack (2026-11-14)
+
+A second reboot raised the counter to 13,567 and the probe alerted again, with
+media errors 0, critical warning 0 and unsafe shutdowns still 62. One harmless
+`Invalid Field in Command` entry appears per boot, so `nvme_probe.py` now alerts
+on `nvme_error_log_entries_increased` only when the counter is more than 20
+above the baseline. Media errors, critical warning, low spare, SMART failure and
+unsafe shutdowns still alert on any change. The live baseline file stays at
+13,567.
+
 ### Post-reboot monitoring snapshot (2026-11-09)
 
 After the 14:30 SAST kernel update reboot, the NVMe probe reported
