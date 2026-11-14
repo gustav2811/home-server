@@ -66,6 +66,9 @@ services:
   sonarr:
     <<: *app
     image: lscr.io/linuxserver/sonarr@sha256:b5f192993722f6e97b561c3ee3536cf42190db770db30e2723cc1117da093374
+    depends_on:
+      qbittorrent:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8989:8989"
     healthcheck:
@@ -86,6 +89,9 @@ services:
   radarr:
     <<: *app
     image: lscr.io/linuxserver/radarr@sha256:90fc402fd050506460369cf263feb1193888ebd06cbf5fa665e9a247f9c02b83
+    depends_on:
+      qbittorrent:
+        condition: service_healthy
     ports:
       - "127.0.0.1:7878:7878"
     healthcheck:
