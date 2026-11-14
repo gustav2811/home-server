@@ -61,6 +61,21 @@ def test_hmac_locks_method_path_timestamp_batch_and_exact_body():
     headers = sign_headers(collector_id="c", key_id="k", secret="secret", batch_id="b", body=body, now=datetime(2026, 10, 17, tzinfo=timezone.utc))
     assert headers.signature == sign_headers(collector_id="c", key_id="k", secret="secret", batch_id="b", body=body, now=datetime(2026, 10, 17, tzinfo=timezone.utc)).signature
     assert b"POST\n/v1/telemetry/tapo/batches" in signing_bytes(headers.timestamp, "b", body)
+    archive_headers = sign_headers(
+        collector_id="c",
+        key_id="k",
+        secret="secret",
+        batch_id="a" * 64,
+        body=body,
+        now=datetime(2026, 10, 17, tzinfo=timezone.utc),
+        path="/v1/telemetry/tapo/archives",
+    )
+    assert b"POST\n/v1/telemetry/tapo/archives" in signing_bytes(
+        archive_headers.timestamp,
+        "a" * 64,
+        body,
+        "/v1/telemetry/tapo/archives",
+    )
 
 
 def test_uploader_rejects_insecure_or_wrong_path(tmp_path):

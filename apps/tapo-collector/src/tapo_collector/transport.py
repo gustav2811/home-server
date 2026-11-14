@@ -4,11 +4,11 @@ import json
 import random
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 from dataclasses import dataclass
 
 from .store import Outbox
-from .wire import sign_headers
+from .wire import canonical_json, sign_headers
 from .sentry import reporter
 
 
@@ -18,6 +18,9 @@ class UploadConfig:
     key_id: str
     secret: str
     timeout_seconds: float = 20
+
+
+ARCHIVE_PATH = "/v1/telemetry/tapo/archives"
 
 
 class UploadConflictError(Exception):
@@ -34,6 +37,60 @@ class UploadUnexpectedStatusError(Exception):
 
 class UploadAcknowledgementError(Exception):
     pass
+
+
+def register_archive_manifest(
+    endpoint: str,
+    key_id: str,
+    secret: str,
+    manifest: dict[str, object],
+    timeout_seconds: float = 20,
+) -> dict[str, object]:
+    """Register one already R2-verified archive coverage manifest."""
+    parsed = urlparse(endpoint)
+    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1"}:
+        raise ValueError("endpoint must be HTTPS")
+    archive_hash = manifest.get("archive_sha256")
+    if not isinstance(archive_hash, str):
+        raise ValueError("manifest archive hash is invalid")
+    body = canonical_json(
+        {
+            "v": 1,
+            "collector_id": manifest["collector_id"],
+            "collector_generation": manifest["collector_generation"],
+            "archive_sha256": manifest["archive_sha256"],
+            "cutoff": manifest["cutoff"],
+            "archive_bytes": manifest["archive_bytes"],
+            "batch_count": manifest["batch_count"],
+            "observation_count": manifest["observation_count"],
+        }
+    )
+    target = urlunparse(parsed._replace(path=ARCHIVE_PATH, params="", query="", fragment=""))
+    headers = sign_headers(
+        collector_id=_required_manifest_text(manifest, "collector_id"),
+        key_id=key_id,
+        secret=secret,
+        batch_id=archive_hash,
+        body=body,
+        path=ARCHIVE_PATH,
+    ).as_http_headers()
+    request = urllib.request.Request(target, body, headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+            status, raw = response.status, response.read(16 * 1024)
+    except urllib.error.HTTPError as error:
+        raise UploadUnexpectedStatusError(f"archive registration status {error.code}") from error
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise UploadUnexpectedStatusError("archive registration transport failed") from error
+    if status != 200:
+        raise UploadUnexpectedStatusError(f"archive registration status {status}")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise UploadAcknowledgementError("archive registration acknowledgement is invalid JSON") from error
+    if not isinstance(value, dict) or value.get("status") != "verified" or value.get("archive_sha256") != archive_hash:
+        raise UploadAcknowledgementError("unexpected archive registration acknowledgement")
+    return value
 
 
 class Uploader:
@@ -86,3 +143,10 @@ class Uploader:
     @staticmethod
     def _backoff(attempts: int) -> int:
         return min(15 * 60, int((2 ** min(attempts, 9)) + random.uniform(0, 5)))
+
+
+def _required_manifest_text(manifest: dict[str, object], key: str) -> str:
+    value = manifest.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"manifest {key} is invalid")
+    return value

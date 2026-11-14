@@ -25,13 +25,13 @@ def request_timestamp(now: datetime | None = None) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def signing_bytes(timestamp: str, batch_id: str, body: bytes) -> bytes:
+def signing_bytes(timestamp: str, batch_id: str, body: bytes, path: str = PATH) -> bytes:
     """v1 transport contract; the receiver must use this byte-for-byte construction."""
-    return "\n".join((METHOD, PATH, timestamp, batch_id, body_sha256(body))).encode("utf-8")
+    return "\n".join((METHOD, path, timestamp, batch_id, body_sha256(body))).encode("utf-8")
 
 
-def signature(secret: str, timestamp: str, batch_id: str, body: bytes) -> str:
-    return hmac.new(secret.encode("utf-8"), signing_bytes(timestamp, batch_id, body), hashlib.sha256).hexdigest()
+def signature(secret: str, timestamp: str, batch_id: str, body: bytes, path: str = PATH) -> str:
+    return hmac.new(secret.encode("utf-8"), signing_bytes(timestamp, batch_id, body, path), hashlib.sha256).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,6 @@ class SignedHeaders:
         }
 
 
-def sign_headers(*, collector_id: str, key_id: str, secret: str, batch_id: str, body: bytes, now: datetime | None = None) -> SignedHeaders:
+def sign_headers(*, collector_id: str, key_id: str, secret: str, batch_id: str, body: bytes, now: datetime | None = None, path: str = PATH) -> SignedHeaders:
     timestamp = request_timestamp(now)
-    return SignedHeaders(collector_id, key_id, timestamp, batch_id, signature(secret, timestamp, batch_id, body))
+    return SignedHeaders(collector_id, key_id, timestamp, batch_id, signature(secret, timestamp, batch_id, body, path))

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 import fcntl
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+from .archive import ArchiveManifest
 from .model import Observation, utc_now
 from .wire import body_sha256, canonical_json
 
@@ -71,6 +73,21 @@ class Outbox:
                 );
                 CREATE TABLE IF NOT EXISTS observation_quarantine (
                   observation_id TEXT PRIMARY KEY REFERENCES observations(observation_id), reason TEXT NOT NULL, quarantined_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS archive_exports (
+                  archive_sha256 TEXT PRIMARY KEY CHECK(length(archive_sha256) = 64),
+                  cutoff TEXT NOT NULL,
+                  archive_path TEXT NOT NULL,
+                  archive_bytes INTEGER NOT NULL CHECK(archive_bytes >= 0),
+                  batch_count INTEGER NOT NULL CHECK(batch_count >= 0),
+                  observation_count INTEGER NOT NULL CHECK(observation_count >= 0),
+                  verified_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS archive_export_batches (
+                  archive_sha256 TEXT NOT NULL REFERENCES archive_exports(archive_sha256) ON DELETE CASCADE,
+                  batch_id TEXT NOT NULL,
+                  body_sha256 TEXT NOT NULL CHECK(length(body_sha256) = 64),
+                  PRIMARY KEY (archive_sha256, batch_id)
                 );
                 """
             )
@@ -191,6 +208,118 @@ class Outbox:
         with self._connection() as con:
             con.execute("UPDATE batches SET status='quarantined',quarantine_reason=?,attempts=attempts+1 WHERE batch_id=? AND status='pending'", (reason[:500], batch_id))
 
+    def register_archive(self, manifest: ArchiveManifest, archive_path: str | Path) -> None:
+        """Persist proof that exact delivered batch bodies were verified off-box."""
+        if manifest.archive_sha256 != manifest.archive_sha256.lower():
+            raise ValueError("archive hash must be lowercase")
+        with self._connection() as con:
+            existing = con.execute(
+                """
+                SELECT cutoff, archive_path, archive_bytes, batch_count, observation_count
+                FROM archive_exports
+                WHERE archive_sha256=?
+                """,
+                (manifest.archive_sha256,),
+            ).fetchone()
+            values = (
+                manifest.cutoff,
+                str(archive_path),
+                manifest.archive_bytes,
+                manifest.batch_count,
+                manifest.observation_count,
+            )
+            if existing and tuple(existing) != values:
+                raise ValueError("archive hash is already registered with different metadata")
+            for batch in manifest.batches:
+                stored = con.execute(
+                    "SELECT status, body_sha256 FROM batches WHERE batch_id=?",
+                    (batch.batch_id,),
+                ).fetchone()
+                if not stored or stored["status"] != "delivered":
+                    raise ValueError(f"archive batch is not delivered: {batch.batch_id}")
+                if stored["body_sha256"] != batch.body_sha256:
+                    raise ValueError(f"archive batch hash mismatch: {batch.batch_id}")
+            con.execute(
+                """
+                INSERT INTO archive_exports(
+                  archive_sha256, cutoff, archive_path, archive_bytes,
+                  batch_count, observation_count, verified_at
+                ) VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(archive_sha256) DO UPDATE SET
+                  verified_at=excluded.verified_at
+                """,
+                (manifest.archive_sha256, *values, utc_now()),
+            )
+            con.executemany(
+                """
+                INSERT INTO archive_export_batches(archive_sha256, batch_id, body_sha256)
+                VALUES(?,?,?)
+                ON CONFLICT(archive_sha256, batch_id) DO UPDATE SET
+                  body_sha256=excluded.body_sha256
+                """,
+                [
+                    (manifest.archive_sha256, batch.batch_id, batch.body_sha256)
+                    for batch in manifest.batches
+                ],
+            )
+
+    def archive_verified(self, archive_sha256: str) -> bool:
+        with self._connection() as con:
+            return con.execute(
+                "SELECT 1 FROM archive_exports WHERE archive_sha256=?",
+                (archive_sha256,),
+            ).fetchone() is not None
+
+    def prune_archived_delivered(
+        self,
+        before: str,
+        archive_sha256: str,
+    ) -> dict[str, int]:
+        """Delete only delivered rows covered by one verified archive."""
+        if not re.fullmatch(r"[0-9a-f]{64}", archive_sha256):
+            raise ValueError("archive hash is invalid")
+        with self._connection() as con:
+            verified = con.execute(
+                "SELECT 1 FROM archive_exports WHERE archive_sha256=?",
+                (archive_sha256,),
+            ).fetchone()
+            if not verified:
+                raise ValueError("archive hash has not been verified")
+            batch_ids = [
+                row[0]
+                for row in con.execute(
+                    """
+                    SELECT b.batch_id
+                    FROM batches b
+                    JOIN archive_export_batches a
+                      ON a.batch_id=b.batch_id
+                    WHERE a.archive_sha256=?
+                      AND b.status='delivered'
+                      AND b.delivered_at < ?
+                    """,
+                    (archive_sha256, before),
+                ).fetchall()
+            ]
+            if not batch_ids:
+                return {"deleted_batches": 0, "deleted_observations": 0}
+            placeholders = ",".join("?" for _ in batch_ids)
+            observations = con.execute(
+                f"SELECT count(*) FROM observations WHERE batch_id IN ({placeholders})",
+                batch_ids,
+            ).fetchone()[0]
+            con.execute(
+                f"DELETE FROM observations WHERE batch_id IN ({placeholders})",
+                batch_ids,
+            )
+            con.execute(
+                f"DELETE FROM batches WHERE batch_id IN ({placeholders}) AND status='delivered'",
+                batch_ids,
+            )
+            return {
+                "deleted_batches": len(batch_ids),
+                "deleted_observations": int(observations),
+            }
+
     def retry_quarantined(self, batch_id: str, reason: str) -> None:
         """Operator-only retry that never changes an immutable batch identity/body."""
         if not reason or len(reason) > 500:
@@ -224,6 +353,9 @@ class Outbox:
             quarantined = con.execute("SELECT count(*) FROM batches WHERE status='quarantined'").fetchone()[0]
             latest = con.execute("SELECT max(observed_at) FROM observations").fetchone()[0]
             ack = con.execute("SELECT max(delivered_at) FROM batches WHERE status='delivered'").fetchone()[0]
+            archive = con.execute(
+                "SELECT count(*),max(verified_at) FROM archive_exports"
+            ).fetchone()
         stat = os.statvfs(self.path.parent)
         backup, tick, backup_error = self.diagnostic("offdevice_backup"), self.diagnostic("internal_tick"), self.diagnostic("offdevice_backup_error")
         spool_utilization = self.diagnostic("spool_utilization")
@@ -243,7 +375,7 @@ class Outbox:
             time_sync = "unknown"
         if time_sync not in {"synchronized", "unsynchronized"}:
             time_sync = "unknown"
-        return {"collector_id": self.collector_id, "collector_generation": self.collector_generation(), "latest_durable_observation": latest, "pending_batches": pending[0], "quarantined_batches": quarantined, "pending_bytes": pending[1], "oldest_pending_at": pending[2], "oldest_pending_age_seconds": oldest_pending_age, "last_cloud_acknowledgement": ack, "disk_free_bytes": stat.f_bavail * stat.f_frsize, "spool_bytes": self.spool_bytes(), "spool_utilization": spool_utilization[0] if spool_utilization else None, "last_internal_tick": tick[1] if tick else None, "time_sync": time_sync, "offdevice_backup": backup[0] if backup else "unknown", "offdevice_backup_updated_at": backup[1] if backup else None, "offdevice_backup_error": backup_error[0] if backup_error else None, "offdevice_backup_age_seconds": backup_age, "offdevice_backup_healthy": bool(backup and not backup_error and backup[0] == "verified" and backup_age is not None and backup_age <= 86400)}
+        return {"collector_id": self.collector_id, "collector_generation": self.collector_generation(), "latest_durable_observation": latest, "pending_batches": pending[0], "quarantined_batches": quarantined, "pending_bytes": pending[1], "oldest_pending_at": pending[2], "oldest_pending_age_seconds": oldest_pending_age, "last_cloud_acknowledgement": ack, "verified_archive_count": archive[0], "last_verified_archive_at": archive[1], "disk_free_bytes": stat.f_bavail * stat.f_frsize, "spool_bytes": self.spool_bytes(), "spool_utilization": spool_utilization[0] if spool_utilization else None, "last_internal_tick": tick[1] if tick else None, "time_sync": time_sync, "offdevice_backup": backup[0] if backup else "unknown", "offdevice_backup_updated_at": backup[1] if backup else None, "offdevice_backup_error": backup_error[0] if backup_error else None, "offdevice_backup_age_seconds": backup_age, "offdevice_backup_healthy": bool(backup and not backup_error and backup[0] == "verified" and backup_age is not None and backup_age <= 86400)}
 
     def spool_bytes(self) -> int:
         total = 0

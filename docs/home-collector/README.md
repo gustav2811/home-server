@@ -207,6 +207,34 @@ Docker Compose uses restart policy `unless-stopped`; no public ports are publish
 5. The collector's local SQLite store retains delivered evidence. Monitor if storage grows materially before considering local pruning.
 6. The **private** age key must be kept on the Mac plus a separate secure recovery copy; it must never be deployed to the Lenovo.
 
+### Tapo history archive
+
+The repository now contains a separate history archive path. It is distinct from
+the full SQLite recovery snapshots above.
+
+- `collector archive-export` streams only delivered batches into a deterministic
+  gzip JSONL object. Each record contains the exact persisted batch body,
+  SHA-256 metadata and delivery timestamps.
+- `collector archive-verify` validates the compressed object, every batch body,
+  collector identity and observation count.
+- `ops/build_parquet.py` creates a Zstandard-compressed Parquet projection for
+  local DuckDB queries. The `archive` optional dependency is not part of the
+  production collector image.
+- `ops/archive_parquet_retention.py` plans or applies a TTL to derived Parquet
+  files through their manifest sidecars. It never deletes exact R2 archive
+  objects.
+- `ops/archive-r2.sh` uploads the object and manifest to the separate
+  `home-collector-tapo-archive/v1` prefix, downloads both objects again, compares
+  them byte-for-byte, registers the verified cutoff with the signed telemetry
+  Worker and records local verification.
+- `collector archive-prune` is the only delivered-row TTL operation. It requires
+  the exact registered archive hash and cannot delete pending or quarantined
+  batches.
+
+The archive prefix must not inherit the short recovery-snapshot lifecycle rule.
+The host wrapper is source-only until a tested GHCR collector release, host
+installation, R2 round trip and restore drill are complete.
+
 ### Recovery cautions
 
 A backup includes **sensitive configuration and credentials**. Decrypt only onto a trusted machine into a private (`0700`) directory, ideally extracting only `collector.sqlite3` when verifying. Do **not** publish the archive or any extracted secrets. For a true host replacement, keep the old collector stopped, verify the recovered database, follow the repository's **server-generation reconciliation** procedure before cloud egress, and never start two copies of the same persistent collector identity.

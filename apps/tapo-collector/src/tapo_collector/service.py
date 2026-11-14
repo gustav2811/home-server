@@ -172,7 +172,21 @@ class Service:
 
     def health_snapshot(self) -> dict[str, object]:
         status = self.outbox.status()
-        return {key: status.get(key) for key in ("last_internal_tick", "offdevice_backup_updated_at", "offdevice_backup_healthy", "offdevice_backup_error", "spool_bytes", "disk_free_bytes", "time_sync", "quarantined_batches")}
+        return {
+            key: status.get(key)
+            for key in (
+                "last_internal_tick",
+                "offdevice_backup_updated_at",
+                "offdevice_backup_healthy",
+                "offdevice_backup_error",
+                "verified_archive_count",
+                "last_verified_archive_at",
+                "spool_bytes",
+                "disk_free_bytes",
+                "time_sync",
+                "quarantined_batches",
+            )
+        }
 
     async def run(self) -> None:
         stopping = asyncio.Event()

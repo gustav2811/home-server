@@ -21,6 +21,7 @@ import sentry_sdk
 _RATE_LIMIT_SECONDS = 15 * 60
 _MAX_RELEASE_LENGTH = 200
 _reporter: "Reporter | None" = None
+_EXPECTED_TRANSIENT_EXCEPTIONS = (TimeoutError,)
 
 
 def _release(value: str | None) -> str:
@@ -91,7 +92,11 @@ class Reporter:
             return True
 
     def capture_exception(self, operation: str, exc: BaseException, device_kind: str | None = None) -> None:
-        if not self.enabled or not self._allowed(operation, type(exc).__name__):
+        if (
+            not self.enabled
+            or isinstance(exc, _EXPECTED_TRANSIENT_EXCEPTIONS)
+            or not self._allowed(operation, type(exc).__name__)
+        ):
             return
         try:
             with sentry_sdk.push_scope() as scope:

@@ -50,6 +50,25 @@ def test_capture_is_rate_limited_by_operation_and_type(monkeypatch):
     assert len(calls) == 2
 
 
+def test_expected_timeouts_are_not_reported(monkeypatch):
+    import tapo_collector.sentry as sentry
+
+    calls = []
+    class Scope:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def clear(self): pass
+        def set_tag(self, *args): pass
+
+    monkeypatch.setattr(sentry.sentry_sdk, "push_scope", lambda: Scope())
+    monkeypatch.setattr(sentry.sentry_sdk, "capture_exception", lambda exc: calls.append(exc))
+    reporter = Reporter("https://public@example.ingest.sentry.io/1", "test", init=lambda **kwargs: None)
+
+    reporter.capture_exception("device_query_device_info", TimeoutError())
+
+    assert calls == []
+
+
 def test_sdk_event_preserves_exception_text_and_removes_ambient_data():
     import sentry_sdk
     from sentry_sdk.transport import Transport
