@@ -1,14 +1,5 @@
 name: Tapo stack
 on:
-  pull_request:
-    paths:
-      - 'apps/tapo-collector/**'
-      - 'apps/telemetry-cloudflare/**'
-      - 'libs/source-rpc/**'
-      - 'supabase/**'
-      - '.github/workflows/tapo.yml'
-      - 'package.json'
-      - 'yarn.lock'
   push:
     tags: ['tapo-v*']
   workflow_dispatch:
