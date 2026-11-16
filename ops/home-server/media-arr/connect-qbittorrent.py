@@ -44,9 +44,11 @@ PREFERENCES = {
     "dont_count_slow_torrents": True,
     # Overnight and evening samples showed Healthchecks connects stretching to
     # 2-5 s and gateway latency rising to 30-140 ms while the downloads ran at
-    # 4-10 MB/s. Cap in bytes per second to leave headroom on the home link.
-    "dl_limit": 7 * 1024 * 1024,
-    "up_limit": 3 * 1024 * 1024,
+    # 4-10 MB/s. That was Wi-Fi bufferbloat. On the wired link a speed test reached
+    # ~17-26 MB/s down and ~27 MB/s up with 0.8 ms gateway latency under load, so cap
+    # at about 60% of the line and leave headroom. Bytes per second.
+    "dl_limit": 15 * 1024 * 1024,
+    "up_limit": 5 * 1024 * 1024,
     # Seeding forever uploaded 328 GiB in four days and kept 42 torrents
     # competing for the upstream link. Stop (not remove) at ratio 2 or 72 hours.
     # Imports are hardlinks, so a stopped torrent costs no extra disk.

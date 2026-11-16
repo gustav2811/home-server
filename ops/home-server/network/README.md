@@ -56,6 +56,21 @@ the Lenovo. systemd-networkd is active, and the host resolver is still
 
 See the [11 November maintenance record](../../../docs/home-server-maintenance-audit-2026-11-11.md#deployment-record) for current health checks and rollback paths.
 
+## Wired LAN (2026-11-16)
+
+The Lenovo uses a USB gigabit adapter (`enx00e04c295520`, MAC
+`00:e0:4c:29:55:20`) as its primary link. It owns `192.168.10.78` statically
+([netplan/50-home-ethernet.yaml](netplan/50-home-ethernet.yaml), default route
+metric 100). Wi-Fi `wlp107s0` stays up as a backup at `192.168.10.79` with
+metric 600; see [netplan/wifi-backup-override.md](netplan/wifi-backup-override.md).
+The AdGuard, Caddy and Home Assistant rules, the preflight script and UFW accept
+LAN traffic on the wired interface. [sysctl-home-lan-arp.conf](sysctl-home-lan-arp.conf)
+stops the Wi-Fi link from answering ARP for `.78`.
+
+Router reservation to set: `.78` -> `00:e0:4c:29:55:20`, `.79` -> Wi-Fi MAC
+`a0:51:0b:80:19:57`. Anywhere this README says the Lenovo's Wi-Fi MAC owns
+`.78` or that rules match `wlp107s0`, read it as the wired adapter.
+
 ## Network and service design
 
 | Listener | Bind | Use |

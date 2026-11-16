@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly interface=wlp107s0
+readonly interface=enx00e04c295520
 readonly address=192.168.10.78
 readonly nft=/usr/sbin/nft
 

@@ -52,6 +52,10 @@ services:
       # nested WD mount to the agent.
       FILESYSTEM: /var/lib/beszel-agent
       HUB_URL: http://127.0.0.1:8090
+      # Without this the agent sums every non-virtual interface found at startup
+      # and had only latched tailscale0. Report the wired link and the Wi-Fi
+      # backup; tailscale0 is excluded because its traffic already rides these.
+      NICS: enx00e04c295520,wlp107s0
       KEY: ${BESZEL_AGENT_KEY:?set BESZEL_AGENT_KEY in monitoring.env}
       # The adapter reads fresh snapshots; the agent still has no raw devices
       # or SMART capabilities. Snapshots expire after a 15-minute grace period.

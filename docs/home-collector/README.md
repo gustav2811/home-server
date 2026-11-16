@@ -18,7 +18,7 @@ A small, headless Lenovo laptop polls a Tapo P110 smart plug on the Lelit Bianca
 | Component | Actual location / identity | Purpose |
 |---|---|---|
 | Host | Lenovo Yoga 730-13IWL, Ubuntu Server 26.04.1 LTS, `home-server` | Always-on headless Linux host |
-| LAN | `192.168.10.78`, Wi-Fi `wlp107s0` | Reaches Tapo devices on home Wi-Fi |
+| LAN | `192.168.10.78`, wired `enx00e04c295520` (Wi-Fi `wlp107s0` backup at `.79`) | Reaches Tapo devices on home Wi-Fi |
 | Tailnet | `100.65.165.88`, Tailscale SSH enabled | Private remote administration |
 | Collector | Docker Compose service `collector`; container `home-collector-collector-1` | Tapo polling, durable spool, signed uploads |
 | Collector enrollment | `lenovo-home-server-01`, generation `1` at commissioning | Persistent identity bound to local SQLite spool |
