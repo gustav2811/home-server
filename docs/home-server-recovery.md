@@ -16,7 +16,7 @@ The sanitized host configuration captured for E1 is in
 | Encryption and destination | `tar.gz` encrypted to the age public recipient; private R2 bucket prefix `homeassistant/` | `tar` encrypted to the same age public recipient; private R2 bucket root |
 | Schedule | Daily at 06:15 SAST, persistent systemd timer, up to 3 minutes randomized delay | Daily at 06:00 SAST, persistent systemd timer, up to 5 minutes randomized delay |
 | Verification in the live job | R2 object is downloaded and compared byte-for-byte with the local ciphertext | R2 object is downloaded and compared byte-for-byte; only then does the job set `offdevice_backup=verified` |
-| Retention | No local pruning; R2 expires `homeassistant/` objects after 30 days | R2 expires `home-collector-` objects after 21 days; the deployed wrapper does not invoke the old mounted-drive retention flow |
+| Retention | No local pruning; R2 expires `homeassistant/` objects after 30 days | R2 expires `home-collector-` objects after 7 days; the deployed wrapper does not invoke the old mounted-drive retention flow |
 
 The jobs do not back up a whole host. Home Assistant's archive does not include
 Docker, its service definition, host network/access configuration or its image.
@@ -50,7 +50,7 @@ bytes are not the billable monthly R2 storage average; other product
 entitlements and current billable charges remain unverified.
 
 On 2026-11-04, the Cloudflare lifecycle policy was configured to expire
-`home-collector-` objects after 21 days, `homeassistant/` objects after 30 days,
+`home-collector-` objects after 7 days, `homeassistant/` objects after 30 days,
 and abort incomplete multipart uploads after 7 days. The separate
 `investments-ingest` bucket has no deletion policy pending a data ownership and
 retention decision. Cloudflare may take up to 24 hours to expire matching
@@ -78,8 +78,8 @@ scoped Billing Read token was created in the dashboard; its Terraform block was
 a configuration example, not evidence of a Terraform workspace. Cloudflare
 budget alerts are informational, not spending caps.
 
-The 21-day and 30-day lifecycle settings are age-based expiration windows, not
-guarantees of 21 or 30 successful daily recovery points. If scheduled backups
+The 7-day and 30-day lifecycle settings are age-based expiration windows, not
+guarantees of 7 or 30 successful daily recovery points. If scheduled backups
 miss several days, the lifecycle rules still expire objects when they reach
 their configured age.
 

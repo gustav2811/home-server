@@ -12,7 +12,7 @@
       }
     },
     {
-      "id": "collector-retention-21d",
+      "id": "collector-retention-7d",
       "enabled": true,
       "conditions": {
         "prefix": "home-collector-"
@@ -20,7 +20,7 @@
       "deleteObjectsTransition": {
         "condition": {
           "type": "Age",
-          "maxAge": 1814400
+          "maxAge": 604800
         }
       }
     },

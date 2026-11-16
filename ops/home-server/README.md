@@ -179,7 +179,7 @@ Router DHCP cutover and its LAN acceptance checks remain separate.
 ## Cloudflare R2 budget and retention (A2)
 
 The applied Cloudflare lifecycle policy keeps collector backups under
-`home-collector-` for 21 days and Home Assistant backups under `homeassistant/`
+`home-collector-` for 7 days (cut from 21 on 2026-11-16: each nightly backup is a full 334 MB SQLite copy growing ~12 MB a day, and 21 days would have reached the 7 GB upload cap) and Home Assistant backups under `homeassistant/`
 for 30 days, while aborting incomplete multipart uploads after 7 days. The
 separate `investments-ingest` bucket has no deletion rule and is excluded from
 this work at the owner's direction. Lifecycle expiry can take up to 24 hours.
