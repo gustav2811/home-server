@@ -17,6 +17,19 @@ from .transport import UploadConfig, Uploader
 from .sentry import reporter
 
 
+async def with_session_refresh(native, action):
+    """Run a getter; if the device dropped the session, log in again and retry once.
+
+    Tapo devices expire sessions on their own. That is routine, so only a failure
+    that survives the refresh is an error worth reporting.
+    """
+    try:
+        return await action()
+    except Exception:
+        await native.refresh_session()
+        return await action()
+
+
 class Service:
     def __init__(self, outbox: Outbox, uploader: Uploader | None, devices: list[tuple[str, ReadOnlyDevice, object]], spool_max_bytes: int, disk_margin_bytes: int, upload_batch_limit: int = 10, upload_interval_seconds: float = 2) -> None:
         self.devices, self.outbox, self.uploader = devices, outbox, uploader
@@ -91,7 +104,7 @@ class Service:
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
                     continue
             try:
-                identity = normalise_native_result(await native.get_device_info())
+                identity = normalise_native_result(await with_session_refresh(native, native.get_device_info))
                 actual_id = next((str(identity[key]) for key in ("device_id", "deviceId", "device_id_hash") if identity.get(key)), None)
                 if actual_id != device.device_id:
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", "wrong_device_id")
@@ -112,30 +125,26 @@ class Service:
                 managed["last_usage"] = monotonic
             for query in queries:
                 try:
-                    await device.run(query)
+                    await with_session_refresh(native, lambda query=query: device.run(query))
                     count += 1
                 except Exception as exc:
                     reporter().capture_exception(f"device_query_{query.method}", exc, kind)
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
-                    try:
-                        await native.refresh_session()
-                        await device.run(query)
-                        count += 1
-                    except Exception as retry_exc:
-                        reporter().capture_exception(f"device_query_{query.method}_retry", retry_exc, kind)
-                        managed["native"] = None
-                        managed["failures"] += 1
-                        managed["next_retry"] = monotonic + min(900, 2 ** min(managed["failures"], 9))
+                    managed["native"] = None
+                    managed["failures"] += 1
+                    managed["next_retry"] = monotonic + min(900, 2 ** min(managed["failures"], 9))
+                    break
             if kind == "p110" and monotonic - managed["last_history"] >= 900:
                 try:
                     from tapo.requests import EnergyDataInterval, PowerDataInterval
                     end = local.date()
                     start = end - timedelta(days=1)
-                    history = await native.get_energy_data(EnergyDataInterval.Hourly, start, end)
+                    history = await with_session_refresh(native, lambda: native.get_energy_data(EnergyDataInterval.Hourly, start, end))
                     count += device.record_energy_history("energy_hourly", history, timedelta(hours=1))
                     # Keep provider `None` entries intact: missing history is not zero power.
                     power_start = now - timedelta(hours=12)
-                    await device.run(Query("power_history", {"start": power_start.isoformat().replace("+00:00", "Z"), "end": now.isoformat().replace("+00:00", "Z")}, lambda: native.get_power_data(PowerDataInterval.Every5Minutes, power_start, now)))
+                    power_query = Query("power_history", {"start": power_start.isoformat().replace("+00:00", "Z"), "end": now.isoformat().replace("+00:00", "Z")}, lambda: native.get_power_data(PowerDataInterval.Every5Minutes, power_start, now))
+                    await with_session_refresh(native, lambda: device.run(power_query))
                     count += 1
                     managed["last_history"] = monotonic
                 except Exception as exc:
@@ -155,7 +164,7 @@ class Service:
                     oldest = local.date() - timedelta(days=7)
                     quarters.add(date(oldest.year, ((oldest.month - 1) // 3) * 3 + 1, 1))
                     for quarter_start in quarters:
-                        history = await native.get_energy_data(EnergyDataInterval.Daily, quarter_start)
+                        history = await with_session_refresh(native, lambda quarter_start=quarter_start: native.get_energy_data(EnergyDataInterval.Daily, quarter_start))
                         count += device.record_energy_history("energy_daily", history, timedelta(days=1))
                     if due_close: self.outbox.set_diagnostic(close_key, "done")
                     if due_recheck: self.outbox.set_diagnostic(recheck_key, "done")
