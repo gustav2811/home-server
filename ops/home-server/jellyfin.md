@@ -130,6 +130,16 @@ To roll back a later update to the systemd-managed deployment, stop
 rollback directory, restore Compose only if it changed, reload systemd, and
 start the service. Preserve the existing config, cache, and media bind mounts.
 
+## Hardware decoding
+
+Hardware decoding is enabled for `h264`, `vc1`, `hevc`, `vp9` and `mpeg2video`
+in `/var/lib/jellyfin/config/config/encoding.xml` (backup:
+`encoding.xml.bak-20261117`). Tone mapping is off. On 2026-11-17 a 10-bit HEVC HDR
+1080p source transcoded to 720p H.264 at about 8.5x real time with 2% CPU for one
+stream, and about 17x in total for two to six streams (CPU 32 to 61%, 62 to 69 C).
+The same transcode with software decoding reached 6.4x with one stream at 84% CPU
+and 96 C. That is roughly 6 streams at 2.8x each, against 2 at 3x each before.
+
 ## Deferred work
 - Confirm whether Jellyfin's persistent configuration and database are
   covered by backups, then test restore coverage. Protect the WD media
