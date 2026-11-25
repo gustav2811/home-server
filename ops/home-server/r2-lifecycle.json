@@ -36,6 +36,19 @@
           "maxAge": 2592000
         }
       }
+    },
+    {
+      "id": "supabase-daily-14d",
+      "enabled": true,
+      "conditions": {
+        "prefix": "supabase-recovery/daily/"
+      },
+      "deleteObjectsTransition": {
+        "condition": {
+          "type": "Age",
+          "maxAge": 1209600
+        }
+      }
     }
   ]
 }
