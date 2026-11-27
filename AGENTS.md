@@ -26,7 +26,9 @@ For the deployed Lenovo/Tapo collector, cloud ingest, host access, canonical cut
 
 The Lenovo Ubuntu server is reachable from the owner's Mac using the existing SSH configuration:
 
-- Connect with `ssh home-server` as Linux user `gustav`, authenticated by the existing SSH key.
+- Run every `ssh home-server` command from the user's home directory (`cd ~`), not from the repository directory, so the user-level SSH configuration applies.
+- Connect with `ssh home-server` as Linux user `gustav`, authenticated by the existing SSH key. This is the direct route and works on the home LAN. Try it first.
+- If the direct route fails (timeout, no route, host unreachable), the owner is away from home. Retry through Tailscale by adding the options below to the same command. Use the direct route again whenever it works.
 - Work as the unprivileged user by default; do not connect as root.
 - The host uses classic `sudo.ws` with a global per-user sudo timestamp and a 10-minute inactivity timeout. Successful privileged commands refresh the timestamp, which is shared across SSH sessions for `gustav`.
 
@@ -36,7 +38,19 @@ The owner may unlock sudo in a separate Mac terminal by running:
 ssh -tt home-server 'sudo -v'
 ```
 
-The owner enters the Linux password directly. **Always use `sudo -n` for privileged commands from an agent.** If it fails, stop privileged work and tell the owner to unlock sudo; do not retry repeatedly, request or handle the password, or work around the authentication. To revoke the cached elevation, the owner can run `ssh home-server 'sudo -K'`.
+When the owner is away from home, they unlock sudo through Tailscale instead:
+
+```bash
+ssh -tt -o HostName=home-server.tail26188d.ts.net -o HostKeyAlias=192.168.10.78 home-server 'sudo -v'
+```
+
+The same `-o HostName=... -o HostKeyAlias=...` options apply to every agent command, for example:
+
+```bash
+ssh -o HostName=home-server.tail26188d.ts.net -o HostKeyAlias=192.168.10.78 home-server 'sudo -n systemctl list-timers --all'
+```
+
+Run both from `~`. The owner enters the Linux password directly. **Always use `sudo -n` for privileged commands from an agent.** If it fails, stop privileged work and tell the owner to unlock sudo; do not retry repeatedly, request or handle the password, or work around the authentication. To revoke the cached elevation, the owner can run `ssh home-server 'sudo -K'` (or its Tailscale form).
 
 Agents may perform ordinary, in-scope server administration while the owner's temporary sudo session is active. Use least privilege and inspect before modifying. Do not change sudoers or SSH authentication to bypass an expired session. Do not wipe disks, replace the OS, revoke remote access, or perform irreversible recovery unless the task explicitly calls for it. The repository's remote-access policy does not change local Codex sandbox or command-approval settings.
 
