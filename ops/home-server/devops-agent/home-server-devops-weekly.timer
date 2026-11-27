@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly read-only devops agent review (Sunday 08:30 SAST)
+
+[Timer]
+OnCalendar=Sun *-*-* 08:30:00 Africa/Johannesburg
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly read-only devops agent review
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/devops_run.py weekly
+TimeoutStartSec=30min
+# No NoNewPrivileges: the agent's own sudo (restricted to the ops wrapper) must keep working.
+PrivateTmp=yes
+ProtectHome=yes

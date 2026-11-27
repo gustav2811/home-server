@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for persistent failures every five minutes
+
+[Timer]
+OnBootSec=20min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
