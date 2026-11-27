@@ -1,0 +1,15 @@
+[Unit]
+Description=Verify the scheduled reboot and close the maintenance window
+After=network-online.target docker.service home-server-health.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/home-server-scheduled-reboot/previous-boot-id
+
+[Service]
+Type=oneshot
+# Give containers, the collector and its cloud acknowledgement time to recover.
+ExecStartPre=/usr/bin/sleep 420
+ExecStart=/bin/sh -c 'id=$(cat /var/lib/home-server-scheduled-reboot/previous-boot-id) && systemctl start "home-server-maintenance-post-reboot@$id.service"'
+ExecStopPost=/bin/rm -f /var/lib/home-server-scheduled-reboot/previous-boot-id
+
+[Install]
+WantedBy=multi-user.target

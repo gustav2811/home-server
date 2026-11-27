@@ -282,6 +282,10 @@ def media_application_checks() -> list[str]:
         ("jellyfin", 8096, "/health"),
         ("sonarr", 8989, "/ping"),
         ("radarr", 7878, "/ping"),
+        ("immich", 2283, "/api/server/ping"),
+        ("sabnzbd", 8085, "/api?mode=version&output=json"),
+        ("bookkeep", 8086, "/health"),
+        ("ebooks", 8083, "/health"),
     ):
         try:
             status, _ = local_get(port, path, 1024)

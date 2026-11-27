@@ -1,0 +1,11 @@
+# Bounded json-file logs for every Immich container (previously unbounded).
+x-log: &log
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+services:
+  immich-server: {logging: *log}
+  immich-machine-learning: {logging: *log}
+  redis: {logging: *log}
+  database: {logging: *log}
