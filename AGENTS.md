@@ -29,6 +29,7 @@ The Lenovo Ubuntu server is reachable from the owner's Mac using the existing SS
 - Run every `ssh home-server` command from the user's home directory (`cd ~`), not from the repository directory, so the user-level SSH configuration applies.
 - Connect with `ssh home-server` as Linux user `gustav`, authenticated by the existing SSH key. This is the direct route and works on the home LAN. Try it first.
 - If the direct route fails (timeout, no route, host unreachable), the owner is away from home. Retry through Tailscale by adding the options below to the same command. Use the direct route again whenever it works.
+- A direct-route `No route to host` while the owner is at home can be macOS Local Network permission not yet granted to the app running the agent. Ask the owner to allow it (System Settings > Privacy & Security > Local Network) before assuming they are away.
 - Work as the unprivileged user by default; do not connect as root.
 - The host uses classic `sudo.ws` with a global per-user sudo timestamp and a 10-minute inactivity timeout. Successful privileged commands refresh the timestamp, which is shared across SSH sessions for `gustav`.
 
