@@ -1,0 +1,8 @@
+# Auto-merged with compose.yaml by Docker Compose. Adds bounded logs.
+services:
+  cwa:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
