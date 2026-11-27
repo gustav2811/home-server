@@ -1,0 +1,124 @@
+{
+  "batch_id": "redacted-batch",
+  "collector_generation": 1,
+  "collector_id": "redacted-collector",
+  "collector_version": "live-v4",
+  "created_at": "2026-10-18T04:23:45Z",
+  "observations": [
+    {
+      "device_id": "redacted-device",
+      "method": "current_power",
+      "observation_id": "redacted-current_power",
+      "observed_at": "2026-10-18T04:23:43Z",
+      "query_revision": 1,
+      "requested_interval": null,
+      "result": {
+        "current_power": 1
+      }
+    },
+    {
+      "device_id": "redacted-device",
+      "method": "device_info",
+      "observation_id": "redacted-device_info",
+      "observed_at": "2026-10-18T04:23:43Z",
+      "query_revision": 1,
+      "requested_interval": null,
+      "result": {
+        "device_id": "redacted-device",
+        "firmware_version": "1.4.3 Build 251223 Rel.100616",
+        "hardware_version": "1.20",
+        "model": "P110"
+      }
+    },
+    {
+      "device_id": "redacted-device",
+      "method": "energy_hourly",
+      "observation_id": "redacted-energy_hourly",
+      "observed_at": "2026-10-18T04:23:43Z",
+      "query_revision": 1,
+      "requested_interval": {
+        "end": "2026-10-16T23:00:00Z",
+        "start": "2026-10-16T22:00:00Z"
+      },
+      "result": {
+        "energy_wh": 0,
+        "period_end": "2026-10-16T23:00:00Z",
+        "period_start": "2026-10-16T22:00:00Z"
+      }
+    },
+    {
+      "device_id": "redacted-device",
+      "method": "energy_today",
+      "observation_id": "redacted-energy_today",
+      "observed_at": "2026-10-18T04:23:43Z",
+      "query_revision": 1,
+      "requested_interval": null,
+      "result": {
+        "energy_wh": 446,
+        "period_end": "2026-10-18T22:00:00Z",
+        "period_start": "2026-10-17T22:00:00Z"
+      }
+    },
+    {
+      "device_id": "redacted-device",
+      "method": "device_usage",
+      "observation_id": "redacted-device_usage",
+      "observed_at": "2026-10-18T04:23:44Z",
+      "query_revision": 1,
+      "requested_interval": null,
+      "result": {
+        "period_end": "2026-10-18T22:00:00Z",
+        "period_start": "2026-10-17T22:00:00Z",
+        "power_usage": {
+          "today_wh": 0
+        }
+      }
+    },
+    {
+      "device_id": "redacted-device",
+      "method": "energy_daily",
+      "observation_id": "redacted-energy_daily",
+      "observed_at": "2026-10-18T04:23:44Z",
+      "query_revision": 1,
+      "requested_interval": {
+        "end": "2026-10-01T22:00:00Z",
+        "start": "2026-09-30T22:00:00Z"
+      },
+      "result": {
+        "energy_wh": 0,
+        "period_end": "2026-10-01T22:00:00Z",
+        "period_start": "2026-09-30T22:00:00Z"
+      }
+    },
+    {
+      "device_id": "redacted-device",
+      "method": "power_history",
+      "observation_id": "redacted-power_history",
+      "observed_at": "2026-10-18T04:23:44Z",
+      "query_revision": 1,
+      "requested_interval": {
+        "end": "2026-10-18T08:00:00+02:00",
+        "start": "2026-10-17T20:00:00+02:00"
+      },
+      "result": {
+        "entries": [
+          {
+            "power": null,
+            "start_date_time": "2026-10-17T18:00:00Z"
+          },
+          {
+            "power": null,
+            "start_date_time": "2026-10-17T18:05:00Z"
+          },
+          {
+            "power": null,
+            "start_date_time": "2026-10-17T18:10:00Z"
+          }
+        ],
+        "period_end": "2026-10-18T08:00:00+02:00",
+        "period_start": "2026-10-17T20:00:00+02:00"
+      }
+    }
+  ],
+  "v": 1
+}

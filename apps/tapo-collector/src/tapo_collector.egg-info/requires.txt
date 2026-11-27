@@ -1,0 +1,8 @@
+sentry-sdk==2.20.0
+tapo==0.11.1
+
+[archive]
+duckdb>=1.0
+
+[test]
+pytest>=8.0

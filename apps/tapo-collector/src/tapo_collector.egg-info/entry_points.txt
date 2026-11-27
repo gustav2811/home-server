@@ -1,0 +1,2 @@
+[console_scripts]
+collector = tapo_collector.cli:main

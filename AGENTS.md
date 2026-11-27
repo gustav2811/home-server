@@ -49,3 +49,9 @@ ssh home-server 'sudo -n systemctl list-timers --all'
 ```
 
 Preserve the SQLite database, pending batches, and quarantined batches. Never print or copy Tapo passwords, HMAC signing keys, R2 credentials, or private encryption keys into logs, chat, or repository files. After authorized service or configuration changes, verify collector health, durable observations, and cloud acknowledgements. This SSH workflow can be shared by agents running on the owner's Mac; do not create separate Linux accounts just for agents.
+
+## Finance repo contract
+
+- The receiver (`apps/telemetry-cloudflare`), `libs/source-rpc`, the `tapo_*` Supabase migrations and the dashboard utilities pages live in `gustav2811/personal-finance` (`~/code/personal/investments`). Paths to them in these docs refer to that repo.
+- The wire protocol is guarded by `apps/tapo-collector/tests/test_wire_contract.py` and its golden fixture, which must stay byte-identical to `apps/telemetry-cloudflare/fixtures/native-collector-v1.signed.json` in the finance repo. Change both in the same coordinated pair of PRs.
+- The finance-data backup script moved to the finance repo (`tools/finance-data/backup-mac.py`). It writes to this server's `home-collector-backups` R2 bucket, so keep that bucket and the shared R2 budget guard in mind when changing either side.

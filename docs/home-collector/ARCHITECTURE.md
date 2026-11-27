@@ -70,9 +70,9 @@ images to the Lenovo. See [release policy](./README.md#collector-image-releases-
 | R2 client credentials | `/root/.config/rclone/rclone.conf` (**secret, mode 0600**) |
 | Mac recovery identity | `~/.config/home-collector/identity.txt` (**private**) |
 | Collector source | `apps/tapo-collector/` |
-| Worker source | `apps/telemetry-cloudflare/` |
-| Database schema changes | `supabase/migrations/20261018*_tapo_*.sql` |
-| Utilities frontend | `apps/dashboard/features/utilities/` |
+| Worker source | `personal-finance:apps/telemetry-cloudflare/` |
+| Database schema changes | `personal-finance:supabase/migrations/20261018*_tapo_*.sql` |
+| Utilities frontend | `personal-finance:apps/dashboard/features/utilities/` |
 
 ## Quick checks (Lenovo, any directory)
 

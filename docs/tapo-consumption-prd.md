@@ -212,7 +212,7 @@ The read model returns nullable energy, quality, method, finality, coverage, las
 | Component | Lean V1 change |
 | --- | --- |
 | `apps/tapo-collector` | Linux amd64 image, pinned tested Tapo adapter, SQLite outbox, Compose and status/backup tools |
-| `apps/telemetry-cloudflare` | Authenticated synchronous Worker; Supabase RPC client and source mapper; no R2/queue binding or cron |
+| `personal-finance:apps/telemetry-cloudflare` | Authenticated synchronous Worker; Supabase RPC client and source mapper; no R2/queue binding or cron |
 | Existing ingest consumer | Leave ISMRT/Tuya jobs intact; retire future Tuya scheduling/health at cutover; reuse existing health scheduling for Tapo freshness where practical |
 | Supabase | Atomic ingestion/dedup RPC, minimal enrollment/assignment storage, canonical read model and authorization |
 | CI/deployment | Add collector/receiver path filters and tests; migrate before receiver rollout; publish pinned collector image separately from local installation |

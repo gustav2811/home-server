@@ -27,7 +27,7 @@ A small, headless Lenovo laptop polls a Tapo P110 smart plug on the Lelit Bianca
 | Receiver endpoint | `https://investments-telemetry-mac-acceptance.gustav-klingbiel.workers.dev/v1/telemetry/tapo/batches` | POST-only signed batch endpoint |
 | Signing key ID | `lenovo-20261022` | Cloudflare `COLLECTOR_HMAC_KEYS` entry for Lenovo (never commit key material) |
 | Supabase | Project `finance-data` (`irykogsfzzoexmnnthgc`), schema `consumption` | Device enrollment, evidence, readings |
-| Dashboard | `apps/dashboard/features/utilities/` and `apps/dashboard/domain/consumption/` | Household utilities and energy views |
+| Dashboard | `personal-finance:apps/dashboard/features/utilities/` and `personal-finance:apps/dashboard/domain/consumption/` | Household utilities and energy views |
 | Backup destination | Private R2 bucket `home-collector-backups` | Encrypted off-site archives |
 | R2 client | Host root `rclone` remote `r2backup` | Upload/download backup objects via S3-compatible API |
 | Recovery identity | Mac `~/.config/home-collector/identity.txt` | `age` private decryption identity, **not on server** |
@@ -77,12 +77,12 @@ Important repository paths (source-of-truth for code, **not necessarily the same
 - `apps/tapo-collector/Dockerfile`, `apps/tapo-collector/compose.yaml`: image and Compose definitions.
 - `apps/tapo-collector/ops/backup.py`: online SQLite snapshot/verify logic **included in the container image**.
 - `apps/tapo-collector/README-operations.md`: original operations runbook; its mounted-filesystem backup instructions are **not** the current R2 deployment.
-- `apps/telemetry-cloudflare/src/index.ts`: HMAC authentication, validation and Supabase RPC call.
-- `apps/telemetry-cloudflare/wrangler.toml`: Worker configuration; explicitly enabled `mac-acceptance` environment.
-- `supabase/migrations/20261018042937_tapo_atomic_ingestion.sql` and follow-up `tapo_*` migrations: database ingestion, enrollment, reading eligibility and reporting semantics.
-- `apps/dashboard/lib/supabase/read.ts`: calls `canonical_daily_energy_v1` and `tapo_collector_status_v1`.
-- `apps/dashboard/features/utilities/queries.ts`: loads the energy panel data.
-- `apps/dashboard/domain/consumption/energy-model.ts`: utilities computations and presentation model.
+- `personal-finance:apps/telemetry-cloudflare/src/index.ts`: HMAC authentication, validation and Supabase RPC call.
+- `personal-finance:apps/telemetry-cloudflare/wrangler.toml`: Worker configuration; explicitly enabled `mac-acceptance` environment.
+- `personal-finance:supabase/migrations/20261018042937_tapo_atomic_ingestion.sql` and follow-up `tapo_*` migrations: database ingestion, enrollment, reading eligibility and reporting semantics.
+- `personal-finance:apps/dashboard/lib/supabase/read.ts`: calls `canonical_daily_energy_v1` and `tapo_collector_status_v1`.
+- `personal-finance:apps/dashboard/features/utilities/queries.ts`: loads the energy panel data.
+- `personal-finance:apps/dashboard/domain/consumption/energy-model.ts`: utilities computations and presentation model.
 - `docs/tapo-consumption-prd.md`, `docs/home-collector-prd.md`, `docs/tapo-delivery.md`: design/background; **some deployment status is outdated**.
 
 ## 4. Paths on the Lenovo (actual deployment)
