@@ -67,3 +67,8 @@ The owner leaves in about two weeks, so Stage 2 must be decided with a few days 
 
 ## Out of scope
 Pinning mutable image tags, Immich takeout cleanup and any new services. Tracked separately.
+
+## Follow-up, 2026-11-27 (after the first PR)
+- **Image pinning:** only sabnzbd was mutable (`:latest`); it is now pinned to its running digest (`ops/home-server/sabnzbd/compose.yaml`) and added to the weekly image review. Everything else in the repo was already digest-pinned; Immich uses version tags (`v3.4.2`) and is left as is.
+- **Sudoers:** `/etc/sudoers.d/90-gustav-agent-sudo` is now mode 0440; `visudo -c` is clean.
+- **Collector rollback:** `ops rollback-collector` is deployed but needs **stage 3**; the stage is 2, so it is inactive. It refuses unless the collector is not healthy, its release changed within 48 hours, and an earlier GHCR digest is recorded in `release-*.env` (the current previous release is a local image, so it cannot run today). It restores the original release if the old one does not become healthy, and never touches the spool or secrets. A downgrade may need schema or generation reconciliation. Verified live: refuses at stage 2, and at stage 3 refuses while the collector is healthy. Raising the stage to 3 is the owner's decision.
