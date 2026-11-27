@@ -86,6 +86,37 @@ class Commands(unittest.TestCase):
             ops.cmd_show_compose("homeassistant")
         self.assertEqual(ops.cmd_show_compose("sabnzbd"), 0)
 
+    def test_collector_release_selection(self):
+        A = "ghcr.io/gustav2811/tapo-collector@sha256:" + "a" * 64
+        B = "ghcr.io/gustav2811/tapo-collector@sha256:" + "b" * 64
+        LOCAL = "home-collector-local:0.2.1"
+        self.assertEqual(ops.release_image("X=1\nCOLLECTOR_IMAGE=" + A + "\nY=2"), A)
+        self.assertIsNone(ops.release_image("nothing here"))
+        c = [("release-20261101.env", LOCAL), ("release-20261110.env", A), ("release-20261120.env", B)]
+        self.assertEqual(ops.pick_previous(c, B), A)          # newest earlier GHCR digest
+        self.assertIsNone(ops.pick_previous([("r1", LOCAL)], B))  # local/non-GHCR is never a target
+        self.assertIsNone(ops.pick_previous([("r1", B)], B))      # same as current
+        self.assertIsNone(ops.pick_previous([("r1", "ghcr.io/evil/x@sha256:" + "a" * 64)], B))
+
+    def test_collector_rollback_needs_stage_3(self):
+        Path(f"{TMP}/etc/stage").write_text("2")
+        with self.assertRaises(ops.Refusal):
+            ops.cmd_rollback_collector()
+
+    def test_collector_rollback_refuses_when_healthy_or_old(self):
+        Path(f"{TMP}/etc/stage").write_text("3")
+        d = Path(f"{TMP}/opt/home-collector")
+        d.mkdir(parents=True, exist_ok=True)
+        img = "ghcr.io/gustav2811/tapo-collector@sha256:" + "b" * 64
+        (d / "release.env").write_text(f"COLLECTOR_IMAGE={img}\nSECRET=x\n")
+        with patch.object(ops, "COLLECTOR_DIR", d), patch.object(ops, "collector_unhealthy", return_value=False):
+            with self.assertRaises(ops.Refusal):
+                ops.cmd_rollback_collector()
+        os.utime(d / "release.env", (0, 0))
+        with patch.object(ops, "COLLECTOR_DIR", d), patch.object(ops, "collector_unhealthy", return_value=True):
+            with self.assertRaises(ops.Refusal):
+                ops.cmd_rollback_collector()
+
     def test_rollback_requires_recorded_change(self):
         Path(f"{TMP}/etc/stage").write_text("2")
         with self.assertRaises(ops.Refusal):

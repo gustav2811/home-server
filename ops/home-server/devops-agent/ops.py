@@ -4,7 +4,7 @@
 The agent has no shell and no raw docker. Every privileged action is a subcommand here.
 Arguments are validated against fixed allowlists, mutating commands take a lock, are
 rate limited, are gated by /etc/home-server-devops/stage, and everything is logged.
-Subcommands: status, logs, restart, prune-disk, show-compose, edit-compose, rollback-config.
+Subcommands: status, logs, restart, prune-disk, show-compose, edit-compose, rollback-config, rollback-collector (stage 3).
 """
 import fcntl
 import json
@@ -23,6 +23,7 @@ LOGDIR = Path(os.environ.get("OPS_LOG", "/var/log/home-server-devops"))
 BACKUPS = Path(os.environ.get("OPS_BACKUPS", "/var/backups/home-server-devops"))
 LOCK = Path(os.environ.get("OPS_LOCK", "/run/home-server-devops.lock"))
 OPT = Path(os.environ.get("OPS_OPT", "/opt"))
+COLLECTOR_DIR = Path(os.environ.get("OPS_COLLECTOR", "/opt/home-collector"))
 PROPOSALS = Path(os.environ.get("OPS_PROPOSALS", "/var/lib/home-server-devops-agent/proposals"))
 
 # Units this tool may restart (collector, docker, tailscale, ssh, firewall are deliberately absent).
@@ -58,6 +59,8 @@ DENY_MOUNT_PREFIXES = ("/var/run/docker.sock", "/run/docker.sock", "/etc", "/roo
                        "/opt/home-collector", "/var/lib/home-collector", "/boot", "/proc", "/sys", "/dev")
 MAX_EDIT_BYTES = 16384
 RESTART_LIMIT, RESTART_WINDOW = 2, 3600
+COLLECTOR_IMAGE = re.compile(r"^ghcr\.io/gustav2811/tapo-collector@sha256:[0-9a-f]{64}$")
+RELEASE_MAX_AGE = 48 * 3600
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,80}$")
 
 
@@ -243,6 +246,77 @@ def cmd_show_compose(stack: str) -> int:
     return 0
 
 
+def release_image(text: str) -> str | None:
+    """COLLECTOR_IMAGE value from a release env file; nothing else in the file is read or printed."""
+    for line in text.splitlines():
+        if line.startswith("COLLECTOR_IMAGE="):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+def pick_previous(candidates: list[tuple[str, str]], current: str) -> str | None:
+    """candidates: (filename, COLLECTOR_IMAGE) pairs. Newest earlier GHCR digest that differs from current."""
+    for _, image in sorted(candidates, reverse=True):
+        if image and image != current and COLLECTOR_IMAGE.match(image):
+            return image
+    return None
+
+
+def collector_unhealthy() -> bool:
+    out = run("docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", "home-collector-collector-1")
+    return out.returncode != 0 or out.stdout.split()[:2] != ["running", "healthy"]
+
+
+def collector_up(env_file: Path) -> bool:
+    res = run("docker", "compose", "--env-file", str(env_file), "up", "-d", "--wait", "--wait-timeout", "120", cwd=str(COLLECTOR_DIR), timeout=240)
+    return res.returncode == 0
+
+
+def cmd_rollback_collector() -> int:
+    """Return the collector to the previous recorded GHCR digest. Never touches the spool, secrets or compose file."""
+    require_stage(3)
+    current_env = COLLECTOR_DIR / "release.env"
+    with Lock():
+        text = current_env.read_text()
+        current = release_image(text)
+        if not current or not COLLECTOR_IMAGE.match(current):
+            raise Refusal("current collector release is not a GHCR digest; refusing")
+        if time.time() - current_env.stat().st_mtime > RELEASE_MAX_AGE:
+            raise Refusal("no collector release change in the last 48 hours; refusing to roll back")
+        if not collector_unhealthy():
+            raise Refusal("collector is running and healthy; refusing to roll back")
+        cands = [(p.name, release_image(p.read_text()) or "") for p in COLLECTOR_DIR.glob("release-2*.env")]
+        previous = pick_previous(cands, current)
+        if not previous:
+            raise Refusal("no earlier GHCR digest recorded in release-*.env; report to the owner")
+        ts = time.strftime("%Y%m%dT%H%M%S")
+        bdir = BACKUPS / "collector"
+        bdir.mkdir(parents=True, exist_ok=True)
+        backup = bdir / f"{ts}.release.env"
+        backup.write_text(text)
+        os.chmod(backup, 0o600)
+        nxt = current_env.with_name("release.env.rollback")
+        nxt.write_text("\n".join(f"COLLECTOR_IMAGE={previous}" if l.startswith("COLLECTOR_IMAGE=") else l for l in text.splitlines()) + "\n")
+        os.chmod(nxt, 0o600)
+        if run("docker", "compose", "--env-file", str(nxt), "config", "-q", cwd=str(COLLECTOR_DIR)).returncode:
+            nxt.unlink()
+            raise Refusal("compose config validation failed for the previous release")
+        if run("docker", "image", "inspect", previous).returncode and run("docker", "pull", previous, timeout=600).returncode:
+            nxt.unlink()
+            raise Refusal("previous GHCR digest is not available locally and could not be pulled")
+        nxt.replace(current_env)
+        if not collector_up(current_env):
+            current_env.write_text(text)
+            os.chmod(current_env, 0o600)
+            collector_up(current_env)
+            log("rollback-collector", outcome="failed-restored", previous=previous)
+            print("rollback did not become healthy; the original release was restored")
+            return 3
+        log("rollback-collector", outcome="applied", previous=previous, backup=str(backup))
+        print(f"collector rolled back to {previous}. Spool and secrets untouched. Report to the owner: schema or generation reconciliation may be needed.")
+        return 0
+
+
 def cmd_prune_disk() -> int:
     with Lock():
         run("docker", "image", "prune", "-f")
@@ -349,6 +423,7 @@ COMMANDS = {
     "show-compose": (cmd_show_compose, 1, 1),
     "edit-compose": (cmd_edit_compose, 2, 2),
     "rollback-config": (cmd_rollback_config, 1, 1),
+    "rollback-collector": (cmd_rollback_collector, 0, 0),
 }
 
 
