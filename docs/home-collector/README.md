@@ -457,3 +457,11 @@ matches the successful GHCR release recorded above, with fresh cloud ACK and
 zero backlog. Runtime files have not changed since that release; the remaining
 commits update tests, policy examples and operational evidence. No further
 production deployment or restart is needed for this feature.
+
+### Release record: first home-server repo release (2026-11-27)
+
+- Source: `f01c62837da533f00bf940a6fabb3cf4f4908e4b`, tag `tapo-v0.2.2-home-server-repo`, workflow run `46035904957` (`gustav2811/home-server`).
+- Deployed digest: `ghcr.io/gustav2811/tapo-collector@sha256:2d6c2e6736a6085741c2536c78e50206892400cb8960d256a89ed4b076d936b9`, pulled on the Lenovo by exact digest and applied through `release.env` (17:04 UTC). Reached over Tailscale because the LAN route was unavailable.
+- Previous release (rollback): `home-collector-local:0.2.1-session-refresh-bd82af8`, a local-image historical deployment. Saved as `/opt/home-collector/release-before-ghcr-home-server-20261127.env`.
+- Pre-deploy: manual `home-collector-backup.service` run, encrypted R2 archive `home-collector-20261127T170254Z.tar.gz.age` byte-verified.
+- Verified after replacement: container healthy; durable observation 17:04:22Z; cloud acknowledgement 17:04:24Z; pending batches 0; time sync synchronized; off-device backup verified; collector generation 1; watchdog and backup timers active.
