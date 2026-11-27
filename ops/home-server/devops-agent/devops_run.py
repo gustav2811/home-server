@@ -183,9 +183,15 @@ def locked_session(mode: str, codes: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if os.geteuid() != 0 or not argv or argv[0] not in ("dispatch", "weekly"):
-        print("usage (root): devops_run.py dispatch|weekly", file=sys.stderr)
+    if os.geteuid() != 0 or not argv or argv[0] not in ("dispatch", "weekly", "session-now"):
+        print("usage (root): devops_run.py dispatch|weekly|session-now CODE...", file=sys.stderr)
         return 2
+    if argv[0] == "session-now":  # owner/drill entry: skips persistence and budget, still validated and locked
+        codes = valid_codes(argv[1:])
+        if not codes or len(codes) != len(set(argv[1:])):
+            print("session-now needs valid alert codes", file=sys.stderr)
+            return 2
+        return locked_session("alert", codes)
     now = time.time()
     state = load_state()
     if argv[0] == "weekly":
