@@ -56,7 +56,7 @@ Never allowed: sudoers, SSH or Tailscale config, firewall, credentials, the coll
 **Reporting.** Each session writes `/var/log/home-server-devops/<timestamp>-<incident>.md` (actions, wrapper outputs, outcome) and sends one ntfy summary through the existing publisher. A non-resolved outcome sends a high-priority notice.
 
 ## Phases
-1. **Foundations (no agent):** create the user, wrappers, sudoers allowlist, logging and lock; unit-test wrapper argument validation and dispatcher limits.
+1. **Foundations (no agent), done 2026-11-27:** user `home-server-devops`, `ops` wrapper (status, logs, restart, prune-disk at stage 1; edit-compose and rollback-config gated to stage 2), sudoers allowlist, logging, lock, restart rate limit, 10 unit tests, verified live (allowed calls work; collector, tailscaled, raw docker and a shell are refused). `ops-rollback-collector` is **not yet implemented** and is deferred to Stage 2 work. The dispatcher and its session limits move to phase 4 with the launcher. Code: `ops/home-server/devops-agent/`.
 2. **Runbook:** write and review `RUNBOOK.md` against every monitor alert code and the AGENTS.md rules.
 3. **Auth and egress:** generate the token with `claude setup-token`, store it root-owned, prove `claude -p` works with it on the server, prove no API key is in the environment, add the auth-expiry probe and check firewall egress.
 4. **Stage 1, read-only plus restart:** weekly review mode and alert mode limited to `ops-status`, `ops-restart` and `ops-prune-disk`. Verify logs and ntfy delivery.

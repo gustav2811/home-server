@@ -1,0 +1,10 @@
+# The devops agent may run exactly one program as root. That program validates its
+# own arguments against fixed allowlists (see ops.py). No shell, no raw docker.
+Defaults:home-server-devops env_reset, use_pty, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+Defaults:home-server-devops timestamp_timeout=0
+home-server-devops ALL=(root) NOPASSWD: /opt/home-server-devops/bin/ops status, \
+    /opt/home-server-devops/bin/ops logs *, \
+    /opt/home-server-devops/bin/ops restart *, \
+    /opt/home-server-devops/bin/ops prune-disk, \
+    /opt/home-server-devops/bin/ops edit-compose *, \
+    /opt/home-server-devops/bin/ops rollback-config *

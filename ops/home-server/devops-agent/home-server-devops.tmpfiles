@@ -1,0 +1,5 @@
+d /var/lib/home-server-devops-agent 0700 home-server-devops home-server-devops -
+d /var/lib/home-server-devops 0700 root root -
+d /var/log/home-server-devops 0750 root adm -
+d /etc/home-server-devops 0755 root root -
+d /var/backups/home-server-devops 0700 root root -
