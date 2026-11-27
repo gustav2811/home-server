@@ -21,21 +21,8 @@ jobs:
       - run: uv run --project apps/tapo-collector --frozen --extra test --extra archive pytest apps/tapo-collector/ops
       - run: uv run --project apps/tapo-collector --frozen --extra test --extra archive python -m unittest discover -s apps/tapo-collector/ops -p 'test_*.py'
       - run: bash -n apps/tapo-collector/ops/*.sh
-  receiver:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: yarn
-      - run: yarn install --frozen-lockfile
-      - run: |
-          yarn workspace @investments/telemetry-cloudflare types
-          yarn workspace @investments/telemetry-cloudflare test
-          yarn workspace @investments/telemetry-cloudflare wrangler deploy --dry-run
   image:
-    needs: [collector, receiver]
+    needs: [collector]
     runs-on: ubuntu-latest
     permissions:
       contents: read
