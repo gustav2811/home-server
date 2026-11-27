@@ -1,0 +1,13 @@
+[Unit]
+Description=Bounded self-heal of unhealthy containers and low disk
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-maintenance/self_heal.py
+StateDirectory=home-server-self-heal
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

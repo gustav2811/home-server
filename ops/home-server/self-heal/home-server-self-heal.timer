@@ -1,0 +1,10 @@
+[Unit]
+Description=Run home-server self-heal every five minutes
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
