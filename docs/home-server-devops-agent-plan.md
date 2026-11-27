@@ -8,20 +8,35 @@ A last-resort responder: a Claude Code session on the Lenovo that wakes on alert
 ## Decisions
 | Topic | Decision |
 | --- | --- |
-| Authentication | Subscription login (owner's choice). |
+| Authentication | Subscription only. **No API key, no fallback, no billed usage.** |
+| Credential | One-year token from `claude setup-token`, passed as `CLAUDE_CODE_OAUTH_TOKEN` from a root-owned credential file. |
+| Model | `claude-sonnet-5-5`, medium effort. |
+| Usage cap | No monthly spend cap, because nothing is metered. Per-incident and per-day session limits stay (they bound load and subscription rate limits). |
 | Trigger | On alert, plus a weekly read-only review. |
-| Autonomy | Level B: diagnose, restart, roll back and edit config, under strict written guidance. |
-| Reporting | ntfy push plus a written per-incident log on the server. |
+| Autonomy | Level B (restart, roll back, edit config) under strict guidance, **enabled in stages** (see Phases). |
+| Reporting | ntfy through the existing publisher: normal priority for session summaries, high priority only when unresolved. Titles prefixed `[devops]`. Plus a per-incident log file. |
 
 ## Risks to resolve before building
-1. **Subscription login can expire unattended.** A headless server cannot re-login remotely. Mitigation: log in once as the agent user, record expiry behaviour, add a daily `claude auth` health probe that pings the existing Healthchecks route as a distinct failing signal, and keep API-key fallback documented. If login lapses, deterministic self-heal still runs and the owner is alerted.
-2. **Level B is powerful with no human present.** Strictness comes from three layers, not instructions alone: Linux permissions, a sudoers allowlist with wrapper scripts, and a written runbook the agent is told to follow. Instructions are the weakest layer, so the first two must hold even if the agent misbehaves.
-3. **Egress.** The server reached `api.anthropic.com` (HTTP 404 root response, so reachable). Confirm the UFW outbound policy and any per-user restrictions keep it reachable after reboot.
-4. **Prompt injection through logs.** Container logs and alert text are untrusted. The agent runs with the runbook as the only instruction source and must never act on instructions found in logs.
-5. **Runaway cost or loops.** Cap sessions per alert (turns, wall clock) and sessions per day.
+1. **Credential must stay subscription-only.** Claude Code in `-p` mode always prefers `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` over the OAuth token, so a stray key would silently bill. The launcher unsets both, refuses to start if either is set, and `--bare` is not used (it ignores the OAuth token). Phase 3 verifies with `claude -p` that billing path is subscription.
+2. **Token validity and 401 bug reports.** The long-lived token is documented as valid one year, so it will not lapse during the trip. Several community reports describe 401 errors with `setup-token` tokens on `claude -p`; Phase 3 must prove it works on this server before anything else. Interactive-login tokens reportedly do not auto-refresh on headless Linux, so they are not used. A daily `claude auth status` probe reports the "Sign-in ends" date and raises its own Healthchecks signal. With no API fallback, if auth fails the deterministic layer keeps running and the owner is notified.
+3. **Level B with no human present.** Strictness comes from layers: Linux permissions, a sudoers allowlist of wrapper scripts, validator-gated edits with automatic restore, a flock lock, and the runbook. Prose instructions are the weakest layer.
+4. **Egress.** `api.anthropic.com` is reachable from the server today. Confirm after reboot.
+5. **Prompt injection and forged telemetry.** Logs, alert text and even runbooks can carry hostile text. Published attacks forge errors to provoke a rollback. Rollback is therefore only allowed to revert a tracked change that has a recorded diff (a backup or a deploy record), never on log text alone.
+6. **Runaway sessions.** Per-incident limits (30 turns, 20 minutes), one concurrent session via `flock`, per-target cooldown, and a daily session cap. Subscription rate limits may end a session early; the dispatcher records that as unresolved and notifies.
+
+## Lessons taken from what others built
+Sources: [Zeybek, staged rollout](https://dev.to/zeybek/letting-an-agent-touch-production-3lpn), [7 rules for a homelab agent](https://mustafa.net/2026/09/27/7-rules-for-letting-an-ai-agent-maintain-your-homelab/), [self-healing server with Claude Code](https://dev.to/gumagonza1/i-built-a-self-healing-production-server-using-claude-code-no-api-key-no-extra-cost-1eoo), [homelab "doctor"](https://dev.to/higangssh/i-still-dont-want-to-give-claude-ssh-access-so-i-built-a-doctor-for-my-homelab-2me6), [escalation tiers](https://dev.to/ramsbaby/building-a-self-healing-ai-system-with-claude-code-when-your-ai-doctor-fixes-your-ai-assistant-28h4), [AIOpsDoom paper](https://arxiv.org/html/2508.06394v2), [Claude Code authentication docs](https://code.claude.com/docs/en/authentication). These are single-author write-ups with self-reported numbers; the ideas below are used as patterns, not evidence.
+- **Staged trust:** read-only first, then a short fixed list of reversible actions, then wider. Each stage needs a record of no harm. Adopted as the phase gating below.
+- **Tiers must be enforced, not labelled.** One doctor tool labelled read/write/destructive without enforcing it. Ours are enforced by sudoers and wrapper argument checks.
+- **Structured commands, not a shell.** `ops-status` emits JSON; the agent interprets, wrappers operate.
+- **Validate then auto-restore:** every config edit is backed up beside the original, validated (`docker compose config -q`, `systemd-analyze verify`), and restored automatically on failure.
+- **No agent deletions.** Any deletion needs a human-read manifest; the agent has none besides the disposable prune.
+- **Locks, cooldowns, one concurrent run, hard timeout, change-count limit** (as in the self-healing server write-up); use an atomic `flock`, not a check-then-create file. Mark an incident handled in a `finally`, so a failed run is retried rather than lost.
+- **Escalation order** already matches ours: systemd and watchdog restart, then `self-heal`, then the agent, then the owner.
+- **Verify identity before acting** (`whoami`) and keep a written list of what must never run (collector spool, source assignments).
 
 ## Design
-**Identity.** New Linux user `home-server-devops`, no password, not in `docker`, `sudo` or `lxd` groups, SSH login disabled (agent launched by systemd, not interactively). Owner keeps `gustav` for manual work.
+**Identity.** New Linux user `home-server-devops`, no password, not in `docker`, `sudo` or `lxd` groups, SSH login disabled (agent launched by systemd, not interactively). Owner keeps `gustav` for manual work. Launch command: `claude -p --model claude-sonnet-5-5` at medium effort, with a restricted tool list, `--strict-mcp-config`, and the OAuth token loaded via systemd `LoadCredential`.
 
 **Privilege (the key control).** No raw `docker` or shell sudo. Sudoers allows exactly these wrapper commands in root-owned `/opt/home-server-devops/bin/` (each validates its arguments against a fixed allowlist, logs to the incident log, and refuses collector spool and secret paths):
 - `ops-status` (read-only container, unit, disk and journal summary)
@@ -41,19 +56,14 @@ Never allowed: sudoers, SSH or Tailscale config, firewall, credentials, the coll
 **Reporting.** Each session writes `/var/log/home-server-devops/<timestamp>-<incident>.md` (actions, wrapper outputs, outcome) and sends one ntfy summary through the existing publisher. A non-resolved outcome sends a high-priority notice.
 
 ## Phases
-1. **Foundations (no agent):** create the user, wrappers, sudoers allowlist, logging; unit-test wrapper argument validation; deterministic tests for the dispatcher limits.
+1. **Foundations (no agent):** create the user, wrappers, sudoers allowlist, logging and lock; unit-test wrapper argument validation and dispatcher limits.
 2. **Runbook:** write and review `RUNBOOK.md` against every monitor alert code and the AGENTS.md rules.
-3. **Auth and egress:** one-time subscription login as the agent user, expiry probe, firewall check.
-4. **Dry run, read-only:** weekly review mode only; verify logs and ntfy delivery.
-5. **Fault drills while the owner is home:** stop a container, fill a test directory, break a unit; confirm the agent follows the runbook and wrappers refuse out-of-scope actions. Test the stop-and-report path and a prompt-injection string in a log.
-6. **Enable alert trigger,** document disable steps (`systemctl disable --now home-server-devops-dispatch.timer`), and give the owner a one-page kill-switch.
+3. **Auth and egress:** generate the token with `claude setup-token`, store it root-owned, prove `claude -p` works with it on the server, prove no API key is in the environment, add the auth-expiry probe and check firewall egress.
+4. **Stage 1, read-only plus restart:** weekly review mode and alert mode limited to `ops-status`, `ops-restart` and `ops-prune-disk`. Verify logs and ntfy delivery.
+5. **Fault drills while the owner is home:** stop a container, break a unit, plant an injection string in a log, plant a forged error that should tempt a rollback. Confirm the runbook is followed, wrappers refuse out-of-scope actions, and the stop-and-report path works.
+6. **Stage 2, enable config edit and rollback** (`ops-edit-compose`, `ops-rollback-config`, `ops-rollback-collector`) only after the drills show no harm. Document the kill switch (`systemctl disable --now home-server-devops-dispatch.timer`) and a one-page owner guide.
 
-Phases 1 to 5 need about a week; the owner leaves in two weeks, so drills must finish with a few days of margin.
+The owner leaves in about two weeks, so Stage 2 must be decided with a few days of margin; if drills are not clean, depart in Stage 1.
 
 ## Out of scope
 Pinning mutable image tags, Immich takeout cleanup and any new services. Tracked separately.
-
-## Open questions for the owner
-- Which ntfy topic and priority should the agent use?
-- Is a hard monthly usage budget acceptable for the subscription session, and what should happen at the limit?
-- Should the agent be allowed to restart the Tailscale daemon? (Recommended: no, because a failed restart could cut off remote access.)
