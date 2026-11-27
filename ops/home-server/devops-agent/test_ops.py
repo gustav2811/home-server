@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 TMP = tempfile.mkdtemp()
-for k, v in {"OPS_ETC": "etc", "OPS_VAR": "var", "OPS_LOG": "log", "OPS_BACKUPS": "bk", "OPS_LOCK": "lock", "OPS_OPT": "opt"}.items():
+for k, v in {"OPS_ETC": "etc", "OPS_VAR": "var", "OPS_LOG": "log", "OPS_BACKUPS": "bk", "OPS_LOCK": "lock", "OPS_OPT": "opt", "OPS_PROPOSALS": "prop"}.items():
     os.environ[k] = f"{TMP}/{v}"
 sys.path.insert(0, os.path.dirname(__file__))
 ops = importlib.import_module("ops")
@@ -58,16 +58,33 @@ class Commands(unittest.TestCase):
 
     def test_stage_gate(self):
         with self.assertRaises(ops.Refusal):
-            ops.cmd_edit_compose("sabnzbd")
+            ops.cmd_edit_compose("sabnzbd", "x.yaml")
         with self.assertRaises(ops.Refusal):
             ops.cmd_rollback_config("sabnzbd")
 
     def test_stage2_still_validates_stack_name(self):
         Path(f"{TMP}/etc/stage").write_text("2")
         with self.assertRaises(ops.Refusal):
-            ops.cmd_edit_compose("homeassistant")
-        with patch("sys.stdin", io.StringIO("")), self.assertRaises(ops.Refusal):
-            ops.cmd_edit_compose("sabnzbd")
+            ops.cmd_edit_compose("homeassistant", "x.yaml")
+        with self.assertRaises(ops.Refusal):
+            ops.cmd_edit_compose("sabnzbd", "missing.yaml")
+
+    def test_proposal_reading_is_safe(self):
+        prop = Path(f"{TMP}/prop")
+        prop.mkdir(exist_ok=True)
+        (prop / "ok.yaml").write_text("services: {}\n")
+        self.assertEqual(ops.read_proposal("ok.yaml"), "services: {}\n")
+        (prop / "empty.yaml").write_text("")
+        (prop / "big.yaml").write_text("x" * 20000)
+        (prop / "link.yaml").symlink_to("/etc/passwd")
+        for bad in ["empty.yaml", "big.yaml", "link.yaml", "../etc/passwd", "a/b", "nope.yaml", ".hidden"]:
+            with self.assertRaises(ops.Refusal):
+                ops.read_proposal(bad)
+
+    def test_show_compose_only_known_stacks(self):
+        with self.assertRaises(ops.Refusal):
+            ops.cmd_show_compose("homeassistant")
+        self.assertEqual(ops.cmd_show_compose("sabnzbd"), 0)
 
     def test_rollback_requires_recorded_change(self):
         Path(f"{TMP}/etc/stage").write_text("2")

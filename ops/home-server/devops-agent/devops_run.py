@@ -145,7 +145,8 @@ def run_session(mode: str, codes: list[str]) -> int:
     env["CLAUDE_CODE_OAUTH_TOKEN"] = "".join(Path("/etc/home-server-devops/oauth-token").read_text().split())
     cmd = ["runuser", "-w", "CLAUDE_CODE_OAUTH_TOKEN", "-u", AGENT, "--", "/usr/bin/env", "-u", "ANTHROPIC_API_KEY",
            f"HOME={AGENT_HOME}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin", CLAUDE, "-p", build_prompt(mode, codes), "--model", "claude-sonnet-5-5", "--effort", "medium",
-                      "--tools", "Bash", "--allowedTools", "Bash(sudo -n /opt/home-server-devops/bin/ops:*)",
+                      "--tools", "Bash,Write", "--allowedTools", "Bash(sudo -n /opt/home-server-devops/bin/ops:*)",
+                      "Edit(//var/lib/home-server-devops-agent/proposals/**)",
                       "--permission-mode", "dontAsk", "--append-system-prompt-file", RUNBOOK,
                       "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json"]
     INCIDENTS.mkdir(parents=True, exist_ok=True)

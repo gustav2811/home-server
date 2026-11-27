@@ -6,5 +6,6 @@ home-server-devops ALL=(root) NOPASSWD: /opt/home-server-devops/bin/ops status, 
     /opt/home-server-devops/bin/ops logs *, \
     /opt/home-server-devops/bin/ops restart *, \
     /opt/home-server-devops/bin/ops prune-disk, \
+    /opt/home-server-devops/bin/ops show-compose *, \
     /opt/home-server-devops/bin/ops edit-compose *, \
     /opt/home-server-devops/bin/ops rollback-config *

@@ -4,13 +4,14 @@
 The agent has no shell and no raw docker. Every privileged action is a subcommand here.
 Arguments are validated against fixed allowlists, mutating commands take a lock, are
 rate limited, are gated by /etc/home-server-devops/stage, and everything is logged.
-Subcommands: status, logs, restart, prune-disk, edit-compose, rollback-config.
+Subcommands: status, logs, restart, prune-disk, show-compose, edit-compose, rollback-config.
 """
 import fcntl
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ LOGDIR = Path(os.environ.get("OPS_LOG", "/var/log/home-server-devops"))
 BACKUPS = Path(os.environ.get("OPS_BACKUPS", "/var/backups/home-server-devops"))
 LOCK = Path(os.environ.get("OPS_LOCK", "/run/home-server-devops.lock"))
 OPT = Path(os.environ.get("OPS_OPT", "/opt"))
+PROPOSALS = Path(os.environ.get("OPS_PROPOSALS", "/var/lib/home-server-devops-agent/proposals"))
 
 # Units this tool may restart (collector, docker, tailscale, ssh, firewall are deliberately absent).
 UNITS = {"immich", "media-arr", "jellyfin", "bookkeep", "ebooks", "home-server-network"}
@@ -171,7 +173,7 @@ def apply_stack(stack: str) -> None:
         run("docker", "compose", "up", "-d", cwd=str(d))
 
 
-def stack_healthy(stack: str, wait: int = 120) -> bool:
+def stack_healthy(stack: str, wait: int = 240) -> bool:
     deadline = time.time() + wait
     while time.time() < deadline:
         out = run("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={stack}", "--format", "{{.State}}\t{{.Status}}")
@@ -232,6 +234,15 @@ def cmd_restart(target: str) -> int:
         return res.returncode
 
 
+def cmd_show_compose(stack: str) -> int:
+    """Print the single editable override file (never the main compose file or .env)."""
+    check_name(stack, set(STACKS), "stack")
+    target = stack_files(stack)[-1]
+    print(f"=== {target.name} (data only) ===")
+    print(target.read_text() if target.exists() else "(file does not exist)")
+    return 0
+
+
 def cmd_prune_disk() -> int:
     with Lock():
         run("docker", "image", "prune", "-f")
@@ -242,12 +253,28 @@ def cmd_prune_disk() -> int:
         return 0
 
 
-def cmd_edit_compose(stack: str) -> int:
+def read_proposal(name: str) -> str:
+    """Read an agent-written proposal file safely: fixed directory, no symlinks, regular file, size capped."""
+    if not NAME.match(name):
+        raise Refusal("proposal name invalid")
+    try:
+        fd = os.open(PROPOSALS / name, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise Refusal("proposal file not found in the proposals directory")
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > MAX_EDIT_BYTES:
+            raise Refusal("proposal must be a regular file of 1..16384 bytes")
+        try:
+            return fh.read(MAX_EDIT_BYTES + 1).decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refusal("proposal must be UTF-8 text")
+
+
+def cmd_edit_compose(stack: str, proposal: str) -> int:
     require_stage(2)
     check_name(stack, set(STACKS), "stack")
-    content = sys.stdin.read(MAX_EDIT_BYTES + 1)
-    if not content.strip() or len(content.encode()) > MAX_EDIT_BYTES:
-        raise Refusal("edit content must be 1..16384 bytes on stdin")
+    content = read_proposal(proposal)
     files = stack_files(stack)
     target = files[-1]
     with Lock():
@@ -319,7 +346,8 @@ COMMANDS = {
     "logs": (cmd_logs, 1, 2),
     "restart": (cmd_restart, 1, 1),
     "prune-disk": (cmd_prune_disk, 0, 0),
-    "edit-compose": (cmd_edit_compose, 1, 1),
+    "show-compose": (cmd_show_compose, 1, 1),
+    "edit-compose": (cmd_edit_compose, 2, 2),
     "rollback-config": (cmd_rollback_config, 1, 1),
 }
 
