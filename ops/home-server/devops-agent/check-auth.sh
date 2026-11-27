@@ -26,13 +26,18 @@ echo "== auth status"
 agent_claude auth status --text 2>&1 | sed -E 's/(sk-ant-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]*/\1.../g' || true
 echo "== model call (sonnet 5.5, medium effort, no tools)"
 out=$(agent_claude -p "Reply with exactly: AUTH_OK" --model claude-sonnet-5-5 --effort medium \
-        --tools "" --no-session-persistence --output-format json 2>&1) || { echo "model call failed:"; echo "$out" | head -c 600; exit 1; }
+        --tools "" --no-session-persistence --output-format json </dev/null 2>/dev/null) || true
 python3 - "$out" <<'PY'
-import json, sys
-d = json.loads(sys.argv[1])
-res = str(d.get("result", ""))
-print("result:", res[:80])
-print("is_error:", d.get("is_error"))
+import json, re, sys
+raw = sys.argv[1]
+try:
+    d = json.loads(raw)
+except ValueError:
+    print("non-JSON output:", re.sub(r"sk-ant-[A-Za-z0-9_-]+", "sk-ant-REDACTED", raw)[:400])
+    sys.exit(1)
+res = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "sk-ant-REDACTED", str(d.get("result", "")))
+print("result:", res[:300])
+print("is_error:", d.get("is_error"), "| api_error_status:", d.get("api_error_status"), "| terminal_reason:", d.get("terminal_reason"))
 sys.exit(0 if "AUTH_OK" in res and not d.get("is_error") else 1)
 PY
 echo "AUTH CHECK PASSED"
