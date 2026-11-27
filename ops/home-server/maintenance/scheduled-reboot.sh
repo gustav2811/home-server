@@ -12,6 +12,9 @@ systemctl start home-server-maintenance-start.service
 cat /proc/sys/kernel/random/boot_id > "$state/previous-boot-id"
 if ! /usr/bin/bash /opt/home-server-maintenance/reboot-if-required.sh --reboot; then
   rm -f "$state/previous-boot-id"
+  # A skipped run leaves the window marked aborted, which blocks the next attempt and
+  # raises a maintenance alert. Close it through the normal gates when health is clean.
+  systemctl start home-server-maintenance-complete.service || true
   echo "scheduled reboot skipped by gate; see journal" >&2
   exit 1
 fi
