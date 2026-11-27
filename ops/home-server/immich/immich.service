@@ -1,0 +1,23 @@
+[Unit]
+Description=Immich Docker Compose (supervised)
+BindsTo=docker.service srv-home\x2dstorage.mount
+After=docker.service srv-home\x2dstorage.mount
+PartOf=docker.service
+RequiresMountsFor=/srv/home-storage
+
+[Service]
+# Foreground compose with --abort-on-container-exit: any container exit ends the
+# unit and systemd restarts the whole project. Containers keep restart: "no" so
+# systemd is the single supervisor (same pattern as media-arr.service).
+Type=exec
+WorkingDirectory=/opt/immich
+ExecStartPre=/usr/bin/mountpoint -q /srv/home-storage
+ExecStart=/usr/bin/docker compose --file docker-compose.yml --file docker-compose.override.yml --file docker-compose.logging.yml up --pull never --abort-on-container-exit --no-color
+ExecStop=/usr/bin/docker compose --file docker-compose.yml --file docker-compose.override.yml --file docker-compose.logging.yml stop --timeout 60
+Restart=always
+RestartSec=15s
+StartLimitIntervalSec=0
+TimeoutStopSec=120s
+
+[Install]
+WantedBy=multi-user.target

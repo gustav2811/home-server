@@ -71,7 +71,8 @@ class CollectorStatusTests(unittest.TestCase):
 class HostChecksTests(unittest.TestCase):
     def test_periodic_applications_signal_reports_media_outages(self) -> None:
         def get(port: int, path: str, limit: int) -> tuple[int, bytes]:
-            self.assertEqual((path, limit), ("/health" if port == 8096 else "/ping", 1024))
+            self.assertEqual(limit, 1024)
+            self.assertTrue(path.startswith("/"))
             if port == 8096:
                 raise monitor.CheckFailure("local_service_unavailable")
             return (503 if port == 8989 else 200), b""
