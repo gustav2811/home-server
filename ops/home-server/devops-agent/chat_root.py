@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Root side of the devops chat (phase 1: deterministic commands, no model).
+"""Root side of the devops chat (phase 1: deterministic commands, no model). Chat app: Slack.
 
   chat_root.py inbox   drain the inbox spool (started by home-server-devops-chat-inbox.path)
 
@@ -38,14 +38,15 @@ MAX_PER_RUN = 20
 DETAILS_MAX = 3500
 INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
+THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
 COMMANDS = {"status", "details", "stop", "pause", "resume"}
-SECRET_PATTERNS = (re.compile(r"sk-ant-[A-Za-z0-9_-]+"), re.compile(r"\b[0-9]{5,16}:[A-Za-z0-9_-]{30,64}\b"),
+SECRET_PATTERNS = (re.compile(r"sk-ant-[A-Za-z0-9_-]+"), re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}"),
                    re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)\S+"))
 
 
 def redact(text: str) -> str:
     text = SECRET_PATTERNS[0].sub("sk-ant-REDACTED", text)
-    text = SECRET_PATTERNS[1].sub("REDACTED-BOT-TOKEN", text)
+    text = SECRET_PATTERNS[1].sub("REDACTED-SLACK-TOKEN", text)
     return SECRET_PATTERNS[2].sub(lambda m: f"{m.group(1)}{m.group(2)}REDACTED", text)
 
 
@@ -85,7 +86,7 @@ def register_notification(log_name: str | None, now: float | None = None) -> str
     return nid
 
 
-def queue_message(text: str, notif: str | None = None, silent: bool = False) -> None:
+def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None) -> None:
     """Hand a message to the gateway. The file is owned by the gateway user so it can delete it."""
     outbox = SPOOL / "outbox"
     name = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}.json"
@@ -95,7 +96,7 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False) -> 
         if os.geteuid() == 0:
             pw = pwd.getpwnam(GATEWAY_USER)
             os.fchown(fd, pw.pw_uid, pw.pw_gid)
-        os.write(fd, json.dumps({"v": 1, "text": text, "notif": notif, "silent": silent, "ts": int(time.time())}).encode())
+        os.write(fd, json.dumps({"v": 1, "text": text, "notif": notif, "silent": silent, "thread": thread, "ts": int(time.time())}).encode())
     finally:
         os.close(fd)
     os.replace(tmp, outbox / name)
@@ -229,7 +230,10 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
     arg = req.get("arg", "")
     if not isinstance(arg, str) or (arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg))):
         return None
-    return {"cmd": req["cmd"], "arg": arg}
+    thread = req.get("thread")
+    if thread is not None and not (isinstance(thread, str) and THREAD_TS.fullmatch(thread)):
+        return None
+    return {"cmd": req["cmd"], "arg": arg, "thread": thread}
 
 
 def drain_inbox(gateway_uid: int) -> int:
@@ -251,7 +255,7 @@ def drain_inbox(gateway_uid: int) -> int:
             reply = HANDLERS[req["cmd"]](req["arg"])
         except Exception as exc:
             reply = f"/{req['cmd']} failed: {type(exc).__name__}"
-        queue_message(reply, silent=True)
+        queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
     return handled
 
 

@@ -165,7 +165,7 @@ def ntfy(title: str, message: str, priority: int) -> None:
 def notify(title: str, message: str, priority: int, log_name: str | None = None) -> None:
     """Short notification with an ID (#a7f3) the owner can ask /details about.
 
-    Goes to the Telegram gateway when it is configured and alive; otherwise, or if queueing
+    Goes to the Slack gateway when it is configured and alive; otherwise, or if queueing
     fails, to ntfy. Never raises."""
     try:
         nid = chat_root.register_notification(log_name)

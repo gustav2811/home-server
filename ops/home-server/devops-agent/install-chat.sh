@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Phase 1 of the phone chat: Telegram gateway, root command handler, notification IDs.
+# Phase 1 of the phone chat: Slack gateway, root command handler, notification IDs.
 # Run as root from a staged copy of this directory. Idempotent. Does not touch the stage
 # file, sudoers or the OAuth token. The gateway only starts once both
-# /etc/home-server-devops/telegram-token and chat.json exist (setup: docs/home-server-devops-chat-plan.md, "Phase 1 setup").
+# /etc/home-server-devops/slack-token and chat.json exist (setup: docs/home-server-devops-chat-plan.md, "Phase 1 setup").
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
@@ -21,13 +21,13 @@ for u in home-server-devops-chat.service home-server-devops-chat-inbox.service h
 done
 systemctl daemon-reload
 systemctl enable --now home-server-devops-chat-inbox.path
-if [[ -f /etc/home-server-devops/telegram-token && -f /etc/home-server-devops/chat.json ]]; then
-  chmod 0600 /etc/home-server-devops/telegram-token
-  chown root:root /etc/home-server-devops/telegram-token
+if [[ -f /etc/home-server-devops/slack-token && -f /etc/home-server-devops/chat.json ]]; then
+  chmod 0600 /etc/home-server-devops/slack-token
+  chown root:root /etc/home-server-devops/slack-token
   chmod 0644 /etc/home-server-devops/chat.json
   systemctl enable home-server-devops-chat.service
   systemctl restart home-server-devops-chat.service
   echo "gateway enabled and (re)started"
 else
-  echo "gateway installed but not started: create telegram-token and chat.json first"
+  echo "gateway installed but not started: create slack-token and chat.json first"
 fi

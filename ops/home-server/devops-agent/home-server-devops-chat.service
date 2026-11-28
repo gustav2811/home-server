@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram gateway for the devops agent (unprivileged, outbound only)
+Description=Slack gateway for the devops agent (unprivileged, outbound only)
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/home-server-devops/chat.json
@@ -9,7 +9,7 @@ Type=simple
 User=home-server-devops-chat
 Group=home-server-devops-chat
 ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/chat_gateway.py run
-LoadCredential=telegram-token:/etc/home-server-devops/telegram-token
+LoadCredential=slack-token:/etc/home-server-devops/slack-token
 StateDirectory=home-server-devops-chat
 StateDirectoryMode=0750
 Restart=always

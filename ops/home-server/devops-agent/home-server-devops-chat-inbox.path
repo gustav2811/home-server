@@ -1,5 +1,5 @@
 [Unit]
-Description=Run owner chat commands queued by the Telegram gateway
+Description=Run owner chat commands queued by the Slack gateway
 
 [Path]
 DirectoryNotEmpty=/var/spool/home-server-devops-chat/inbox

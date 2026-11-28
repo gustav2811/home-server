@@ -1,0 +1,25 @@
+# Paste into https://api.slack.com/apps -> Create New App -> From a manifest (YAML tab).
+# Minimal bot: it can only open, read and write direct messages. No Socket Mode, no event
+# subscriptions, no slash commands: the server polls the DM over outbound HTTPS.
+display_information:
+  name: Home Server Ops
+  description: Notifications and commands for the home server devops agent
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: home-server-ops
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - im:history
+      - im:read
+      - im:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
