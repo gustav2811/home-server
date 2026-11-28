@@ -47,6 +47,7 @@ ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause
            "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "snooze_morning": "snooze",
            "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
 SOCKET_PING_SECONDS = 30
+NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
 SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze"}
 SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
@@ -383,6 +384,12 @@ class Gateway:
         msg_ts = container.get("message_ts") if container.get("type") == "message" else None
         thread = msg_ts if isinstance(msg_ts, str) and TS.fullmatch(msg_ts) else None
         for act in payload.get("actions", [])[:5]:
+            note = NOTE_ACTION.fullmatch(str(act.get("action_id") or ""))
+            if note:
+                with self.lock:
+                    notif = self.msg_map.get(thread) if thread else None
+                write_inbox(f"{note.group(1)}_note", note.group(2), thread, notif)
+                continue
             cmd = ACTIONS.get(act.get("action_id"))
             if cmd is None:
                 continue  # link buttons (approve_link) just open the page

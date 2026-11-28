@@ -46,7 +46,7 @@ INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
-            "snooze", "unsnooze", "feedback"}
+            "snooze", "unsnooze", "feedback", "keep_note", "discard_note"}
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
 MAX_MESSAGE = 2000
@@ -207,8 +207,11 @@ def publish_home() -> None:
     recent = [(time.strftime("%a %H:%M", time.localtime(v.get("ts", 0))), v.get("title") or "(untitled)")
               for _, v in sorted(index.items(), key=lambda kv: kv[1].get("ts", 0))]
     paused = run("systemctl", "is-active", "--quiet", DISPATCH_TIMER).returncode != 0
+    incidents = [f"{r['codes']} since {time.strftime('%a %H:%M', time.localtime(r['opened']))}" + (f": {r['summary'][:80]}" if r["summary"] else "")
+                 for r in devops_events.open_incidents()]
     view = cards.home_view(status_lines(), pend, recent, devops_events.read_notes(), paused,
-                           attention.describe(), attention.snoozed_until() is not None)
+                           attention.describe(), attention.snoozed_until() is not None, incidents,
+                           [dict(r) for r in devops_events.house_notes("kept")], [dict(r) for r in devops_events.house_notes("proposed")])
     queue_message("Home updated", item_type="home", view=view)
 
 
@@ -335,6 +338,24 @@ def cmd_feedback(arg: str):
     return ("ephemeral", "Thanks! Noted 👍" if vote == "up" else "Thanks for telling me. I'll take that into account 👎")
 
 
+def decide_note(arg: str, keep: bool) -> str:
+    try:
+        row = devops_events.decide_note(int(arg), keep)
+    except devops_events.Refused as exc:
+        return f"Nothing changed: {exc}."
+    if row["kind"] == "retire":
+        return f"Done, I've forgotten house note #{row['target']}." if keep else "Okay, I'll keep that house note."
+    return f"Kept. I'll remember: {row['text']}" if keep else "Okay, I won't remember that."
+
+
+def cmd_keep_note(arg: str) -> str:
+    return decide_note(arg, True)
+
+
+def cmd_discard_note(arg: str) -> str:
+    return decide_note(arg, False)
+
+
 def cmd_revoke(_: str) -> str:
     grants, killed = elevation.revoke_all()
     return f"Root access revoked: {grants} grant(s) ended, {killed} running command(s) stopped, pending requests denied."
@@ -342,7 +363,8 @@ def cmd_revoke(_: str) -> str:
 
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
             "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home,
-            "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback}
+            "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback,
+            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:
@@ -378,6 +400,9 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
             return None
     elif req["cmd"] == "feedback":
         if not FEEDBACK.fullmatch(arg):
+            return None
+    elif req["cmd"] in ("keep_note", "discard_note"):
+        if not re.fullmatch(r"[0-9]{1,9}", arg):
             return None
     elif arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg)):
         return None
@@ -419,7 +444,7 @@ def drain_inbox(gateway_uid: int) -> int:
             queue_message(reply[0], silent=True, thread=req["thread"], blocks=reply[1])
         elif reply:
             queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
-        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget", "snooze", "unsnooze"):
+        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget", "snooze", "unsnooze", "keep_note", "discard_note"):
             try:
                 publish_home()
             except Exception:

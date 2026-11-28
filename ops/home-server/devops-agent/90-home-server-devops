@@ -19,4 +19,7 @@ home-server-devops ALL=(root) NOPASSWD: /opt/home-server-devops/bin/ops status, 
     /opt/home-server-devops/bin/ops follow-up *, \
     /opt/home-server-devops/bin/ops remember *, \
     /opt/home-server-devops/bin/ops forget-note *, \
-    /opt/home-server-devops/bin/ops exec *
+    /opt/home-server-devops/bin/ops exec *, \
+    /opt/home-server-devops/bin/ops history *, \
+    /opt/home-server-devops/bin/ops propose-note *, \
+    /opt/home-server-devops/bin/ops retire-note *

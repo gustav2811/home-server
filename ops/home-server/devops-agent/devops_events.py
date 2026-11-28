@@ -21,7 +21,7 @@ DB = VAR / "events.db"
 CURRENT_RUN = VAR / "current-run.json"
 NOTES = VAR / "owner-notes.md"
 
-KINDS = {"alert", "weekly", "owner", "followup", "resume"}
+KINDS = {"alert", "weekly", "owner", "followup", "resume", "dream"}
 MAX_ATTEMPTS = 2
 FOLLOWUP_MIN, FOLLOWUP_MAX, FOLLOWUP_PENDING_MAX = 10, 240, 3
 REASON = re.compile(r"^[\w .,:;()/'#%+-]{3,200}$")
@@ -256,3 +256,128 @@ def forget_note(number: str) -> str:
     removed = lines.pop(int(number) - 1)
     write_notes(lines)
     return removed
+
+
+# ---------- incidents (phase D) ----------
+
+INCIDENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS incidents(
+  id INTEGER PRIMARY KEY, codes TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+  opened REAL NOT NULL, updated REAL NOT NULL, outcome TEXT, summary TEXT, notif TEXT, session TEXT);
+CREATE INDEX IF NOT EXISTS incidents_status ON incidents(status, codes);
+"""
+
+
+def _inc(db):
+    db.executescript(INCIDENT_SCHEMA)
+    return db
+
+
+def open_incident(codes: list[str], now: float | None = None) -> int:
+    """The open incident for this failure set, created if needed."""
+    now, key = now or time.time(), ",".join(sorted(codes))
+    with opened() as db:
+        _inc(db)
+        row = db.execute("SELECT id FROM incidents WHERE codes=? AND status='open'", (key,)).fetchone()
+        if row:
+            db.execute("UPDATE incidents SET updated=? WHERE id=?", (now, row["id"]))
+            return row["id"]
+        return db.execute("INSERT INTO incidents(codes, opened, updated) VALUES (?,?,?)", (key, now, now)).lastrowid
+
+
+def record_outcome(codes: list[str], outcome: str, summary: str, notif: str | None, session: str | None) -> None:
+    """After an alert run: fixed or nothing to do closes the incident; anything else keeps it open."""
+    key, now = ",".join(sorted(codes)), time.time()
+    status = "resolved" if outcome in ("RESOLVED", "NO-ACTION-NEEDED") else "open"
+    with opened() as db:
+        _inc(db)
+        row = db.execute("SELECT id FROM incidents WHERE codes=? AND status='open' ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+        if row is None:
+            db.execute("INSERT INTO incidents(codes, status, opened, updated, outcome, summary, notif, session) VALUES (?,?,?,?,?,?,?,?)",
+                       (key, status, now, now, outcome, summary[:300], notif, session))
+        else:
+            db.execute("UPDATE incidents SET status=?, updated=?, outcome=?, summary=?, notif=?, session=? WHERE id=?",
+                       (status, now, outcome, summary[:300], notif, session, row["id"]))
+
+
+def clear_resolved(current_codes: list[str], now: float | None = None) -> list[str]:
+    """Open incidents whose codes are no longer failing are resolved ("cleared by itself")."""
+    now, failing, cleared = now or time.time(), set(current_codes), []
+    with opened() as db:
+        _inc(db)
+        for row in db.execute("SELECT id, codes FROM incidents WHERE status='open'").fetchall():
+            if not set(row["codes"].split(",")) & failing:
+                db.execute("UPDATE incidents SET status='resolved', outcome=COALESCE(outcome, '') || ' (cleared by itself)', updated=? WHERE id=?",
+                           (now, row["id"]))
+                cleared.append(row["codes"])
+    return cleared
+
+
+def open_incidents() -> list:
+    with opened() as db:
+        _inc(db)
+        return db.execute("SELECT * FROM incidents WHERE status='open' ORDER BY opened").fetchall()
+
+
+# ---------- house notes (phase D): proposed by Marvin, kept only by the owner ----------
+
+NOTE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS house_notes(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'add', text TEXT NOT NULL, basis TEXT NOT NULL,
+  target INTEGER, status TEXT NOT NULL DEFAULT 'proposed', created REAL NOT NULL, decided REAL, session TEXT);
+"""
+HOUSE_MAX_CHARS, HOUSE_BASIS_MAX, HOUSE_MAX_KEPT, HOUSE_MAX_PENDING = 200, 200, 40, 5
+PLAIN = re.compile(r"^[^\x00-\x1f]{3,}$")
+
+
+def _notes(db):
+    db.executescript(NOTE_SCHEMA)
+    return db
+
+
+def propose_note(text: str, basis: str, kind: str = "add", target: int | None = None, now: float | None = None) -> int:
+    """Called by `ops propose-note` / `ops retire-note` during any run. Nothing is remembered until the owner keeps it."""
+    run = current_run()
+    if run is None:
+        raise Refused("no agent run in progress")
+    text, basis = " ".join(str(text).split()), " ".join(str(basis).split())
+    if not (PLAIN.fullmatch(text) and len(text) <= HOUSE_MAX_CHARS):
+        raise Refused(f"a house note must be 3 to {HOUSE_MAX_CHARS} plain characters")
+    if not (PLAIN.fullmatch(basis) and len(basis) <= HOUSE_BASIS_MAX):
+        raise Refused(f"the basis must be 3 to {HOUSE_BASIS_MAX} plain characters: say how you verified it")
+    with opened() as db:
+        _notes(db)
+        if db.execute("SELECT COUNT(*) FROM house_notes WHERE status='proposed'").fetchone()[0] >= HOUSE_MAX_PENDING:
+            raise Refused(f"{HOUSE_MAX_PENDING} proposals already wait for the owner; do not add more")
+        if kind == "retire":
+            row = db.execute("SELECT id FROM house_notes WHERE id=? AND status='kept'", (target,)).fetchone()
+            if row is None:
+                raise Refused("no kept house note with that number")
+        elif db.execute("SELECT COUNT(*) FROM house_notes WHERE status='kept'").fetchone()[0] >= HOUSE_MAX_KEPT:
+            raise Refused(f"{HOUSE_MAX_KEPT} house notes are kept already; propose retiring stale ones first")
+        return db.execute("INSERT INTO house_notes(kind, text, basis, target, created, session) VALUES (?,?,?,?,?,?)",
+                          (kind, text, basis, target, now or time.time(), run["session"])).lastrowid
+
+
+def decide_note(note_id: int, keep: bool, now: float | None = None) -> dict:
+    """The owner's tap. Keeping an 'add' stores the fact; keeping a 'retire' retires its target."""
+    with opened() as db:
+        _notes(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM house_notes WHERE id=?", (note_id,)).fetchone()
+        if row is None or row["status"] != "proposed":
+            db.execute("COMMIT")
+            raise Refused("that proposal was already decided")
+        now = now or time.time()
+        db.execute("UPDATE house_notes SET status=?, decided=? WHERE id=?", ("kept" if keep and row["kind"] == "add" else
+                                                                            "applied" if keep else "discarded", now, note_id))
+        if keep and row["kind"] == "retire":
+            db.execute("UPDATE house_notes SET status='retired', decided=? WHERE id=? AND status='kept'", (now, row["target"]))
+        db.execute("COMMIT")
+        return dict(row)
+
+
+def house_notes(status: str = "kept") -> list:
+    with opened() as db:
+        _notes(db)
+        return db.execute("SELECT * FROM house_notes WHERE status=? ORDER BY id", (status,)).fetchall()
