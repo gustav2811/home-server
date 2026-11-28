@@ -9,4 +9,10 @@ home-server-devops ALL=(root) NOPASSWD: /opt/home-server-devops/bin/ops status, 
     /opt/home-server-devops/bin/ops show-compose *, \
     /opt/home-server-devops/bin/ops edit-compose *, \
     /opt/home-server-devops/bin/ops rollback-config *, \
-    /opt/home-server-devops/bin/ops rollback-collector
+    /opt/home-server-devops/bin/ops rollback-collector, \
+    /opt/home-server-devops/bin/ops collector-status, \
+    /opt/home-server-devops/bin/ops sentry-issues *, \
+    /opt/home-server-devops/bin/ops cloudflare-workers, \
+    /opt/home-server-devops/bin/ops cloudflare-workers *, \
+    /opt/home-server-devops/bin/ops cloudflare-queues, \
+    /opt/home-server-devops/bin/ops cloudflare-queues *

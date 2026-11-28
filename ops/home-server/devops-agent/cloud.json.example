@@ -1,0 +1,10 @@
+{
+  "sentry": {
+    "org": "gustav2811",
+    "projects": ["personal-finance-cloudflare"],
+    "base_url": "https://sentry.io"
+  },
+  "cloudflare": {
+    "account_id": "<32 hex chars: Cloudflare dashboard, Account home, Account ID>"
+  }
+}
