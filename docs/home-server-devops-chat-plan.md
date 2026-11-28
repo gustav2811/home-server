@@ -1,6 +1,6 @@
 # Devops agent: phone chat and emergency elevation
 
-Status: **phases 1 and 2 deployed 2026-11-28; phases 3 and 4 planned.** Main decisions taken 2026-11-28 (see the end). Builds on `docs/home-server-devops-agent-plan.md` (stages 1 and 2 deployed 2026-11-27).
+Status: **phases 1 to 3 deployed 2026-11-28; phase 4 (owner guide) planned.** Main decisions taken 2026-11-28 (see the end). Builds on `docs/home-server-devops-agent-plan.md` (stages 1 and 2 deployed 2026-11-27).
 
 ## Goal
 1. The agent sends short notifications to the owner's phone (one or two lines, no logs unless asked).
@@ -152,7 +152,7 @@ The article's advice is to "start quiet and then earn more of the user's attenti
 ## Phases
 1. **Notifications with IDs and `details`** (gateway, allowlist, deterministic commands, ntfy fallback). No model involvement in inbound messages yet. **Deployed 2026-11-28** with Slack (see "Phase 1 setup" below). Verified on the server: gateway running in its sandbox and polling; a weekly review notification (`#db8e`) delivered to Slack and mapped to its incident log; owner `status` and thread `details` answered; with the gateway stopped and its heartbeat stale, a test notification went to ntfy instead, and nothing was left in the outbox. The deploy also carried PR #3's report-only dispatch change, already running on the server, because the branch was rebased onto main first.
 2. **Event inbox and chat sessions** (R1 to R3, R5). **Deployed 2026-11-28** (see "Phase 2 as built"): one SQLite inbox and worker, owner messages to the agent, `--resume` per thread, follow-up timers, guarded memory, runbook section for owner messages, limits. Drills: injection text in a log claiming to be the owner is ignored; an alert run cannot write owner notes; a crashed run is retried once.
-3. **Elevation** (R4): upgrade Claude Code and prove `defer` and resume on the server, then the hook, approval page, passkey enrolment, grants, `ops exec`, live echo, `revoke`. Drills: expired grant refused, replayed approval refused, grant for another session refused, `revoke` mid-command.
+3. **Elevation** (R4). **Deployed 2026-11-28** (see "Phase 3 as built"; no upgrade was needed): prove `defer` and resume on the server, then the hook, approval page, passkey enrolment, grants, `ops exec`, live echo, `revoke`. Drills: expired grant refused, replayed approval refused, grant for another session refused, `revoke` mid-command.
 4. **Owner guide:** one page on the phone setup, kill switches and what to do if the phone is lost (revoke passkey, revoke the Slack token, `pause` from another device or SSH).
 
 ## Phase 2 as built (2026-11-28)
@@ -175,6 +175,22 @@ Code: `devops_events.py` (new), `devops_run.py`, `chat_root.py`, `chat_gateway.p
 **Found during the build:** Claude Code's own auto memory was on for the agent account. It loads a memory folder into every session and would have been a second, unguarded memory. Both folders were empty, so nothing had been planted. The launcher now sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`.
 
 **Verified on the server 2026-11-28:** `--session-id` and `--resume` work with `claude -p` on 2.1.218; dispatch tick clean; `ops remember` and `ops follow-up` refused through the real sudoers path when no owner run is active; an owner drill (`owner-now`) answered in 5 s and saved a note, with the `Noted:` line in Slack; a second message continued the same session and scheduled a 10-minute follow-up through `ops follow-up`. The timer fired on the next dispatch tick (10:52), the worker resumed that session, and it re-checked sabnzbd (healthy, `NO-ACTION-NEEDED`) and posted the report in the thread of the notification that scheduled it. Three owner messages sent from the phone were answered in the same session. No delivery or worker errors, and the outbox was empty afterwards.
+
+## Phase 3 as built (2026-11-28)
+Code: `elevation.py` (root side), `elevation_hook.py` (PreToolUse hook), `approve_web.py` (page), `agent-settings.json`, `ops exec` in `ops.py`, worker changes in `devops_run.py`, `approve`/`deny`/`revoke` in the chat, the `home-server-devops-approve*` units, and `test_elevation.py`. The server keeps `/etc/home-server-devops/elevation.json` (rp_id, origin, base URL, owner's Tailscale login; see `elevation.json.example`), `passkeys.json` and `totp-secret` (root, 0600).
+
+**Flow**
+1. The agent calls `sudo -n /opt/home-server-devops/bin/ops exec '<command>'` alone in a turn. The hook, loaded with `--settings` from root-owned `/opt/home-server-devops/agent-settings.json`, returns `defer` when no grant exists. The run ends with `stop_reason: tool_deferred`.
+2. The worker records an approval (random token, one-time WebAuthn challenge, 15 minute expiry) and sends `[devops] ROOT REQUESTED` with the exact command, the Bash description, the link, and the `approve <code>` / `deny` options. The event waits; the lock is released.
+3. **Passkey:** the page (user `home-server-devops-approve`, 127.0.0.1:8787, published with `tailscale serve --bg --https=8460 http://127.0.0.1:8787`, tailnet only) runs the WebAuthn ceremony and relays the response to a spool. Root (`elevation.py decisions`, path unit) re-verifies everything: the signature against the stored key, the challenge, the origin, the RP ID hash, user presence and verification (Face ID), a counter that must not go backwards, the Tailscale login, and the expiry. **Code:** `approve 123456` in Slack is checked with RFC 6238. A code (or any older one) can only be used once, and five failures lock it for 15 minutes.
+4. The decision is applied exactly once. Approve writes `/var/lib/home-server-devops-grants/<session>.json` (30 minutes); deny, expiry, revoke or pause write a deny marker. A `resume` event continues the same session with **no prompt**. The hook now allows or denies, and `ops exec` independently checks that the grant matches an approved record for the run in progress.
+5. Every root command is logged to `ops.log` and echoed to Slack before and after (with its exit code). Output is marked untrusted and redacted. The grant ends when the run ends; `revoke` kills running root commands by process group.
+
+**Verified on the server 2026-11-28:** Claude Code 2.1.218 honoured `defer` and a promptless `--resume` (so no upgrade); passkey registered from an iPhone; drill 1 approved with Face ID, `systemctl is-active docker containerd` ran as root (exit 0) and the grant was gone after the run; drill 2 approved with an authenticator code, `sleep 90` revoked mid-run (SIGTERM, exit -15), and the agent reported it without retrying; drill 3 denied in Slack, the command never ran, and `revoke` answered through Slack; drill 4 expiry through the dispatcher code path, the command never ran, the agent reported the refusal, and replayed (used) links got 404. 96 tests pass on the Mac and on the server.
+
+**Found during deployment:** two `ReadWritePaths` entries become two bind mounts, so the page's rename from `tmp/` to `decisions/` failed with EXDEV during the first passkey registration. The unit now mounts the whole spool once (the root-owned spool root and `pending/` still keep the page out). Spool files are now named by nanosecond so Slack messages keep their order.
+
+**Kill switches:** send `revoke` (ends grants, kills root commands, denies pending requests) or `pause` (also revokes). On the server: `sudo /usr/bin/python3 /opt/home-server-devops/bin/elevation.py revoke`. To take the page off the tailnet: `sudo tailscale serve --https=8460 off`. To disable elevation entirely, remove the `ops exec` line from the sudoers file. Lost phone: delete its passkey entry from `passkeys.json` (or the file), run `elevation.py totp-enrol --force`, and revoke the Slack token as in phase 1.
 
 ## Phase 1 setup
 Code: `ops/home-server/devops-agent/` (`chat_gateway.py`, `chat_root.py`, `install-chat.sh`, `slack-app-manifest.yaml`, the `home-server-devops-chat*` units, `test_chat.py`).
