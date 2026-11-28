@@ -62,14 +62,81 @@ def test_expired_session_is_refreshed_without_dropping_the_sample_or_alerting(tm
     assert reporter.captured == []
 
 
-def test_a_failed_refresh_is_reported_and_the_device_reconnects_later(tmp_path, monkeypatch):
+def test_a_failed_refresh_is_reported_only_once_it_persists(tmp_path, monkeypatch):
     reporter = RecordingReporter()
     monkeypatch.setattr(service_module, "reporter", lambda: reporter)
     native = ExpiringBulb(refresh_fails=True)
     service = build(tmp_path, native)
 
+    for tick in range(1, service_module.IDENTITY_REPORT_AFTER + 1):
+        service.devices[0]["native"] = native  # stands in for the next tick's reconnect
+        assert asyncio.run(service.collect_once()) == 0
+        assert service.devices[0]["native"] is None
+        expected = ["device_identity"] if tick == service_module.IDENTITY_REPORT_AFTER else []
+        assert reporter.captured == expected
+
+
+class ContendedBulb(ExpiringBulb):
+    """Another client keeps logging in, so the first `contended` calls fail to decrypt."""
+
+    def __init__(self, contended: int) -> None:
+        super().__init__()
+        self.expired = False
+        self.contended = contended
+
+    async def refresh_session(self) -> None:
+        self.refreshes += 1
+
+    async def get_device_info(self) -> dict[str, object]:
+        if self.contended > 0:
+            self.contended -= 1
+            raise RuntimeError("Other(Decryption error: Error)")
+        return {"device_id": DEVICE_ID, "model": "L530"}
+
+
+def test_session_contention_is_retried_after_a_pause_without_alerting(tmp_path, monkeypatch):
+    reporter = RecordingReporter()
+    monkeypatch.setattr(service_module, "reporter", lambda: reporter)
+    monkeypatch.setattr(service_module, "CONTENTION_DELAY_SECONDS", 0)
+    native = ContendedBulb(contended=2)
+    service = build(tmp_path, native)
+
     collected = asyncio.run(service.collect_once())
 
-    assert collected == 0
-    assert reporter.captured == ["device_identity"]
-    assert service.devices[0]["native"] is None
+    assert collected > 0
+    assert native.refreshes == 2
+    assert service.devices[0]["native"] is native
+    assert reporter.captured == []
+
+
+def test_non_contention_errors_are_not_retried_a_second_time(tmp_path):
+    calls = []
+
+    class Native:
+        async def refresh_session(self):
+            calls.append("refresh")
+
+    async def action():
+        calls.append("call")
+        raise TimeoutError("device did not answer")
+
+    try:
+        asyncio.run(service_module.with_session_refresh(Native(), action))
+    except TimeoutError:
+        pass
+    assert calls == ["call", "refresh", "call"]
+
+
+def test_one_contended_tick_recovers_and_resets_the_failure_count(tmp_path, monkeypatch):
+    reporter = RecordingReporter()
+    monkeypatch.setattr(service_module, "reporter", lambda: reporter)
+    monkeypatch.setattr(service_module, "CONTENTION_DELAY_SECONDS", 0)
+    native = ContendedBulb(contended=3)  # survives all three attempts on the first tick
+    service = build(tmp_path, native)
+
+    assert asyncio.run(service.collect_once()) == 0
+    assert service.devices[0]["identity_failures"] == 1
+    service.devices[0]["native"] = native
+    assert asyncio.run(service.collect_once()) > 0
+    assert service.devices[0]["identity_failures"] == 0
+    assert reporter.captured == []
