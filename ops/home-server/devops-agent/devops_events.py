@@ -21,7 +21,7 @@ DB = VAR / "events.db"
 CURRENT_RUN = VAR / "current-run.json"
 NOTES = VAR / "owner-notes.md"
 
-KINDS = {"alert", "weekly", "owner", "followup"}
+KINDS = {"alert", "weekly", "owner", "followup", "resume"}
 MAX_ATTEMPTS = 2
 FOLLOWUP_MIN, FOLLOWUP_MAX, FOLLOWUP_PENDING_MAX = 10, 240, 3
 REASON = re.compile(r"^[\w .,:;()/'#%+-]{3,200}$")

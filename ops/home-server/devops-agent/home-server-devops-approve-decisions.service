@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify passkey approvals and apply root grant decisions (root)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/elevation.py decisions
+TimeoutStartSec=2min
+PrivateTmp=yes
+ProtectHome=yes

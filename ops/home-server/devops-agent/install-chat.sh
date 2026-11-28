@@ -1,32 +1,48 @@
 #!/usr/bin/env bash
-# Phone chat and event worker (phases 1 and 2): Slack gateway, root command handler, event inbox,
-# worker, notification IDs. Runs install.sh first (ops wrapper, sudoers, state directories).
+# Phone chat, event worker and emergency elevation (phases 1 to 3): Slack gateway, root command handler,
+# event inbox, worker, notification IDs, elevation hook, approval page. Runs install.sh first (ops wrapper, sudoers, state directories).
 # Run as root from a staged copy of this directory. Idempotent. Never changes the stage
 # file, timer enablement or the OAuth token; sudoers comes only from install.sh (visudo-checked). The gateway only starts once both
 # /etc/home-server-devops/slack-token and chat.json exist (setup: docs/home-server-devops-chat-plan.md, "Phase 1 setup").
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py
+python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py
+python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
 install -m 0644 -o root -g root home-server-devops-chat.sysusers /etc/sysusers.d/home-server-devops-chat.conf
 install -m 0644 -o root -g root home-server-devops-chat.tmpfiles /etc/tmpfiles.d/home-server-devops-chat.conf
-systemd-sysusers /etc/sysusers.d/home-server-devops-chat.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf
+install -m 0644 -o root -g root home-server-devops-approve.sysusers /etc/sysusers.d/home-server-devops-approve.conf
+install -m 0644 -o root -g root home-server-devops-approve.tmpfiles /etc/tmpfiles.d/home-server-devops-approve.conf
+systemd-sysusers /etc/sysusers.d/home-server-devops-chat.conf /etc/sysusers.d/home-server-devops-approve.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf /etc/tmpfiles.d/home-server-devops-approve.conf
 # Modules first: devops_run.py imports chat_root and devops_events; chat_root imports devops_events.
 install -m 0644 -o root -g root devops_events.py /opt/home-server-devops/bin/devops_events.py
+install -m 0644 -o root -g root elevation.py /opt/home-server-devops/bin/elevation.py
+install -m 0755 -o root -g root approve_web.py /opt/home-server-devops/bin/approve_web.py
+install -d -m 0755 -o root -g root /opt/home-server-devops/hooks
+install -m 0755 -o root -g root elevation_hook.py /opt/home-server-devops/hooks/elevation_hook.py
+install -m 0644 -o root -g root agent-settings.json /opt/home-server-devops/agent-settings.json
 install -m 0755 -o root -g root chat_root.py /opt/home-server-devops/bin/chat_root.py
 install -m 0755 -o root -g root chat_gateway.py /opt/home-server-devops/bin/chat_gateway.py
 install -m 0755 -o root -g root devops_run.py /opt/home-server-devops/bin/devops_run.py
 install -m 0644 -o root -g root RUNBOOK.md /opt/home-server-devops/RUNBOOK.md
 for u in home-server-devops-chat.service home-server-devops-chat-inbox.service home-server-devops-chat-inbox.path \
          home-server-devops-worker.service home-server-devops-dispatch.service home-server-devops-weekly.service \
-         home-server-devops-dispatch.timer home-server-devops-weekly.timer; do
+         home-server-devops-dispatch.timer home-server-devops-weekly.timer \
+         home-server-devops-approve.service home-server-devops-approve-decisions.path home-server-devops-approve-decisions.service; do
   install -m 0644 -o root -g root "$u" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
-systemctl enable --now home-server-devops-chat-inbox.path
+systemctl enable --now home-server-devops-chat-inbox.path home-server-devops-approve-decisions.path
+# Approval page: only with a config (elevation.json, from elevation.json.example). Publishing it on the
+# tailnet is a separate, explicit step: tailscale serve --bg --https=8460 http://127.0.0.1:8787
+if [[ -f /etc/home-server-devops/elevation.json ]]; then
+  chmod 0644 /etc/home-server-devops/elevation.json
+  systemctl enable home-server-devops-approve.service
+  systemctl restart home-server-devops-approve.service
+fi
 if [[ -f /etc/home-server-devops/slack-token && -f /etc/home-server-devops/chat.json ]]; then
   chmod 0600 /etc/home-server-devops/slack-token
   chown root:root /etc/home-server-devops/slack-token

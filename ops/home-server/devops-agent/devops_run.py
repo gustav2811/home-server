@@ -25,6 +25,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 import chat_root  # installed beside this file
 import devops_events
+import elevation
 
 VAR = Path(os.environ.get("DEVOPS_VAR", "/var/lib/home-server-devops"))
 INCIDENTS = Path(os.environ.get("DEVOPS_INCIDENTS", "/var/log/home-server-devops/incidents"))
@@ -48,6 +49,7 @@ RESUME_MAX_AGE = 24 * 3600
 WORKER_UNIT = "home-server-devops-worker.service"
 OPS_RULE = "Bash(sudo -n /opt/home-server-devops/bin/ops:*)"
 PROPOSALS_RULE = "Edit(//var/lib/home-server-devops-agent/proposals/**)"
+AGENT_SETTINGS = "/opt/home-server-devops/agent-settings.json"  # loads the root-owned elevation hook
 CODE = re.compile(r"^[a-z0-9_]{1,64}$")
 FIELDS = ("OUTCOME", "INCIDENT", "STAGE", "SUMMARY", "EVIDENCE", "ACTIONS", "SUSPECTED INJECTION", "OWNER ACTION NEEDED")
 # Codes the runbook marks "report only": a session can diagnose but never fix them, so a second
@@ -234,7 +236,8 @@ def followup_prompt(reason: str) -> str:
 
 # ---------- running Claude ----------
 
-def run_claude(prompt: str, session: str, resume: bool) -> tuple[str, bool, int | None]:
+def run_claude(prompt: str | None, session: str, resume: bool) -> tuple[str, bool, int | None, dict | None]:
+    """One `claude -p` run. prompt=None resumes without a new message (required after a deferred tool call)."""
     for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
         if os.environ.get(var):
             raise SystemExit(f"refusing: {var} set; would bypass the subscription")
@@ -244,37 +247,45 @@ def run_claude(prompt: str, session: str, resume: bool) -> tuple[str, bool, int 
            f"HOME={AGENT_HOME}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            # Claude Code's own memory and CLAUDE.md files would be a second, unguarded memory: off.
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
-           CLAUDE, "-p", prompt, *(["--resume", session] if resume else ["--session-id", session]),
+           CLAUDE, "-p", *([prompt] if prompt is not None else []), *(["--resume", session] if resume else ["--session-id", session]),
            "--model", "claude-sonnet-5-5", "--effort", "medium",
            "--tools", "Bash,Write", "--allowedTools", OPS_RULE, PROPOSALS_RULE,
-           "--permission-mode", "dontAsk", "--append-system-prompt-file", RUNBOOK,
+           "--permission-mode", "dontAsk", "--settings", AGENT_SETTINGS, "--append-system-prompt-file", RUNBOOK,
            "--strict-mcp-config", "--disable-slash-commands", "--output-format", "json"]
     try:
         res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=SESSION_TIMEOUT, stdin=subprocess.DEVNULL, cwd=AGENT_HOME)
         try:
             data = json.loads(res.stdout)
             text, is_err, turns = str(data.get("result", "")), bool(data.get("is_error")), data.get("num_turns")
+            deferred = data.get("deferred_tool_use") if data.get("stop_reason") == "tool_deferred" else None
         except ValueError:
-            text, is_err, turns = res.stdout[-2000:] + res.stderr[-500:], True, None
+            text, is_err, turns, deferred = res.stdout[-2000:] + res.stderr[-500:], True, None, None
     except subprocess.TimeoutExpired:
-        text, is_err, turns = "OUTCOME: UNRESOLVED\nSUMMARY: session hit the 20 minute limit", True, None
-    return chat_root.redact(text), is_err, turns
+        text, is_err, turns, deferred = "OUTCOME: UNRESOLVED\nSUMMARY: session hit the 20 minute limit", True, None, None
+    return chat_root.redact(text), is_err, turns, deferred
 
 
-def run_in_session(prompt: str, session: str | None, kind: str) -> tuple[str, bool, int | None, str]:
-    """Resume `session` if given, else start a new one. If a resume fails before any turn, start fresh."""
+def _claude(prompt: str | None, session: str, resume: bool) -> tuple[str, bool, int | None, dict | None]:
+    res = run_claude(prompt, session, resume)
+    return (*res[:3], res[3] if len(res) > 3 else None)
+
+
+def run_in_session(prompt: str | None, session: str | None, kind: str,
+                   fresh_fallback: bool = True) -> tuple[str, bool, int | None, str, dict | None]:
+    """Resume `session` if given, else start a new one. If a resume fails before any turn, start fresh
+    (unless fresh_fallback is off: a run waiting on a deferred tool call must continue, not restart)."""
     resume = session is not None
     session = session or str(uuid.uuid4())
     devops_events.set_current_run(session, kind)
     try:
-        text, is_err, turns = run_claude(prompt, session, resume)
-        if resume and is_err and not turns:
+        text, is_err, turns, deferred = _claude(prompt, session, resume)
+        if resume and is_err and not turns and fresh_fallback and prompt is not None:
             session = str(uuid.uuid4())
             devops_events.set_current_run(session, kind)
-            text, is_err, turns = run_claude("(The earlier conversation could not be resumed; start from here.)\n" + prompt, session, False)
+            text, is_err, turns, deferred = _claude("(The earlier conversation could not be resumed; start from here.)\n" + prompt, session, False)
     finally:
         devops_events.clear_current_run()
-    return text, is_err, turns, session
+    return text, is_err, turns, session, deferred
 
 
 def write_log(mode: str, header: str, text: str) -> str:
@@ -302,23 +313,9 @@ def session_for(notif: str | None, now: float) -> str | None:
 
 def handle_report(mode: str, codes: list[str], ids: list[int], session: str | None = None,
                   reply_to: str | None = None, prompt: str | None = None) -> None:
-    started = time.time()
-    text, is_err, turns, session = run_in_session(prompt or build_prompt(mode, codes), session, mode)
-    rep = parse_report(text)
-    outcome = rep.get("OUTCOME", "UNRESOLVED" if is_err else "NO-REPORT")
-    log = write_log(mode, f"codes: {codes}\nsession: {session}\nduration_s: {int(time.time() - started)} turns: {turns} is_error: {is_err}", text)
-    if mode == "weekly" and outcome == "NO-ACTION-NEEDED":  # start quiet: an all-clear week is one low-priority line
-        w = devops_events.week_summary()
-        nid = notify("[devops] weekly: all clear", f"This week: {w['alerts']} alert sessions ({w['resolved']} resolved, "
-                     f"{w['unresolved']} not), {w['owner']} chats, {w['followups']} follow-ups.", 2, log, session)
-    else:
-        bad = outcome not in ("RESOLVED", "NO-ACTION-NEEDED")
-        label = "follow-up" if mode == "followup" else rep.get("INCIDENT", mode)
-        nid = notify(f"[devops] {outcome}: {label}"[:110], f"{rep.get('SUMMARY', text[:300])}\nOwner action: {rep.get('OWNER ACTION NEEDED', 'see log')}",
-                     4 if bad else 3, log, session, reply_to)
-    if nid:
-        devops_events.attach_notif(session, nid)
-    devops_events.finish(ids, "done", session, outcome)
+    origin = {"kind": mode, "codes": codes, "reply_to": reply_to, "started": time.time(), "event_ids": ids}
+    text, is_err, turns, session, deferred = run_in_session(prompt or build_prompt(mode, codes), session, mode)
+    complete(origin, ids, text, is_err, turns, session, deferred)
 
 
 def handle_owner(payloads: list[dict], ids: list[int], now: float | None = None) -> None:
@@ -330,9 +327,64 @@ def handle_owner(payloads: list[dict], ids: list[int], now: float | None = None)
         return
     texts = [p["text"] for p in payloads]
     session = session_for(target, now)
-    before = devops_events.read_notes()
-    started = time.time()
-    text, is_err, turns, session = run_in_session(owner_prompt(texts, session is not None), session, "owner")
+    origin = {"kind": "owner", "texts": texts, "thread": thread, "target": target, "started": time.time(),
+              "notes_before": devops_events.read_notes(), "event_ids": ids}
+    text, is_err, turns, session, deferred = run_in_session(owner_prompt(texts, session is not None), session, "owner")
+    complete(origin, ids, text, is_err, turns, session, deferred)
+
+
+def handle_resume(payload: dict, ids: list[int]) -> None:
+    """Continue a run that paused on `ops exec` once the owner decided (the hook now allows or denies)."""
+    origin, session = payload["origin"], payload["session"]
+    text, is_err, turns, session, deferred = run_in_session(None, session, origin["kind"], fresh_fallback=False)
+    complete(origin, ids + origin.get("event_ids", []), text, is_err, turns, session, deferred)
+
+
+def complete(origin: dict, ids: list[int], text: str, is_err: bool, turns, session: str, deferred: dict | None) -> None:
+    """After any run: a paused root request goes to the owner; otherwise the grant ends and we report."""
+    if deferred is not None:
+        if elevation.is_exec_request(deferred):
+            request_root(origin, ids, session, deferred)
+            return
+        text, is_err = f"The run paused on an unexpected tool ({deferred.get('name')}); nothing was run.", True
+    elevation.end_session(session)
+    if origin["kind"] == "owner":
+        post_owner(origin, ids, text, is_err, turns, session)
+    else:
+        post_report(origin, ids, text, is_err, turns, session)
+
+
+def request_root(origin: dict, ids: list[int], session: str, deferred: dict) -> None:
+    a = elevation.create_approval(session, deferred, origin)
+    log = write_log(origin["kind"], f"session: {session}\nROOT REQUESTED: {a['command']}", "Paused for the owner's approval.")
+    msg = (f"Command: {a['command']}\nWhy: {a['description'] or '(no reason given)'}\n"
+           f"Approve with Face ID: {a['url']}\nOr reply: approve <6-digit code>, or deny. "
+           f"Expires {time.strftime('%H:%M', time.localtime(a['expires']))}.")
+    notify("[devops] ROOT REQUESTED", msg, 5, log, session, origin.get("reply_to") or origin.get("target"), kind="approval")
+    devops_events.finish(ids, "waiting", session, "ROOT-REQUESTED")
+
+
+def post_report(origin: dict, ids: list[int], text: str, is_err: bool, turns, session: str) -> None:
+    mode, codes = origin["kind"], origin.get("codes", [])
+    rep = parse_report(text)
+    outcome = rep.get("OUTCOME", "UNRESOLVED" if is_err else "NO-REPORT")
+    log = write_log(mode, f"codes: {codes}\nsession: {session}\nduration_s: {int(time.time() - origin['started'])} turns: {turns} is_error: {is_err}", text)
+    if mode == "weekly" and outcome == "NO-ACTION-NEEDED":  # start quiet: an all-clear week is one low-priority line
+        w = devops_events.week_summary()
+        nid = notify("[devops] weekly: all clear", f"This week: {w['alerts']} alert sessions ({w['resolved']} resolved, "
+                     f"{w['unresolved']} not), {w['owner']} chats, {w['followups']} follow-ups.", 2, log, session)
+    else:
+        bad = outcome not in ("RESOLVED", "NO-ACTION-NEEDED")
+        label = "follow-up" if mode == "followup" else rep.get("INCIDENT", mode)
+        nid = notify(f"[devops] {outcome}: {label}"[:110], f"{rep.get('SUMMARY', text[:300])}\nOwner action: {rep.get('OWNER ACTION NEEDED', 'see log')}",
+                     4 if bad else 3, log, session, origin.get("reply_to"))
+    if nid:
+        devops_events.attach_notif(session, nid)
+    devops_events.finish(ids, "done", session, outcome)
+
+
+def post_owner(origin: dict, ids: list[int], text: str, is_err: bool, turns, session: str) -> None:
+    texts, thread, target, before = origin["texts"], origin.get("thread"), origin.get("target"), origin.get("notes_before", [])
     after = devops_events.read_notes()
     reply = text.strip() or "(no reply)"
     if is_err:
@@ -340,7 +392,7 @@ def handle_owner(payloads: list[dict], ids: list[int], now: float | None = None)
     changes = [f"Noted: {n}" for n in after if n not in before] + [f"Forgot: {n}" for n in before if n not in after]
     if changes:
         reply += "\n\n" + "\n".join(changes)
-    log = write_log("owner", f"session: {session}\nduration_s: {int(time.time() - started)} turns: {turns} is_error: {is_err}",
+    log = write_log("owner", f"session: {session}\nduration_s: {int(time.time() - origin['started'])} turns: {turns} is_error: {is_err}",
                     "OWNER MESSAGE:\n" + "\n---\n".join(texts) + "\n\nREPLY:\n" + reply)
     nid = chat_root.register_notification(log, session=session, title="chat: " + " ".join(texts[0].split())[:60], kind="owner")
     if target:
@@ -361,6 +413,8 @@ def process(batch: list) -> None:
                       prompt=followup_prompt(payload.get("reason", "")))
     elif first["kind"] == "owner":
         handle_owner([json.loads(r["payload"]) for r in batch], ids)
+    elif first["kind"] == "resume":
+        handle_resume(payload, ids)
 
 
 def work(max_events: int = MAX_EVENTS_PER_WORK) -> int:
@@ -392,6 +446,7 @@ def start_worker() -> None:
 
 def dispatch(now: float) -> int:
     devops_events.fire_due_timers(now)
+    elevation.expire_due(now)  # unanswered root requests become denials, so the agent can report
     state = load_state()
     codes = persistent(state, probe(), now)
     forget_cleared_report(state, codes)

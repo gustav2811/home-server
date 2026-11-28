@@ -1,0 +1,6 @@
+{
+  "rp_id": "home-server.YOUR-TAILNET.ts.net",
+  "origin": "https://home-server.YOUR-TAILNET.ts.net:8460",
+  "base_url": "https://home-server.YOUR-TAILNET.ts.net:8460",
+  "tailscale_login": "owner@example.com"
+}

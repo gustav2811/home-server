@@ -1,0 +1,8 @@
+[Unit]
+Description=Verify root approval decisions relayed by the approval page
+
+[Path]
+DirectoryNotEmpty=/var/spool/home-server-devops-approve/decisions
+
+[Install]
+WantedBy=paths.target

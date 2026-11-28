@@ -8,12 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-TMP = Path(tempfile.mkdtemp())
-for k, v in {"CHAT_SPOOL": "spool", "CHAT_STATE": "state", "CHAT_CONFIG": "etc/chat.json", "DEVOPS_VAR": "var",
-             "DEVOPS_INCIDENTS": "incidents", "DEVOPS_STAGE": "etc/stage", "CHAT_AUDIT": "log/chat.log"}.items():
-    os.environ[k] = str(TMP / v)
-for d in ("spool/inbox", "spool/outbox", "spool/tmp", "state", "etc", "var", "incidents"):
-    (TMP / d).mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, os.path.dirname(__file__))
+import testenv  # noqa: E402  (must come before the modules under test)
+TMP = testenv.ROOT
 sys.path.insert(0, os.path.dirname(__file__))
 import chat_gateway as gw  # noqa: E402
 import chat_root as cr  # noqa: E402
