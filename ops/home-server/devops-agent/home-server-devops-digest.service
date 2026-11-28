@@ -1,0 +1,10 @@
+[Unit]
+Description=Marvin's morning digest (sends nothing when there is nothing to say)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/devops_run.py digest
+TimeoutStartSec=2min
+PrivateTmp=yes
+ProtectHome=yes

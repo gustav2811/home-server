@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py
+python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py attention.py
 python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
@@ -20,6 +20,7 @@ systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf /etc/tmpf
 # Modules first: devops_run.py imports chat_root and devops_events; chat_root imports devops_events.
 install -m 0644 -o root -g root devops_events.py /opt/home-server-devops/bin/devops_events.py
 install -m 0644 -o root -g root cards.py /opt/home-server-devops/bin/cards.py
+install -m 0644 -o root -g root attention.py /opt/home-server-devops/bin/attention.py
 install -m 0644 -o root -g root slack_socket.py /opt/home-server-devops/bin/slack_socket.py
 install -m 0644 -o root -g root elevation.py /opt/home-server-devops/bin/elevation.py
 install -m 0755 -o root -g root approve_web.py /opt/home-server-devops/bin/approve_web.py
@@ -33,11 +34,17 @@ install -m 0644 -o root -g root RUNBOOK.md /opt/home-server-devops/RUNBOOK.md
 for u in home-server-devops-chat.service home-server-devops-chat-inbox.service home-server-devops-chat-inbox.path \
          home-server-devops-worker.service home-server-devops-dispatch.service home-server-devops-weekly.service \
          home-server-devops-dispatch.timer home-server-devops-weekly.timer \
-         home-server-devops-approve.service home-server-devops-approve-decisions.path home-server-devops-approve-decisions.service; do
+         home-server-devops-approve.service home-server-devops-approve-decisions.path home-server-devops-approve-decisions.service \
+         home-server-devops-digest.service home-server-devops-digest.timer; do
   install -m 0644 -o root -g root "$u" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
 systemctl enable --now home-server-devops-chat-inbox.path home-server-devops-approve-decisions.path
+# The digest timer is enabled once; if the owner disables it later, a reinstall leaves it off.
+if [[ ! -f /var/lib/home-server-devops/digest-timer-enabled-once ]]; then
+  systemctl enable --now home-server-devops-digest.timer
+  touch /var/lib/home-server-devops/digest-timer-enabled-once
+fi
 # Approval page: only with a config (elevation.json, from elevation.json.example). Publishing it on the
 # tailnet is a separate, explicit step: tailscale serve --bg --https=8460 http://127.0.0.1:8787
 if [[ -f /etc/home-server-devops/elevation.json ]]; then

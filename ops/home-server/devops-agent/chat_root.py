@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 
+import attention
 import cards
 import devops_events  # installed beside this file
 import elevation
@@ -44,7 +45,9 @@ DETAILS_MAX = 3500
 INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
-COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home"}
+COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
+            "snooze", "unsnooze", "feedback"}
+FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
 MAX_MESSAGE = 2000
 WORKER_UNIT = "home-server-devops-worker.service"
@@ -204,7 +207,8 @@ def publish_home() -> None:
     recent = [(time.strftime("%a %H:%M", time.localtime(v.get("ts", 0))), v.get("title") or "(untitled)")
               for _, v in sorted(index.items(), key=lambda kv: kv[1].get("ts", 0))]
     paused = run("systemctl", "is-active", "--quiet", DISPATCH_TIMER).returncode != 0
-    view = cards.home_view(status_lines(), pend, recent, devops_events.read_notes(), paused)
+    view = cards.home_view(status_lines(), pend, recent, devops_events.read_notes(), paused,
+                           attention.describe(), attention.snoozed_until() is not None)
     queue_message("Home updated", item_type="home", view=view)
 
 
@@ -306,13 +310,39 @@ def cmd_deny(_: str) -> str:
     return "Denied. The agent will report without root."
 
 
+def cmd_snooze(arg: str) -> str:
+    try:
+        until = attention.snooze(arg or "1h")
+    except ValueError as exc:
+        return str(exc)
+    return (f"Snoozed until {attention.local(until):%H:%M}. I'll still tell you straight away about problems and root requests; "
+            "everything else waits for a short summary.")
+
+
+def cmd_unsnooze(_: str) -> str:
+    if not attention.unsnooze():
+        return "You weren't snoozed."
+    held = len(attention.load().get("held", []))
+    return "I'm back to telling you things as they happen." + (f" I'll send the {held} update(s) I held within 5 minutes." if held else "")
+
+
+def cmd_feedback(arg: str):
+    vote, nid = arg.split(":")
+    entry = load_index().get(nid, {})
+    with (VAR / "feedback.jsonl").open("a") as fh:
+        fh.write(json.dumps({"ts": int(time.time()), "nid": nid, "vote": vote, "kind": entry.get("kind"),
+                             "title": entry.get("title"), "session": entry.get("session")}) + "\n")
+    return ("ephemeral", "Thanks! Noted 👍" if vote == "up" else "Thanks for telling me. I'll take that into account 👎")
+
+
 def cmd_revoke(_: str) -> str:
     grants, killed = elevation.revoke_all()
     return f"Root access revoked: {grants} grant(s) ended, {killed} running command(s) stopped, pending requests denied."
 
 
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
-            "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home}
+            "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home,
+            "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:
@@ -342,6 +372,12 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
             return None
     elif req["cmd"] == "approve":
         if not TOTP_CODE.fullmatch(arg):
+            return None
+    elif req["cmd"] == "snooze":
+        if arg and not attention.SNOOZE.fullmatch(arg):
+            return None
+    elif req["cmd"] == "feedback":
+        if not FEEDBACK.fullmatch(arg):
             return None
     elif arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg)):
         return None
@@ -377,11 +413,13 @@ def drain_inbox(gateway_uid: int) -> int:
                 reply = HANDLERS[req["cmd"]](req["arg"])
         except Exception as exc:
             reply = f"{req['cmd']} failed: {type(exc).__name__}"
-        if isinstance(reply, tuple):  # a card: (fallback text, blocks)
+        if isinstance(reply, tuple) and reply[0] == "ephemeral":  # only visible to the owner, no notification
+            queue_message(reply[1], item_type="ephemeral")
+        elif isinstance(reply, tuple):  # a card: (fallback text, blocks)
             queue_message(reply[0], silent=True, thread=req["thread"], blocks=reply[1])
         elif reply:
             queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
-        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget"):
+        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget", "snooze", "unsnooze"):
             try:
                 publish_home()
             except Exception:

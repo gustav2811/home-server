@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
+import attention
 import cards
 import chat_root  # installed beside this file
 import devops_events
@@ -180,6 +181,9 @@ def notify(title: str, message: str, priority: int, log_name: str | None = None,
     except Exception as exc:
         nid = None
         print(f"notification index failed: {type(exc).__name__}", file=sys.stderr)
+    if priority <= 3 and kind not in HOLD_EXEMPT and not update_key and attention.holding():  # an edit never buzzes
+        attention.hold(title, nid)  # quiet hours or snoozed: it goes into the next digest instead
+        return nid
     if chat_root.chat_enabled() and chat_root.gateway_fresh():
         try:
             text, blocks = card(nid) if card else (f"{title}\n{message}", None)
@@ -250,6 +254,7 @@ OPS_LABELS = {
     "exec": "Running a root command",
 }
 PROGRESS = None  # the Progress of the run in progress (one run at a time, under the session lock)
+HOLD_EXEMPT = ("owner", "approval", "digest")  # always sent, even in quiet hours
 
 
 def step_label(tool: str, inp: dict) -> str:
@@ -414,7 +419,7 @@ def handle_report(mode: str, codes: list[str], ids: list[int], session: str | No
                   reply_to: str | None = None, prompt: str | None = None) -> None:
     origin = {"kind": mode, "codes": codes, "reply_to": reply_to, "started": time.time(), "event_ids": ids}
     progress = None
-    if mode != "weekly":  # the weekly review stays quiet
+    if mode != "weekly" and not attention.holding():  # the weekly review, quiet hours and snoozes get no live card
         label = "the follow-up you asked for" if mode == "followup" else ", ".join(codes) or "an alert"
         progress = Progress(f"👀 Looking into {label}", reply_to=reply_to)
     text, is_err, turns, session, deferred = run_in_session(prompt or build_prompt(mode, codes), session, mode, progress=progress)
@@ -568,12 +573,33 @@ def work(max_events: int = MAX_EVENTS_PER_WORK) -> int:
     return 0
 
 
+def digest(kind: str = "morning", now: float | None = None) -> bool:
+    """The morning (or end-of-snooze) summary. Sends nothing when there is nothing to say."""
+    now = now or time.time()
+    if kind == "morning" and attention.snoozed_until(now):
+        return False  # the owner asked for quiet; the end-of-snooze digest will cover it
+    held, since = attention.take_held(now)
+    fixed = [h["title"].split(": ", 1)[-1].split(" #")[0] for h in held if "RESOLVED" in h["title"] and "UNRESOLVED" not in h["title"]]
+    other = [h["title"].replace("[Marvin] ", "").split(" #")[0] for h in held if not ("RESOLVED" in h["title"] and "UNRESOLVED" not in h["title"])]
+    flagged = [v.get("title", "").replace("[Marvin] ", "") for v in chat_root.load_index().values()
+               if v.get("ts", 0) >= since and any(w in (v.get("title") or "") for w in ("UNRESOLVED", "NO-REPORT", "FAILED"))]
+    pending = elevation.latest_pending(now)
+    if not (fixed or other or flagged or pending):
+        return False
+    greeting = "☀️ Morning! Here's what happened overnight" if kind == "morning" else "🔔 While you were snoozed"
+    text, blocks = cards.digest_card(greeting, fixed, other, flagged, pending["command"] if pending else None)
+    notify(f"[Marvin] {greeting}", text, 3, None, None, kind="digest", card=lambda nid: (text, blocks))
+    return True
+
+
 def start_worker() -> None:
     subprocess.run(["systemctl", "start", "--no-block", WORKER_UNIT], capture_output=True, timeout=30)
 
 
 def dispatch(now: float) -> int:
     devops_events.fire_due_timers(now)
+    if attention.snooze_just_ended(now):
+        digest("snooze", now)
     elevation.expire_due(now)  # unanswered root requests become denials, so the agent can report
     state = load_state()
     codes = persistent(state, probe(), now)
@@ -592,7 +618,7 @@ def dispatch(now: float) -> int:
 
 
 def main(argv: list[str]) -> int:
-    cmds = ("dispatch", "weekly", "work", "session-now", "owner-now")
+    cmds = ("dispatch", "weekly", "work", "session-now", "owner-now", "digest")
     if os.geteuid() != 0 or not argv or argv[0] not in cmds:
         print("usage (root): devops_run.py dispatch | weekly | work | session-now CODE... | owner-now TEXT", file=sys.stderr)
         return 2
@@ -612,6 +638,9 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[0] == "work":
         return work()
+    if argv[0] == "digest":
+        digest("morning")
+        return 0
     return dispatch(time.time())
 
 

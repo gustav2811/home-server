@@ -16,6 +16,7 @@ LAYOUT = {
     "OPS_BACKUPS": "bk", "OPS_LOCK": "lock", "OPS_OPT": "opt", "OPS_PROPOSALS": "prop",
     "CHAT_SPOOL": "spool", "CHAT_STATE": "state", "ELEV_GRANTS": "grants", "ELEV_SPOOL": "aspool",
 }
+os.environ.setdefault("MARVIN_QUIET_HOURS", "off")  # tests must not depend on the wall clock; test_attention sets hours itself
 for key, rel in LAYOUT.items():
     os.environ.setdefault(key, str(ROOT / rel))
 for rel in ("etc", "var", "log", "incidents", "spool/inbox", "spool/outbox", "spool/tmp", "state", "grants",

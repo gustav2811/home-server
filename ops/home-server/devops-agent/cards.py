@@ -61,6 +61,8 @@ def report_card(outcome: str, label: str, summary: str, owner_action: str | None
     actions = [button("Details", "details", nid)] if nid else []
     if running:
         actions.append(button("Stop", "stop", None, "danger"))
+    if nid:
+        actions += [button("Snooze 1h", "snooze", "1h"), *feedback_buttons(nid)]
     if actions:
         blocks.append({"type": "actions", "elements": actions})
     return f"{title}: {(summary or '')[:140]}", blocks
@@ -93,12 +95,35 @@ def exec_card(command: str, rc: int | None = None) -> tuple[str, list]:
     return text, [{"type": "section", "text": md(f"🔐 *root* {state}\n{code(command)}")}, *actions]
 
 
+def feedback_buttons(nid: str) -> list[dict]:
+    # Slack requires unique action_ids within a block (and a view), so each button gets its own
+    return [button("👍", "feedback_up", f"up:{nid}"), button("👎", "feedback_down", f"down:{nid}")]
+
+
 def reply_blocks(text: str, nid: str | None, steps: list | None = None) -> tuple[str, list]:
     body = (text or "(no reply)")[:11000]
     blocks = [{"type": "markdown", "text": body}]
     if steps:
         blocks.append({"type": "context", "elements": [md(did_line(steps), 2900)]})
-    return body[:200], blocks + [context(f"#{nid}" if nid else "", clock(), f"{NAME}")]
+    blocks.append(context(f"#{nid}" if nid else "", clock(), f"{NAME}"))
+    if nid:
+        blocks.append({"type": "actions", "elements": feedback_buttons(nid)})
+    return body[:200], blocks
+
+
+def digest_card(greeting: str, fixed: list[str], held: list[str], needs: list[str], pending: str | None) -> tuple[str, list]:
+    """Morning (or end-of-snooze) summary in Marvin's voice. Callers skip it when all lists are empty."""
+    blocks = [{"type": "header", "text": plain(greeting)}]
+    if needs or pending:
+        lines = [f"• {n}" for n in needs[:8]] + ([f"• Root request waiting: `{pending[:120]}`"] if pending else [])
+        blocks.append({"type": "section", "text": md("*Flagged for you*\n" + "\n".join(lines))})
+    if fixed:
+        blocks.append({"type": "section", "text": md("*Sorted while you were away*\n" + "\n".join(f"• {f}" for f in fixed[:10]))})
+    if held:
+        blocks.append({"type": "section", "text": md("*Other updates I held back*\n" + "\n".join(f"• {h}" for h in held[:10]))})
+    blocks.append(context(clock(), "reply here if you want the details of anything"))
+    summary = (f"{len(needs)} need you, " if needs else "") + f"{len(fixed)} sorted, {len(held)} other updates"
+    return f"{greeting} {summary}", blocks
 
 
 def status_blocks(lines: list[str]) -> tuple[str, list]:
@@ -112,7 +137,7 @@ def status_blocks(lines: list[str]) -> tuple[str, list]:
 
 
 def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[str, str]], notes: list[str],
-              paused: bool) -> dict:
+              paused: bool, attention: str = "", snoozed: bool = False) -> dict:
     blocks = [{"type": "header", "text": plain(f"🏠 {NAME}, your house steward")},
               {"type": "section", "text": md("I keep an eye on the Lenovo, fix what I'm allowed to, and ask before anything big. "
                                               "Message me in the *Messages* tab any time.")},
@@ -122,6 +147,10 @@ def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[
         blocks += [{"type": "section", "text": md(f"*Waiting for you:* root for\n{code(pending['command'])}")},
                    {"type": "actions", "elements": [button("Approve with Face ID", "approve_link", None, "primary", pending["url"]),
                                                     button("Deny", "deny", "none", "danger")]}]
+    if attention:
+        blocks += [{"type": "section", "text": md(f"*Interruptions*\n{attention}")},
+                   {"type": "actions", "elements": ([button("Unsnooze", "unsnooze", None)] if snoozed else
+                                                    [button("Snooze 1h", "snooze", "1h"), button("Snooze until morning", "snooze_morning", "morning")])}]
     blocks += [{"type": "divider"},
                {"type": "section", "text": md("*Recently*\n" + ("\n".join(f"• {t} ({c})" for c, t in recent[-6:][::-1]) or "• nothing yet"))},
                {"type": "section", "text": md("*Your preferences I keep*\n" + ("\n".join(f"{i}. {n}" for i, n in enumerate(notes, 1)) or "none yet"))},
