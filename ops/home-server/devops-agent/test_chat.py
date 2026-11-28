@@ -187,7 +187,7 @@ class RootInbox(unittest.TestCase):
         self.put({"cmd": "details", "arg": nid, "thread": "1800000000.000001"})
         self.put({"cmd": "details", "arg": "ffff" if nid != "ffff" else "eeee"})
         self.assertEqual(cr.drain_inbox(UID), 2)
-        out = self.outbox()
+        out = sorted(self.outbox(), key=lambda o: o["thread"] is None)  # same-millisecond files: order by content
         self.assertIn("restarted sabnzbd", out[0]["text"])
         self.assertEqual(out[0]["thread"], "1800000000.000001")
         for secret in ("abc123", "SECRETSECRET", "SLACKSECRET"):
