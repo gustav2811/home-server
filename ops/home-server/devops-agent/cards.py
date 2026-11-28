@@ -49,12 +49,14 @@ def code(text: str) -> str:
 
 
 def report_card(outcome: str, label: str, summary: str, owner_action: str | None, nid: str | None,
-                mode: str, running: bool = False) -> tuple[str, list]:
+                mode: str, running: bool = False, steps: list | None = None) -> tuple[str, list]:
     emoji, words = OUTCOME.get(outcome, ("ℹ️", outcome.title()))
     title = f"{emoji} {words}: {label}"
     blocks = [{"type": "header", "text": plain(title)}, {"type": "section", "text": md(summary or "(no summary)")}]
     if owner_action and owner_action.strip().lower() not in ("none", "see log", "none.", ""):
         blocks.append({"type": "section", "text": md(f"*What I need from you:* {owner_action}")})
+    if steps:
+        blocks.append({"type": "context", "elements": [md(did_line(steps), 2900)]})
     blocks.append(context(f"#{nid}" if nid else "", clock(), mode, "reply in the thread to ask me about it"))
     actions = [button("Details", "details", nid)] if nid else []
     if running:
@@ -91,9 +93,12 @@ def exec_card(command: str, rc: int | None = None) -> tuple[str, list]:
     return text, [{"type": "section", "text": md(f"🔐 *root* {state}\n{code(command)}")}, *actions]
 
 
-def reply_blocks(text: str, nid: str | None) -> tuple[str, list]:
+def reply_blocks(text: str, nid: str | None, steps: list | None = None) -> tuple[str, list]:
     body = (text or "(no reply)")[:11000]
-    return body[:200], [{"type": "markdown", "text": body}, context(f"#{nid}" if nid else "", clock(), f"{NAME}")]
+    blocks = [{"type": "markdown", "text": body}]
+    if steps:
+        blocks.append({"type": "context", "elements": [md(did_line(steps), 2900)]})
+    return body[:200], blocks + [context(f"#{nid}" if nid else "", clock(), f"{NAME}")]
 
 
 def status_blocks(lines: list[str]) -> tuple[str, list]:
@@ -127,3 +132,35 @@ def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[
                    button("Revoke root", "revoke", None)]},
                context(f"updated {clock()}", "pause stops automatic runs; revoke ends any root access")]
     return {"type": "home", "blocks": blocks[:100]}
+
+
+# ---------- live progress (phase B) ----------
+
+MARK = {"run": "⏳", "ok": "✅", "fail": "❌"}
+
+
+def took(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def did_line(steps: list[dict], limit: int = 8) -> str:
+    """Compact activity line for the final card: what Marvin actually did."""
+    if not steps:
+        return ""
+    shown = [f"{MARK.get(s.get('state'), '•')} {s.get('label', '')}" for s in steps[:limit]]
+    more = f" +{len(steps) - limit} more" if len(steps) > limit else ""
+    return "What I did: " + " · ".join(shown) + more
+
+
+def progress_card(title: str, steps: list[dict], elapsed: float, state: str = "working") -> tuple[str, list]:
+    lines = [f"{MARK.get(s.get('state'), '•')} {s.get('label', '')}" for s in steps[-12:]]
+    if len(steps) > 12:
+        lines.insert(0, f"… {len(steps) - 12} earlier steps")
+    status = {"working": "working on it", "waiting": "⏸ waiting for your approval (see below)",
+              "done": "done, result below"}.get(state, state)
+    blocks = [{"type": "section", "text": md(f"*{title}*")}]
+    if lines:
+        blocks.append({"type": "context", "elements": [md("\n".join(lines), 2900)]})
+    blocks.append(context(status, took(elapsed)))
+    return title, blocks

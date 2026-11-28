@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -168,7 +169,7 @@ def ntfy(title: str, message: str, priority: int) -> None:
 
 
 def notify(title: str, message: str, priority: int, log_name: str | None = None, session: str | None = None,
-           reply_to: str | None = None, kind: str = "report", card=None) -> str | None:
+           reply_to: str | None = None, kind: str = "report", card=None, update_key: str | None = None) -> str | None:
     """Short notification with an ID (#a7f3) the owner can ask `details` about or reply to.
 
     Goes to the Slack gateway when it is configured and alive (in the thread of `reply_to` if
@@ -182,7 +183,8 @@ def notify(title: str, message: str, priority: int, log_name: str | None = None,
     if chat_root.chat_enabled() and chat_root.gateway_fresh():
         try:
             text, blocks = card(nid) if card else (f"{title}\n{message}", None)
-            chat_root.queue_message(text, notif=nid, silent=priority <= 2, reply_to_notif=reply_to, blocks=blocks)
+            chat_root.queue_message(text, notif=nid, silent=priority <= 2, reply_to_notif=None if update_key else reply_to,
+                                    blocks=blocks, update_key=update_key)
             return nid
         except Exception as exc:
             print(f"chat queue failed: {type(exc).__name__}; using ntfy", file=sys.stderr)
@@ -236,6 +238,76 @@ def followup_prompt(reason: str) -> str:
             "and end with the report in the runbook's exact format.\n" + context_block())
 
 
+# ---------- live progress (phase B) ----------
+
+OPS_CALL = re.compile(r"^\s*sudo\s+-n\s+/opt/home-server-devops/bin/ops\s+([a-z-]+)\s*['\"]?([\w.-]{0,60})")
+OPS_LABELS = {
+    "status": "Checking the house", "logs": "Reading {} logs", "restart": "Restarting {}", "prune-disk": "Clearing disk space",
+    "show-compose": "Reading {} settings", "edit-compose": "Changing {} settings", "rollback-config": "Rolling back {} settings",
+    "rollback-collector": "Rolling back the collector", "collector-status": "Checking the collector",
+    "sentry-issues": "Checking Sentry", "cloudflare-workers": "Checking Cloudflare Workers", "cloudflare-queues": "Checking Cloudflare queues",
+    "follow-up": "Scheduling a follow-up", "remember": "Saving your note", "forget-note": "Removing a note",
+    "exec": "Running a root command",
+}
+PROGRESS = None  # the Progress of the run in progress (one run at a time, under the session lock)
+
+
+def step_label(tool: str, inp: dict) -> str:
+    """A step name built only from allowlisted ops subcommands and validated names, never free text."""
+    if tool == "Write":
+        return "Writing a settings proposal"
+    m = OPS_CALL.match(str((inp or {}).get("command", ""))) if tool == "Bash" else None
+    if not m or m.group(1) not in OPS_LABELS:
+        return "Working"
+    label, arg = OPS_LABELS[m.group(1)], m.group(2)
+    if "{}" in label:
+        return label.format(arg) if arg and m.group(1) not in ("exec", "remember", "follow-up") else label.replace(" {}", "").replace("{} ", "")
+    return label
+
+
+class Progress:
+    """A card that shows what Marvin is doing, updated in place (at most every few seconds)."""
+    MIN_GAP = 2.5
+
+    def __init__(self, title: str, thread: str | None = None, reply_to: str | None = None, state: dict | None = None):
+        state = state or {}
+        self.enabled = chat_root.chat_enabled() and chat_root.gateway_fresh()
+        self.title, self.thread, self.reply_to = state.get("title", title), state.get("thread", thread), state.get("reply_to", reply_to)
+        self.key = state.get("key") or f"progress-{uuid.uuid4().hex[:12]}"
+        self.steps: list[dict] = list(state.get("steps", []))
+        self.posted = bool(state.get("posted"))
+        self.started = float(state.get("started", time.time()))
+        self.last = 0.0
+
+    def state(self) -> dict:
+        return {"title": self.title, "thread": self.thread, "reply_to": self.reply_to, "key": self.key,
+                "steps": self.steps[-40:], "posted": self.posted, "started": self.started}
+
+    def event(self, event: dict) -> None:
+        content = ((event.get("message") or {}).get("content")) if event.get("type") in ("assistant", "user") else None
+        if not isinstance(content, list):
+            return
+        for c in content:
+            if c.get("type") == "tool_use":
+                self.steps.append({"id": c.get("id"), "label": step_label(c.get("name", ""), c.get("input") or {}), "state": "run"})
+            elif c.get("type") == "tool_result":
+                for st in self.steps:
+                    if st.get("id") == c.get("tool_use_id"):
+                        st["state"] = "fail" if c.get("is_error") else "ok"
+        self.flush()
+
+    def flush(self, force: bool = False, state: str = "working") -> None:
+        if not self.enabled or (not force and time.time() - self.last < self.MIN_GAP):
+            return
+        text, blocks = cards.progress_card(self.title, self.steps, time.time() - self.started, state)
+        where = {"update_key": self.key} if self.posted else {"key": self.key, "thread": self.thread, "reply_to_notif": self.reply_to}
+        chat_root.queue_message(text, blocks=blocks, silent=True, **where)
+        self.posted, self.last = True, time.time()
+
+    def public_steps(self) -> list[dict]:
+        return [{"label": s["label"], "state": s["state"]} for s in self.steps]
+
+
 # ---------- running Claude ----------
 
 def run_claude(prompt: str | None, session: str, resume: bool) -> tuple[str, bool, int | None, dict | None]:
@@ -253,17 +325,37 @@ def run_claude(prompt: str | None, session: str, resume: bool) -> tuple[str, boo
            "--model", "claude-sonnet-5-5", "--effort", "medium",
            "--tools", "Bash,Write", "--allowedTools", OPS_RULE, PROPOSALS_RULE,
            "--permission-mode", "dontAsk", "--settings", AGENT_SETTINGS, "--append-system-prompt-file", RUNBOOK,
-           "--strict-mcp-config", "--disable-slash-commands", "--output-format", "json"]
+           "--strict-mcp-config", "--disable-slash-commands", "--output-format", "stream-json", "--verbose"]
+    # stderr joins stdout (non-JSON lines are kept as the error tail), so a full stderr pipe can never stall the run
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL,
+                            cwd=AGENT_HOME, bufsize=1, errors="replace")
+    killer = threading.Timer(SESSION_TIMEOUT, proc.kill)
+    killer.start()
+    data, tail = None, []
     try:
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=SESSION_TIMEOUT, stdin=subprocess.DEVNULL, cwd=AGENT_HOME)
-        try:
-            data = json.loads(res.stdout)
-            text, is_err, turns = str(data.get("result", "")), bool(data.get("is_error")), data.get("num_turns")
-            deferred = data.get("deferred_tool_use") if data.get("stop_reason") == "tool_deferred" else None
-        except ValueError:
-            text, is_err, turns, deferred = res.stdout[-2000:] + res.stderr[-500:], True, None, None
-    except subprocess.TimeoutExpired:
-        text, is_err, turns, deferred = "OUTCOME: UNRESOLVED\nSUMMARY: session hit the 20 minute limit", True, None, None
+        for line in proc.stdout:  # one JSON event per line; the last one is the result
+            try:
+                event = json.loads(line)
+            except ValueError:
+                tail = (tail + [line])[-20:]
+                continue
+            if event.get("type") == "result":
+                data = event
+            elif PROGRESS is not None:
+                try:
+                    PROGRESS.event(event)
+                except Exception as exc:  # progress is cosmetic; never break the run for it
+                    print(f"progress update failed: {type(exc).__name__}", file=sys.stderr)
+        proc.wait()
+    finally:
+        timed_out = not killer.is_alive() and data is None
+        killer.cancel()
+    if data is None:
+        if timed_out:
+            return "OUTCOME: UNRESOLVED\nSUMMARY: session hit the 20 minute limit", True, None, None
+        return chat_root.redact("".join(tail)[-2500:]), True, None, None
+    text, is_err, turns = str(data.get("result", "")), bool(data.get("is_error")), data.get("num_turns")
+    deferred = data.get("deferred_tool_use") if data.get("stop_reason") == "tool_deferred" else None
     return chat_root.redact(text), is_err, turns, deferred
 
 
@@ -272,13 +364,17 @@ def _claude(prompt: str | None, session: str, resume: bool) -> tuple[str, bool, 
     return (*res[:3], res[3] if len(res) > 3 else None)
 
 
-def run_in_session(prompt: str | None, session: str | None, kind: str,
-                   fresh_fallback: bool = True) -> tuple[str, bool, int | None, str, dict | None]:
+def run_in_session(prompt: str | None, session: str | None, kind: str, fresh_fallback: bool = True,
+                   progress: "Progress | None" = None) -> tuple[str, bool, int | None, str, dict | None]:
     """Resume `session` if given, else start a new one. If a resume fails before any turn, start fresh
     (unless fresh_fallback is off: a run waiting on a deferred tool call must continue, not restart)."""
+    global PROGRESS
     resume = session is not None
     session = session or str(uuid.uuid4())
     devops_events.set_current_run(session, kind)
+    PROGRESS = progress
+    if progress is not None:
+        progress.flush(force=True)
     try:
         text, is_err, turns, deferred = _claude(prompt, session, resume)
         if resume and is_err and not turns and fresh_fallback and prompt is not None:
@@ -287,6 +383,7 @@ def run_in_session(prompt: str | None, session: str | None, kind: str,
             text, is_err, turns, deferred = _claude("(The earlier conversation could not be resumed; start from here.)\n" + prompt, session, False)
     finally:
         devops_events.clear_current_run()
+        PROGRESS = None
     return text, is_err, turns, session, deferred
 
 
@@ -316,8 +413,12 @@ def session_for(notif: str | None, now: float) -> str | None:
 def handle_report(mode: str, codes: list[str], ids: list[int], session: str | None = None,
                   reply_to: str | None = None, prompt: str | None = None) -> None:
     origin = {"kind": mode, "codes": codes, "reply_to": reply_to, "started": time.time(), "event_ids": ids}
-    text, is_err, turns, session, deferred = run_in_session(prompt or build_prompt(mode, codes), session, mode)
-    complete(origin, ids, text, is_err, turns, session, deferred)
+    progress = None
+    if mode != "weekly":  # the weekly review stays quiet
+        label = "the follow-up you asked for" if mode == "followup" else ", ".join(codes) or "an alert"
+        progress = Progress(f"👀 Looking into {label}", reply_to=reply_to)
+    text, is_err, turns, session, deferred = run_in_session(prompt or build_prompt(mode, codes), session, mode, progress=progress)
+    complete(origin, ids, text, is_err, turns, session, deferred, progress)
 
 
 def handle_owner(payloads: list[dict], ids: list[int], now: float | None = None) -> None:
@@ -331,21 +432,30 @@ def handle_owner(payloads: list[dict], ids: list[int], now: float | None = None)
     session = session_for(target, now)
     origin = {"kind": "owner", "texts": texts, "thread": thread, "target": target, "started": time.time(),
               "notes_before": devops_events.read_notes(), "event_ids": ids}
-    text, is_err, turns, session, deferred = run_in_session(owner_prompt(texts, session is not None), session, "owner")
-    complete(origin, ids, text, is_err, turns, session, deferred)
+    progress = Progress("💭 On it…", thread=thread)
+    text, is_err, turns, session, deferred = run_in_session(owner_prompt(texts, session is not None), session, "owner", progress=progress)
+    complete(origin, ids, text, is_err, turns, session, deferred, progress)
 
 
 def handle_resume(payload: dict, ids: list[int]) -> None:
     """Continue a run that paused on `ops exec` once the owner decided (the hook now allows or denies)."""
     origin, session = payload["origin"], payload["session"]
-    text, is_err, turns, session, deferred = run_in_session(None, session, origin["kind"], fresh_fallback=False)
-    complete(origin, ids + origin.get("event_ids", []), text, is_err, turns, session, deferred)
+    progress = Progress("", state=origin["progress"]) if origin.get("progress") else None  # same card, carried on
+    text, is_err, turns, session, deferred = run_in_session(None, session, origin["kind"], fresh_fallback=False, progress=progress)
+    complete(origin, ids + origin.get("event_ids", []), text, is_err, turns, session, deferred, progress)
 
 
-def complete(origin: dict, ids: list[int], text: str, is_err: bool, turns, session: str, deferred: dict | None) -> None:
+def complete(origin: dict, ids: list[int], text: str, is_err: bool, turns, session: str, deferred: dict | None,
+             progress: "Progress | None" = None) -> None:
     """After any run: a paused root request goes to the owner; otherwise the grant ends and we report."""
+    if progress is not None and progress.enabled and progress.posted:
+        origin["progress"] = progress.state()
+        origin["steps"] = progress.public_steps()
     if deferred is not None:
         if elevation.is_exec_request(deferred):
+            if progress is not None:
+                progress.flush(force=True, state="waiting")
+                origin["progress"] = progress.state()
             request_root(origin, ids, session, deferred)
             return
         text, is_err = f"The run paused on an unexpected tool ({deferred.get('name')}); nothing was run.", True
@@ -381,8 +491,14 @@ def post_report(origin: dict, ids: list[int], text: str, is_err: bool, turns, se
         bad = outcome not in ("RESOLVED", "NO-ACTION-NEEDED")
         label = "follow-up" if mode == "followup" else rep.get("INCIDENT", mode)
         summary, action = rep.get("SUMMARY", text[:300]), rep.get("OWNER ACTION NEEDED", "see log")
+        prog, steps = origin.get("progress"), origin.get("steps")
+        if prog and bad:  # it needs the owner: collapse the progress card and send the result as a new (buzzing) message
+            p = Progress("", state=prog)
+            p.flush(force=True, state="done")
+            prog = None
         nid = notify(f"[Marvin] {outcome}: {label}"[:110], f"{summary}\nOwner action: {action}", 4 if bad else 3, log, session,
-                     origin.get("reply_to"), card=lambda nid: cards.report_card(outcome, label, summary, action, nid, mode))
+                     origin.get("reply_to"), card=lambda nid: cards.report_card(outcome, label, summary, action, nid, mode, steps=steps),
+                     update_key=prog["key"] if prog else None)
     if nid:
         devops_events.attach_notif(session, nid)
     devops_events.finish(ids, "done", session, outcome)
@@ -402,8 +518,10 @@ def post_owner(origin: dict, ids: list[int], text: str, is_err: bool, turns, ses
     nid = chat_root.register_notification(log, session=session, title="chat: " + " ".join(texts[0].split())[:60], kind="owner")
     if target:
         chat_root.set_session(target, session)  # later replies in that thread continue this session
-    fallback, blocks = cards.reply_blocks(reply[:11000], nid)
-    chat_root.queue_message(fallback, notif=nid, thread=thread, blocks=blocks)
+    fallback, blocks = cards.reply_blocks(reply[:11000], nid, origin.get("steps"))
+    prog = origin.get("progress")  # the "On it…" card becomes the answer
+    chat_root.queue_message(fallback, notif=nid, thread=None if prog else thread, blocks=blocks,
+                            update_key=prog["key"] if prog else None)
     devops_events.attach_notif(session, nid)
     devops_events.finish(ids, "done", session, "ERROR" if is_err else "REPLIED")
 

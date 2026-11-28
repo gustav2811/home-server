@@ -34,10 +34,16 @@ def reset():
     (cr.GATEWAY_STATE / "heartbeat").touch()
 
 
-def outbox():
-    """Messages only (the worker also publishes the Home tab after each run)."""
+def outbox(include_progress: bool = False):
+    """Result messages (the worker also publishes the Home tab and live progress cards)."""
     items = [json.loads(p.read_text()) for p in sorted((SPOOL / "outbox").iterdir())]
-    return [i for i in items if i.get("type", "message") == "message"]
+    return [i for i in items if i.get("type", "message") == "message" and (include_progress or not is_progress(i))]
+
+def is_progress(item: dict) -> bool:
+    """A live progress card (first post or an interim update), not a result."""
+    return str(item.get("key") or "").startswith("progress-") or (
+        str(item.get("update_key") or "").startswith("progress-") and not item.get("notif"))
+
 
 
 class FakeClaude:
@@ -195,8 +201,10 @@ class Worker(unittest.TestCase):
         call = fake.calls[0]
         self.assertEqual((call["session"], call["resume"], call["run"]["kind"]), ("sess-incident", True, "owner"))
         self.assertIn("OWNER MESSAGE:\n<<<\nwhy?\n>>>", call["prompt"])
+        first = outbox(include_progress=True)[0]
+        self.assertEqual((first["text"], first["thread"]), ("💭 On it…", "1800000000.000001"))  # placeholder in the thread
         reply = outbox()[0]
-        self.assertEqual((reply["text"], reply["thread"]), ("It kept crashing on start.", "1800000000.000001"))
+        self.assertEqual((reply["text"], reply["update_key"]), ("It kept crashing on start.", first["key"]))  # becomes the answer
         self.assertEqual(reply["blocks"][0], {"type": "markdown", "text": "It kept crashing on start."})
 
     def test_top_level_message_continues_recent_chat_only(self):
@@ -257,7 +265,9 @@ class Worker(unittest.TestCase):
         self.run_work(fake)
         self.assertEqual((fake.calls[0]["session"], fake.calls[0]["resume"], fake.calls[0]["run"]["kind"]), ("sess-1", True, "followup"))
         self.assertIn("confirm sabnzbd", fake.calls[0]["prompt"])
-        self.assertEqual(outbox()[0]["reply_to_notif"], "beef")
+        first = outbox(include_progress=True)[0]
+        self.assertEqual(first["reply_to_notif"], "beef")            # progress card posted in the original thread
+        self.assertEqual(outbox()[0]["update_key"], first["key"])    # and the result replaces it there
 
     def test_handler_error_marks_failed_and_continues(self):
         ev.enqueue("alert", {"codes": ["a"]})
@@ -287,11 +297,19 @@ class Launch(unittest.TestCase):
     def test_claude_command_disables_builtin_memory_and_picks_session_flag(self):
         seen = []
 
-        def fake_run(cmd, **kw):
-            seen.append(cmd)
-            return type("R", (), {"stdout": json.dumps({"result": "ok", "num_turns": 1}), "stderr": ""})()
+        class FakePopen:
+            def __init__(self, cmd, **kw):
+                seen.append(cmd)
+                self.stdout = iter([json.dumps({"type": "system", "subtype": "init"}) + "\n",
+                                    json.dumps({"type": "result", "result": "ok", "num_turns": 1}) + "\n"])
+
+            def wait(self):
+                return 0
+
+            def kill(self):
+                pass
         clean = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
-        with patch.dict(os.environ, clean, clear=True), patch.object(d.subprocess, "run", fake_run), \
+        with patch.dict(os.environ, clean, clear=True), patch.object(d.subprocess, "Popen", FakePopen), \
                 patch.object(d.Path, "read_text", return_value="tok"):
             d.run_claude("p", "sess-9", resume=False)
             d.run_claude("p", "sess-9", resume=True)
@@ -300,6 +318,7 @@ class Launch(unittest.TestCase):
         self.assertEqual(seen[0][seen[0].index("--session-id") + 1], "sess-9")
         self.assertEqual(seen[1][seen[1].index("--resume") + 1], "sess-9")
         self.assertNotIn("--no-session-persistence", seen[0])
+        self.assertEqual(seen[0][seen[0].index("--output-format") + 1], "stream-json")
         self.assertEqual(seen[0][seen[0].index("--allowedTools") + 1:seen[0].index("--allowedTools") + 3], [d.OPS_RULE, d.PROPOSALS_RULE])
 
     def test_refuses_when_an_api_key_would_bypass_the_subscription(self):
