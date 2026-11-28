@@ -111,12 +111,17 @@ def reply_blocks(text: str, nid: str | None, steps: list | None = None) -> tuple
     return body[:200], blocks
 
 
-def digest_card(greeting: str, fixed: list[str], held: list[str], needs: list[str], pending: str | None) -> tuple[str, list]:
+def digest_card(greeting: str, fixed: list[str], held: list[str], needs: list[str], pending: str | None,
+                still_open: list[str] | None = None, to_review: int = 0) -> tuple[str, list]:
     """Morning (or end-of-snooze) summary in Marvin's voice. Callers skip it when all lists are empty."""
     blocks = [{"type": "header", "text": plain(greeting)}]
     if needs or pending:
         lines = [f"• {n}" for n in needs[:8]] + ([f"• Root request waiting: `{pending[:120]}`"] if pending else [])
         blocks.append({"type": "section", "text": md("*Flagged for you*\n" + "\n".join(lines))})
+    if still_open:
+        blocks.append({"type": "section", "text": md("*Still open*\n" + "\n".join(f"• {o}" for o in still_open[:8]))})
+    if to_review:
+        blocks.append({"type": "section", "text": md(f"*{to_review} house note(s) to review* on my Home tab.")})
     if fixed:
         blocks.append({"type": "section", "text": md("*Sorted while you were away*\n" + "\n".join(f"• {f}" for f in fixed[:10]))})
     if held:
@@ -137,7 +142,8 @@ def status_blocks(lines: list[str]) -> tuple[str, list]:
 
 
 def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[str, str]], notes: list[str],
-              paused: bool, attention: str = "", snoozed: bool = False) -> dict:
+              paused: bool, attention: str = "", snoozed: bool = False, incidents: list[str] | None = None,
+              house: list[dict] | None = None, proposals: list[dict] | None = None) -> dict:
     blocks = [{"type": "header", "text": plain(f"🏠 {NAME}, your house steward")},
               {"type": "section", "text": md("I keep an eye on the Lenovo, fix what I'm allowed to, and ask before anything big. "
                                               "Message me in the *Messages* tab any time.")},
@@ -147,6 +153,10 @@ def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[
         blocks += [{"type": "section", "text": md(f"*Waiting for you:* root for\n{code(pending['command'])}")},
                    {"type": "actions", "elements": [button("Approve with Face ID", "approve_link", None, "primary", pending["url"]),
                                                     button("Deny", "deny", "none", "danger")]}]
+    if incidents:
+        blocks.append({"type": "section", "text": md("*Still open*\n" + "\n".join(f"• {i}" for i in incidents[:8]))})
+    for row in (proposals or [])[:5]:
+        blocks += [{"type": "section", "text": md(f"*To review:* {note_line(row)}")}, note_buttons(row["id"])]
     if attention:
         blocks += [{"type": "section", "text": md(f"*Interruptions*\n{attention}")},
                    {"type": "actions", "elements": ([button("Unsnooze", "unsnooze", None)] if snoozed else
@@ -154,6 +164,7 @@ def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[
     blocks += [{"type": "divider"},
                {"type": "section", "text": md("*Recently*\n" + ("\n".join(f"• {t} ({c})" for c, t in recent[-6:][::-1]) or "• nothing yet"))},
                {"type": "section", "text": md("*Your preferences I keep*\n" + ("\n".join(f"{i}. {n}" for i, n in enumerate(notes, 1)) or "none yet"))},
+               {"type": "section", "text": md("*What I know about the house*\n" + ("\n".join(f"#{h['id']} {h['text']}" for h in (house or [])[:15]) or "nothing kept yet"))},
                {"type": "divider"},
                {"type": "actions", "elements": [
                    button("Refresh", "home", None),
@@ -193,3 +204,26 @@ def progress_card(title: str, steps: list[dict], elapsed: float, state: str = "w
         blocks.append({"type": "context", "elements": [md("\n".join(lines), 2900)]})
     blocks.append(context(status, took(elapsed)))
     return title, blocks
+
+
+# ---------- memory (phase D) ----------
+
+def note_buttons(note_id: int) -> dict:
+    # the note number is part of each action_id, so several proposals can sit on one Home view
+    return {"type": "actions", "elements": [button("Keep", f"keep_note_{note_id}", str(note_id), "primary"),
+                                            button("Discard", f"discard_note_{note_id}", str(note_id))]}
+
+
+def note_line(row: dict) -> str:
+    if row.get("kind") == "retire":
+        return f"Retire house note #{row.get('target')}: {row.get('basis')}"
+    return f"{row.get('text')}  _(basis: {row.get('basis')})_"
+
+
+def note_proposal_card(row: dict) -> tuple[str, list]:
+    title = "📝 May I forget this?" if row.get("kind") == "retire" else "📝 May I remember this?"
+    return f"{title} {row.get('text', '')}"[:200], [
+        {"type": "section", "text": md(f"*{title}*\n{note_line(row)}")},
+        note_buttons(row["id"]),
+        context(f"proposal #{row['id']}", "I only remember house facts you keep; you can review them on my Home tab"),
+    ]

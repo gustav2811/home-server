@@ -3,6 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
+import testenv  # noqa: E402,F401  (must come before the modules under test)
 import devops_run as d
 
 
