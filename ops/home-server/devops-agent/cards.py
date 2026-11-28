@@ -96,7 +96,8 @@ def exec_card(command: str, rc: int | None = None) -> tuple[str, list]:
 
 
 def feedback_buttons(nid: str) -> list[dict]:
-    return [button("👍", "feedback", f"up:{nid}"), button("👎", "feedback", f"down:{nid}")]
+    # Slack requires unique action_ids within a block (and a view), so each button gets its own
+    return [button("👍", "feedback_up", f"up:{nid}"), button("👎", "feedback_down", f"down:{nid}")]
 
 
 def reply_blocks(text: str, nid: str | None, steps: list | None = None) -> tuple[str, list]:
@@ -149,7 +150,7 @@ def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[
     if attention:
         blocks += [{"type": "section", "text": md(f"*Interruptions*\n{attention}")},
                    {"type": "actions", "elements": ([button("Unsnooze", "unsnooze", None)] if snoozed else
-                                                    [button("Snooze 1h", "snooze", "1h"), button("Snooze until morning", "snooze", "morning")])}]
+                                                    [button("Snooze 1h", "snooze", "1h"), button("Snooze until morning", "snooze_morning", "morning")])}]
     blocks += [{"type": "divider"},
                {"type": "section", "text": md("*Recently*\n" + ("\n".join(f"• {t} ({c})" for c, t in recent[-6:][::-1]) or "• nothing yet"))},
                {"type": "section", "text": md("*Your preferences I keep*\n" + ("\n".join(f"{i}. {n}" for i, n in enumerate(notes, 1)) or "none yet"))},

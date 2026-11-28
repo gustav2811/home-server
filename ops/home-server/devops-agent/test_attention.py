@@ -181,7 +181,7 @@ class GatewayC(unittest.TestCase):
             p.unlink()
         g = gw.Gateway.__new__(gw.Gateway)
         g.owner_user, g.channel, g.allowed_host, g.lock, g.msg_map = "U0OWNER01", "D0BOTDM01", None, threading.Lock(), {}
-        for action_id, value in (("snooze", "morning"), ("snooze", "99h"), ("feedback", "up:beef"), ("feedback", "evil"), ("unsnooze", None)):
+        for action_id, value in (("snooze_morning", "morning"), ("snooze", "99h"), ("feedback_up", "up:beef"), ("feedback_down", "evil"), ("unsnooze", None)):
             g.on_block_actions({"user": {"id": "U0OWNER01"}, "container": {}, "actions": [{"action_id": action_id, **({"value": value} if value else {})}]})
         got = [(r["cmd"], r["arg"]) for r in (json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir()))]
         self.assertEqual(got, [("snooze", "morning"), ("snooze", "1h"), ("feedback", "up:beef"), ("unsnooze", "")])
@@ -195,10 +195,28 @@ class GatewayC(unittest.TestCase):
 
 
 class CardsC(unittest.TestCase):
+    def test_action_ids_unique_in_every_card_and_view(self):
+        """Slack rejects a block (and a Home view) with duplicate action_ids: that broke the Home tab once."""
+        built = [cards.report_card("RESOLVED", "x", "ok", "none", "a7f3", "alert", running=True)[1],
+                 cards.report_card("UNRESOLVED", "x", "bad", "do y", "a7f3", "alert", steps=[{"label": "s", "state": "ok"}])[1],
+                 cards.reply_blocks("hi", "a7f3", [{"label": "s", "state": "ok"}])[1],
+                 cards.root_request_card("id", "why", "https://h/a", time.time(), "a7f3")[1],
+                 cards.exec_card("id")[1], cards.weekly_card("w", "a7f3")[1],
+                 cards.digest_card("g", ["a"], ["b"], ["c"], "id")[1],
+                 cards.home_view(["s"], {"command": "id", "url": "https://h/a"}, [], [], False, "awake", False)["blocks"],
+                 cards.home_view(["s"], None, [], [], True, "snoozed", True)["blocks"]]
+        for blocks in built:
+            ids = [e["action_id"] for b in blocks if b.get("type") == "actions" for e in b["elements"]]
+            self.assertEqual(len(ids), len(set(ids)), ids)
+        for blocks in built:  # every action_id a card uses is one the gateway understands (or a link button)
+            for b in blocks:
+                for e in b.get("elements", []) if b.get("type") == "actions" else []:
+                    self.assertTrue(e["action_id"] in gw.ACTIONS or e.get("url"), e["action_id"])
+
     def test_buttons_present(self):
         _, blocks = cards.report_card("RESOLVED", "x", "ok", "none", "a7f3", "alert")
         flat = json.dumps(blocks, ensure_ascii=False)
-        for needle in ('"action_id": "snooze"', '"value": "up:a7f3"', '"value": "down:a7f3"'):
+        for needle in ('"action_id": "snooze"', '"action_id": "feedback_up"', '"value": "up:a7f3"', '"value": "down:a7f3"'):
             self.assertIn(needle, flat)
         _, reply = cards.reply_blocks("hi", "a7f3")
         self.assertIn('"value": "up:a7f3"', json.dumps(reply))

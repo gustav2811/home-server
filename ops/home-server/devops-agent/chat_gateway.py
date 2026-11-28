@@ -44,8 +44,8 @@ APP_TOKEN = re.compile(r"^xapp-[0-9]+-[A-Z0-9]+-[0-9]+-[a-f0-9]{32,80}$")
 MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
 # Buttons: action_id -> inbox command. Values are re-validated here and again by the root handler.
 ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause", "resume": "resume",
-           "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "unsnooze": "unsnooze",
-           "feedback": "feedback"}
+           "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "snooze_morning": "snooze",
+           "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
 SOCKET_PING_SECONDS = 30
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
 SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze"}
