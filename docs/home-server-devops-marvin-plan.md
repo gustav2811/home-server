@@ -1,6 +1,6 @@
 # Marvin: the devops agent as a Slack assistant
 
-Status: **plan, decisions taken 2026-11-28.** Builds on the deployed chat (phases 1 to 3, `docs/home-server-devops-chat-plan.md`) and the owner guide.
+Status: **phase A deployed 2026-11-28; phases B to D planned.** Builds on the deployed chat (phases 1 to 3, `docs/home-server-devops-chat-plan.md`) and the owner guide.
 
 ## Goal
 Turn the working-but-plain chat into an assistant you want to talk to: a name and a voice, cards with buttons instead of walls of text, live progress while it works, fewer and better-timed messages, and memory that improves over weeks without becoming a way to plant instructions.
@@ -57,7 +57,7 @@ Layers, following the memory article:
 - **Sessions:** incident threads keep resuming their own session (Claude Code compacts long sessions by itself). The "continue the last chat for 30 minutes" rule stays, but continuity comes mainly from the index and `ops history`, so a fresh session still knows the house.
 
 ## Phases
-1. **A**: Socket Mode, cards and buttons, App Home, `/marvin`, persona. Needs from you: update the Slack app from the new manifest, create the app-level token, reinstall.
+1. **A**: Socket Mode, cards and buttons, App Home, `/marvin`, persona. **Deployed 2026-11-28.** Code: `slack_socket.py` (stdlib websocket client), `cards.py` (root-side Block Kit builders), gateway Socket Mode, buttons, slash command and Home publishing, `slack-app-manifest.yaml`, and the runbook "Voice" section; tests in `test_marvin.py` (115 tests pass on the Mac and the server). The app-level token is at `/etc/home-server-devops/slack-app-token` (root, 0600; an empty file keeps the gateway on polling). Verified: one long-lived outbound websocket to Slack's edge with no fallback in the log; a weekly card and the Home tab published; the owner checked the status card (instant), `/marvin help`, the Home tab and Refresh, a free-text reply in the new voice and the card layout. Found while reviewing: a failed Home publish (before the manifest update) would have blocked the outbox, so Home updates are now disposable.
 2. **B**: live progress card.
 3. **C**: quiet hours, snooze, digest, feedback.
 4. **D**: house notes with Keep/Discard, incidents, `ops history`, weekly dreaming, the index.
