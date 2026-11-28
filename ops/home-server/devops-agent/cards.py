@@ -1,0 +1,129 @@
+"""Block Kit cards for Marvin (root side; the gateway only sends them).
+
+Each builder returns (fallback_text, blocks). The fallback text is what the phone shows in the
+push notification and what ntfy gets when Slack is down. Dynamic text goes into mrkdwn or
+plain_text objects only; the gateway escapes every mrkdwn text (&, <, >) before sending, so log
+text can never become a mention or a link. Button values carry only validated IDs.
+"""
+import time
+
+NAME = "Marvin"
+OUTCOME = {
+    "RESOLVED": ("✅", "Fixed"),
+    "NO-ACTION-NEEDED": ("👀", "All good"),
+    "UNRESOLVED": ("⚠️", "Needs you"),
+    "NO-REPORT": ("⚠️", "Needs a look"),
+    "FAILED": ("🛑", "Something broke"),
+}
+
+
+def plain(text: str, limit: int = 150) -> dict:
+    return {"type": "plain_text", "text": (text or " ")[:limit], "emoji": True}
+
+
+def md(text: str, limit: int = 2900) -> dict:
+    return {"type": "mrkdwn", "text": (text or " ")[:limit]}
+
+
+def button(text: str, action_id: str, value: str | None = None, style: str | None = None, url: str | None = None) -> dict:
+    b = {"type": "button", "text": plain(text, 75), "action_id": action_id}
+    if value:
+        b["value"] = value
+    if style:
+        b["style"] = style
+    if url:
+        b["url"] = url
+    return b
+
+
+def context(*parts: str) -> dict:
+    return {"type": "context", "elements": [md(" · ".join(p for p in parts if p), 2900)]}
+
+
+def clock(ts: float | None = None) -> str:
+    return time.strftime("%H:%M", time.localtime(ts or time.time()))
+
+
+def code(text: str) -> str:
+    return "```" + (text or "").replace("```", "ˋˋˋ")[:2800] + "```"
+
+
+def report_card(outcome: str, label: str, summary: str, owner_action: str | None, nid: str | None,
+                mode: str, running: bool = False) -> tuple[str, list]:
+    emoji, words = OUTCOME.get(outcome, ("ℹ️", outcome.title()))
+    title = f"{emoji} {words}: {label}"
+    blocks = [{"type": "header", "text": plain(title)}, {"type": "section", "text": md(summary or "(no summary)")}]
+    if owner_action and owner_action.strip().lower() not in ("none", "see log", "none.", ""):
+        blocks.append({"type": "section", "text": md(f"*What I need from you:* {owner_action}")})
+    blocks.append(context(f"#{nid}" if nid else "", clock(), mode, "reply in the thread to ask me about it"))
+    actions = [button("Details", "details", nid)] if nid else []
+    if running:
+        actions.append(button("Stop", "stop", None, "danger"))
+    if actions:
+        blocks.append({"type": "actions", "elements": actions})
+    return f"{title}: {(summary or '')[:140]}", blocks
+
+
+def weekly_card(text: str, nid: str | None) -> tuple[str, list]:
+    title = "🗓️ Weekly check: all quiet"
+    return f"{title}. {text}", [{"type": "header", "text": plain(title)}, {"type": "section", "text": md(text)},
+                                context(f"#{nid}" if nid else "", clock(), "weekly review")]
+
+
+def root_request_card(command: str, why: str, url: str, expires: float, nid: str | None) -> tuple[str, list]:
+    title = "🔐 May I use root?"
+    blocks = [
+        {"type": "header", "text": plain(title)},
+        {"type": "section", "text": md(f"*Why:* {why or 'No reason given.'}")},
+        {"type": "section", "text": md(code(command))},
+        {"type": "actions", "elements": [button("Approve with Face ID", "approve_link", None, "primary", url),
+                                         button("Deny", "deny", nid or "none", "danger")]},
+        context(f"#{nid}" if nid else "", f"expires {clock(expires)}", "no Tailscale? reply `approve 123456` with your code",
+                "root lasts for this run only, at most 30 minutes"),
+    ]
+    return f"{title} {why or command}"[:200], blocks
+
+
+def exec_card(command: str, rc: int | None = None) -> tuple[str, list]:
+    state = "running…" if rc is None else ("done ✓" if rc == 0 else f"exit {rc}")
+    text = f"🔐 root {state}: {command[:200]}"
+    actions = [] if rc is not None else [{"type": "actions", "elements": [button("Revoke root", "revoke", None, "danger")]}]
+    return text, [{"type": "section", "text": md(f"🔐 *root* {state}\n{code(command)}")}, *actions]
+
+
+def reply_blocks(text: str, nid: str | None) -> tuple[str, list]:
+    body = (text or "(no reply)")[:11000]
+    return body[:200], [{"type": "markdown", "text": body}, context(f"#{nid}" if nid else "", clock(), f"{NAME}")]
+
+
+def status_blocks(lines: list[str]) -> tuple[str, list]:
+    head, rest = (lines[0] if lines else "status unknown"), lines[1:]
+    return "🏠 " + " · ".join(lines)[:200], [
+        {"type": "header", "text": plain("🏠 House status")},
+        {"type": "section", "text": md(f"*{head}*")},
+        {"type": "section", "fields": [md(line, 1900) for line in rest[:10]]} if rest else {"type": "divider"},
+        context(clock(), "send `help` for what I can do"),
+    ]
+
+
+def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[str, str]], notes: list[str],
+              paused: bool) -> dict:
+    blocks = [{"type": "header", "text": plain(f"🏠 {NAME}, your house steward")},
+              {"type": "section", "text": md("I keep an eye on the Lenovo, fix what I'm allowed to, and ask before anything big. "
+                                              "Message me in the *Messages* tab any time.")},
+              {"type": "divider"},
+              {"type": "section", "text": md("*Right now*\n" + "\n".join(f"• {line}" for line in status_lines[:8]))}]
+    if pending:
+        blocks += [{"type": "section", "text": md(f"*Waiting for you:* root for\n{code(pending['command'])}")},
+                   {"type": "actions", "elements": [button("Approve with Face ID", "approve_link", None, "primary", pending["url"]),
+                                                    button("Deny", "deny", "none", "danger")]}]
+    blocks += [{"type": "divider"},
+               {"type": "section", "text": md("*Recently*\n" + ("\n".join(f"• {t} ({c})" for c, t in recent[-6:][::-1]) or "• nothing yet"))},
+               {"type": "section", "text": md("*Your preferences I keep*\n" + ("\n".join(f"{i}. {n}" for i, n in enumerate(notes, 1)) or "none yet"))},
+               {"type": "divider"},
+               {"type": "actions", "elements": [
+                   button("Refresh", "home", None),
+                   button("Resume alerts" if paused else "Pause alerts", "resume" if paused else "pause", None, None if paused else "danger"),
+                   button("Revoke root", "revoke", None)]},
+               context(f"updated {clock()}", "pause stops automatic runs; revoke ends any root access")]
+    return {"type": "home", "blocks": blocks[:100]}

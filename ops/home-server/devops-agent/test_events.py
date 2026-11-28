@@ -35,7 +35,9 @@ def reset():
 
 
 def outbox():
-    return [json.loads(p.read_text()) for p in sorted((SPOOL / "outbox").iterdir())]
+    """Messages only (the worker also publishes the Home tab after each run)."""
+    items = [json.loads(p.read_text()) for p in sorted((SPOOL / "outbox").iterdir())]
+    return [i for i in items if i.get("type", "message") == "message"]
 
 
 class FakeClaude:
@@ -179,7 +181,11 @@ class Worker(unittest.TestCase):
         self.assertIsNone(ev.current_run())
         nid, entry = next(iter(cr.load_index().items()))
         self.assertEqual(entry["session"], call["session"])
-        self.assertTrue(outbox()[0]["text"].startswith("[devops] RESOLVED: x #" + nid))
+        card = outbox()[0]
+        self.assertTrue(card["text"].startswith("✅ Fixed: x"))
+        self.assertEqual(card["notif"], nid)
+        self.assertIn({"type": "button", "text": {"type": "plain_text", "text": "Details", "emoji": True}, "action_id": "details", "value": nid},
+                      card["blocks"][-1]["elements"])
 
     def test_owner_reply_in_incident_thread_resumes_that_session(self):
         nid = cr.register_notification("x.md", session="sess-incident", title="[devops] UNRESOLVED: y", kind="report")
@@ -191,6 +197,7 @@ class Worker(unittest.TestCase):
         self.assertIn("OWNER MESSAGE:\n<<<\nwhy?\n>>>", call["prompt"])
         reply = outbox()[0]
         self.assertEqual((reply["text"], reply["thread"]), ("It kept crashing on start.", "1800000000.000001"))
+        self.assertEqual(reply["blocks"][0], {"type": "markdown", "text": "It kept crashing on start."})
 
     def test_top_level_message_continues_recent_chat_only(self):
         ev.enqueue("owner", {"text": "hi", "thread": None, "notif": None})
@@ -241,7 +248,7 @@ class Worker(unittest.TestCase):
         ev.enqueue("weekly", {})
         self.run_work(FakeClaude([("OUTCOME: NO-ACTION-NEEDED\nINCIDENT: weekly review\nSUMMARY: fine", False, 2)]))
         item = outbox()[0]
-        self.assertTrue(item["text"].startswith("[devops] weekly: all clear #"))
+        self.assertTrue(item["text"].startswith("🗓️ Weekly check: all quiet"))
         self.assertTrue(item["silent"])
 
     def test_followup_resumes_and_answers_in_original_thread(self):
@@ -264,8 +271,8 @@ class Worker(unittest.TestCase):
         self.assertEqual(ev.pending_count(), 0)
         self.assertIsNone(ev.current_run())
         texts = [o["text"] for o in outbox()]
-        self.assertTrue(any(t.startswith("[devops] FAILED: alert event") for t in texts))
-        self.assertTrue(any(t.startswith("[devops] RESOLVED: b") for t in texts))
+        self.assertTrue(any(t.startswith("[Marvin] FAILED: alert event") for t in texts))
+        self.assertTrue(any(t.startswith("✅ Fixed: b") for t in texts))
 
     def test_dispatch_queues_alert_and_fires_timers(self):
         with patch.object(d, "probe", return_value=["sabnzbd_unavailable"]), patch.object(d, "start_worker") as sw, \

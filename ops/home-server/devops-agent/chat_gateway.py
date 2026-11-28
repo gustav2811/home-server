@@ -40,15 +40,21 @@ NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
 SLACK_ID = re.compile(r"^[A-Z0-9]{8,12}$")
 TOKEN = re.compile(r"^xoxb-[0-9]+-[0-9]+-[A-Za-z0-9]{20,40}$")
+APP_TOKEN = re.compile(r"^xapp-[0-9]+-[A-Z0-9]+-[0-9]+-[a-f0-9]{32,80}$")
+MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
+# Buttons: action_id -> inbox command. Values are re-validated here and again by the root handler.
+ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause", "resume": "resume",
+           "revoke": "revoke", "status": "status", "home": "home"}
+SOCKET_PING_SECONDS = 30
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
 SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke"}
 
 # Slack's message box treats a leading "/" as a slash command, so commands are plain words.
 # A message must be exactly the command, so free text such as "stop restarting immich" is
 # never mistaken for "stop".
-HELP = ("Anything you write goes to the agent. Reply in a notification's thread to continue that incident; "
+HELP = ("Hi, I'm Marvin, your house steward. Anything you write comes to me. Reply in a notification's thread to continue that incident; "
         "a new message continues your last chat for 30 minutes.\n"
-        "Commands (send the word on its own; answered without the agent):\n"
+        "Commands (send the word on its own, or /marvin <word>; answered straight away):\n"
         "status  short server status\n"
         "details [id]  full report for a notification (or reply 'details' in its thread)\n"
         "stop  kill a running agent session\n"
@@ -105,6 +111,28 @@ def escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def safe_markdown(text: str, allowed_host: str | None) -> str:
+    """Model output in a markdown block: keep links only to our own tailnet host, else show them as text."""
+    def repl(m):
+        label, url = m.group(1), m.group(2)
+        return m.group(0) if allowed_host and url.startswith(f"https://{allowed_host}") else f"{label} ({url})"
+    return MD_LINK.sub(repl, text)
+
+
+def escape_blocks(node, allowed_host: str | None = None):
+    """Escape every mrkdwn text object and defang links in markdown blocks, wherever they sit in a card."""
+    if isinstance(node, list):
+        return [escape_blocks(n, allowed_host) for n in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: escape_blocks(v, allowed_host) for k, v in node.items()}
+    if out.get("type") == "mrkdwn" and isinstance(out.get("text"), str):
+        out["text"] = escape(out["text"])
+    if out.get("type") == "markdown" and isinstance(out.get("text"), str):
+        out["text"] = safe_markdown(out["text"], allowed_host)
+    return out
+
+
 def newer(a: str, b: str) -> bool:
     return Decimal(a) > Decimal(b)
 
@@ -122,9 +150,9 @@ class RateLimit:
 
 
 class Slack:
-    def __init__(self, token: str):
-        if not TOKEN.fullmatch(token):
-            raise SystemExit("slack token must be a bot token (xoxb-...)")
+    def __init__(self, token: str, app: bool = False):
+        if not (APP_TOKEN if app else TOKEN).fullmatch(token):
+            raise SystemExit("slack app-level token must look like xapp-..." if app else "slack token must be a bot token (xoxb-...)")
         self._token = token
 
         class NoRedirect(HTTPRedirectHandler):
@@ -160,14 +188,16 @@ def write_inbox(cmd: str, arg: str, thread: str | None, notif: str | None = None
 
 
 class Gateway:
-    def __init__(self, slack: Slack, team_id: str, owner_user: str):
-        self.slack, self.owner_user = slack, owner_user
+    def __init__(self, slack: Slack, team_id: str, owner_user: str, app: Slack | None = None, allowed_host: str | None = None):
+        self.slack, self.owner_user, self.app, self.allowed_host = slack, owner_user, app, allowed_host
         auth = slack.call("auth.test")
         if auth.get("team_id") != team_id:
             raise SystemExit("bot token belongs to a different Slack workspace than chat.json says")
         self.channel = slack.call("conversations.open", users=owner_user)["channel"]["id"]
         self.lock = threading.Lock()
         self.msg_map = self._load("msg_map.json", {})        # notification message ts -> notification id
+        self.key_map = self._load("key_map.json", {})        # message key -> ts, for in-place updates
+        self.seen_events: list[str] = []
         state = self._load("poll.json", {})
         self.last_top = state.get("last_top") or f"{time.time():.6f}"   # first start: nothing old is processed
         self.seen_replies = state.get("seen_replies", {})            # thread parent ts -> newest handled reply ts
@@ -184,11 +214,25 @@ class Gateway:
         tmp.write_text(json.dumps(data))
         tmp.replace(STATE / name)
 
-    def send(self, text: str, thread: str | None = None, notif: str | None = None) -> None:
+    def send(self, text: str, thread: str | None = None, notif: str | None = None, blocks: list | None = None,
+             key: str | None = None, update_key: str | None = None) -> None:
         params = {"channel": self.channel, "text": escape(text[:MAX_TEXT]), "unfurl_links": "false", "unfurl_media": "false"}
+        if blocks:
+            params["blocks"] = json.dumps(escape_blocks(blocks[:50], self.allowed_host))
+        with self.lock:
+            target = self.key_map.get(update_key) if update_key else None
+        if target:
+            self.slack.call("chat.update", **{k: v for k, v in params.items() if k in ("channel", "text", "blocks")}, ts=target)
+            return
         if thread and TS.fullmatch(thread):
             params["thread_ts"] = thread
         res = self.slack.call("chat.postMessage", **params)
+        if key and isinstance(res.get("ts"), str):
+            with self.lock:
+                self.key_map[key] = res["ts"]
+                while len(self.key_map) > MSG_MAP_KEEP:
+                    self.key_map.pop(next(iter(self.key_map)))
+                self._save("key_map.json", self.key_map)
         if notif and isinstance(res.get("ts"), str):
             with self.lock:
                 self.msg_map[res["ts"]] = notif
@@ -270,8 +314,127 @@ class Gateway:
             if thread is None and isinstance(reply_to, str) and NOTIF_ID.fullmatch(reply_to):
                 with self.lock:  # answer in the thread of an earlier notification (follow-ups)
                     thread = next((ts for ts, n in self.msg_map.items() if n == reply_to), None)
-            self.send(str(item.get("text", "")), thread=thread, notif=notif)  # raises -> retry later
+            if item.get("type") == "home":  # disposable: a newer one follows; never block messages behind it
+                try:
+                    if isinstance(item.get("view"), dict):
+                        self.slack.call("views.publish", user_id=self.owner_user, view=json.dumps(escape_blocks(item["view"], self.allowed_host)))
+                except Exception as exc:
+                    log(f"home tab not updated: {exc}")
+                path.unlink(missing_ok=True)
+                continue
+            blocks = item.get("blocks") if isinstance(item.get("blocks"), list) else None
+            key = item.get("key") if isinstance(item.get("key"), str) else None
+            update_key = item.get("update_key") if isinstance(item.get("update_key"), str) else None
+            self.send(str(item.get("text", "")), thread=thread, notif=notif, blocks=blocks, key=key, update_key=update_key)  # raises -> retry
             path.unlink(missing_ok=True)
+
+    # ---------- Socket Mode ----------
+
+    def first_time(self, event_id: str | None) -> bool:
+        if not event_id:
+            return True
+        if event_id in self.seen_events:
+            return False
+        self.seen_events = (self.seen_events + [event_id])[-500:]
+        return True
+
+    def on_message_event(self, ev: dict, now: float) -> None:
+        if ev.get("channel") != self.channel:
+            return
+        text = owner_text(ev, self.owner_user, now)
+        ts = ev.get("ts", "")
+        parent = ev.get("thread_ts") if ev.get("thread_ts") not in (None, ts) else None
+        if not TS.fullmatch(ts):
+            return
+        with self.lock:  # keep the polling fallback from handling the same message again
+            if parent and TS.fullmatch(parent):
+                if newer(ts, self.seen_replies.get(parent, parent)):
+                    self.seen_replies[parent] = ts
+            elif newer(ts, self.last_top):
+                self.last_top = ts
+        if text is not None:
+            self.handle(text, parent if parent and TS.fullmatch(parent) else None, now)
+
+    def on_block_actions(self, payload: dict) -> None:
+        if (payload.get("user") or {}).get("id") != self.owner_user:
+            log("dropped a button click from someone other than the owner")
+            return
+        container = payload.get("container") or {}
+        msg_ts = container.get("message_ts") if container.get("type") == "message" else None
+        thread = msg_ts if isinstance(msg_ts, str) and TS.fullmatch(msg_ts) else None
+        for act in payload.get("actions", [])[:5]:
+            cmd = ACTIONS.get(act.get("action_id"))
+            if cmd is None:
+                continue  # link buttons (approve_link) just open the page
+            value = str(act.get("value") or "")
+            arg = value if cmd == "details" and NOTIF_ID.fullmatch(value) else ""
+            with self.lock:
+                notif = self.msg_map.get(thread) if thread else None
+            write_inbox(cmd, arg, thread, notif)
+
+    def on_slash(self, payload: dict, now: float) -> None:
+        if payload.get("user_id") != self.owner_user:
+            log("dropped a slash command from someone other than the owner")
+            return
+        self.handle(str(payload.get("text") or "help")[:2000] or "help", None, now)
+
+    def on_envelope(self, env: dict, now: float) -> None:
+        kind, payload = env.get("type"), env.get("payload") or {}
+        if kind == "events_api":
+            if not self.first_time(payload.get("event_id")):
+                return
+            ev = payload.get("event") or {}
+            if ev.get("type") == "message":
+                self.on_message_event(ev, now)
+            elif ev.get("type") == "app_home_opened" and ev.get("user") == self.owner_user and ev.get("tab") == "home":
+                write_inbox("home", "", None)
+        elif kind == "interactive" and payload.get("type") == "block_actions":
+            self.on_block_actions(payload)
+        elif kind == "slash_commands":
+            self.on_slash(payload, now)
+
+    def socket_session(self) -> None:
+        """One Socket Mode connection: acknowledge each envelope at once, then handle it."""
+        from slack_socket import WebSocket
+        url = self.app.call("apps.connections.open")["url"]
+        ws = WebSocket.connect(url)
+        ws.sock.settimeout(SOCKET_PING_SECONDS)
+        try:
+            while True:
+                try:
+                    raw = ws.recv_text()
+                except TimeoutError:
+                    ws.ping()
+                    (STATE / "heartbeat").touch()
+                    continue
+                env = json.loads(raw)
+                if env.get("envelope_id"):
+                    ws.send_text(json.dumps({"envelope_id": env["envelope_id"]}))
+                (STATE / "heartbeat").touch()
+                if env.get("type") == "disconnect":
+                    return  # Slack asks us to reconnect (refresh or warning)
+                try:
+                    self.on_envelope(env, time.time())
+                except Exception as exc:
+                    log(f"handling envelope failed: {exc}")
+        finally:
+            ws.close()
+
+    def socket_forever(self) -> None:
+        backoff = 2
+        while True:
+            started = time.time()
+            try:
+                self.socket_session()
+            except Exception as exc:
+                log(f"socket mode: {type(exc).__name__}: {str(exc)[:120]}; polling meanwhile")
+                try:  # never miss a message while the socket is down
+                    self.poll_once(time.time())
+                    (STATE / "heartbeat").touch()
+                except Exception as exc2:
+                    log(f"poll fallback failed: {exc2}")
+                backoff = 2 if time.time() - started > 300 else min(backoff * 2, 60)
+                time.sleep(backoff)
 
     def outbox_forever(self) -> None:
         backoff = 2
@@ -294,6 +457,15 @@ def load_owner() -> tuple[str, str]:
     return team, user
 
 
+def load_allowed_host() -> str | None:
+    """Links in model replies are kept only for our own approval host (from chat.json, optional)."""
+    try:
+        host = json.loads(CONFIG.read_text()).get("link_host")
+    except (OSError, ValueError):
+        return None
+    return host if isinstance(host, str) and re.fullmatch(r"[a-z0-9.-]{3,200}", host) else None
+
+
 def read_token(path: Path) -> str:
     return "".join(path.read_text().split())
 
@@ -306,9 +478,14 @@ def main(argv: list[str]) -> int:
         team, user = load_owner()
         for d in ("inbox", "outbox", "tmp"):
             (SPOOL / d).mkdir(exist_ok=True)
-        gw = Gateway(Slack(read_token(Path(cred) / "slack-token")), team, user)
+        app_token = read_token(Path(cred) / "slack-app-token") if (Path(cred) / "slack-app-token").exists() else ""
+        app = Slack(app_token, app=True) if app_token else None
+        gw = Gateway(Slack(read_token(Path(cred) / "slack-token")), team, user, app, load_allowed_host())
         threading.Thread(target=gw.outbox_forever, daemon=True).start()
-        gw.poll_forever()
+        if app:
+            gw.socket_forever()   # Socket Mode: instant messages, buttons, slash command, Home tab
+        else:
+            gw.poll_forever()     # no app-level token yet: poll as before
         return 0
     if argv[:1] == ["discover"] and len(argv) == 2:
         slack = Slack(read_token(Path(argv[1])))

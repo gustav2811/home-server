@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py
+python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py
 python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
@@ -19,6 +19,8 @@ systemd-sysusers /etc/sysusers.d/home-server-devops-chat.conf /etc/sysusers.d/ho
 systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf /etc/tmpfiles.d/home-server-devops-approve.conf
 # Modules first: devops_run.py imports chat_root and devops_events; chat_root imports devops_events.
 install -m 0644 -o root -g root devops_events.py /opt/home-server-devops/bin/devops_events.py
+install -m 0644 -o root -g root cards.py /opt/home-server-devops/bin/cards.py
+install -m 0644 -o root -g root slack_socket.py /opt/home-server-devops/bin/slack_socket.py
 install -m 0644 -o root -g root elevation.py /opt/home-server-devops/bin/elevation.py
 install -m 0755 -o root -g root approve_web.py /opt/home-server-devops/bin/approve_web.py
 install -d -m 0755 -o root -g root /opt/home-server-devops/hooks
@@ -46,6 +48,10 @@ fi
 if [[ -f /etc/home-server-devops/slack-token && -f /etc/home-server-devops/chat.json ]]; then
   chmod 0600 /etc/home-server-devops/slack-token
   chown root:root /etc/home-server-devops/slack-token
+  # Socket Mode token is optional: an empty file keeps the gateway on polling.
+  [[ -f /etc/home-server-devops/slack-app-token ]] || install -m 0600 -o root -g root /dev/null /etc/home-server-devops/slack-app-token
+  chmod 0600 /etc/home-server-devops/slack-app-token
+  chown root:root /etc/home-server-devops/slack-app-token
   chmod 0644 /etc/home-server-devops/chat.json
   systemctl enable home-server-devops-chat.service
   systemctl restart home-server-devops-chat.service

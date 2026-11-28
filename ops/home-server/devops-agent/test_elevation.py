@@ -51,7 +51,8 @@ def deferred(cmd=EXEC_CMD):
 
 
 def outbox():
-    return [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())]
+    items = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())]
+    return [i for i in items if i.get("type", "message") == "message"]
 
 
 class Hook(unittest.TestCase):
@@ -260,9 +261,10 @@ class OpsExec(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertIn("hello-root", out)
         self.assertIn("UNTRUSTED", out)
-        texts = [o["text"] for o in outbox()]
-        self.assertTrue(any(t.startswith("root: echo hello-root") for t in texts))
-        self.assertTrue(any(t.startswith("root exit 3") for t in texts))
+        first, second = outbox()[-2:]
+        self.assertTrue(first["text"].startswith("🔐 root running…: echo hello-root"))
+        self.assertTrue(second["text"].startswith("🔐 root exit 3"))
+        self.assertEqual(second["update_key"], first["key"])  # the same Slack message, updated in place
 
     def test_grant_for_other_session_does_not_count(self):
         a = el.create_approval(SID, deferred(), {"kind": "alert"})
@@ -288,16 +290,17 @@ class WorkerPause(unittest.TestCase):
         with patch.object(d, "run_claude", fake), patch.object(d, "ntfy"):
             d.work()
             req = outbox()[0]
-            self.assertTrue(req["text"].startswith("[devops] ROOT REQUESTED #"))
-            self.assertIn("systemctl restart docker", req["text"])
-            self.assertIn(CFG["base_url"] + "/approve/", req["text"])
+            self.assertTrue(req["text"].startswith("🔐 May I use root?"))
+            flat = json.dumps(req["blocks"])
+            self.assertIn("systemctl restart docker", flat)
+            self.assertIn(CFG["base_url"] + "/approve/", flat)
             pend = el.latest_pending()
             self.assertEqual(pend["session"], calls[0][1])
             el.decide(pend["id"], True, "test")
             d.work()
         self.assertEqual((calls[1][0], calls[1][1], calls[1][2]), (None, calls[0][1], True))  # resumed with no prompt
         self.assertFalse((el.GRANTS / f"{calls[0][1]}.json").exists())  # grant ended with the run
-        self.assertTrue(outbox()[-1]["text"].startswith("[devops] RESOLVED: docker_wedged"))
+        self.assertTrue(outbox()[-1]["text"].startswith("✅ Fixed: docker_wedged"))
         with ev.opened() as c:
             self.assertEqual({r["status"] for r in c.execute("SELECT status FROM events")}, {"done"})
 
@@ -306,7 +309,7 @@ class WorkerPause(unittest.TestCase):
         with patch.object(d, "run_claude", lambda p, s, r: ("", False, 1, deferred("rm -rf /"))), patch.object(d, "ntfy"):
             d.work()
         self.assertIsNone(el.latest_pending())
-        self.assertTrue(outbox()[-1]["text"].startswith("[devops] UNRESOLVED"))
+        self.assertTrue(outbox()[-1]["text"].startswith("⚠️ Needs you"))
 
 
 class ChatCommands(unittest.TestCase):

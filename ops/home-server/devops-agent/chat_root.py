@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 
+import cards
 import devops_events  # installed beside this file
 import elevation
 
@@ -43,7 +44,7 @@ DETAILS_MAX = 3500
 INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
-COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke"}
+COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home"}
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
 MAX_MESSAGE = 2000
 WORKER_UNIT = "home-server-devops-worker.service"
@@ -107,8 +108,11 @@ def set_session(nid: str, session: str) -> None:
 
 
 def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None,
-                  reply_to_notif: str | None = None) -> None:
-    """Hand a message to the gateway. The file is owned by the gateway user so it can delete it."""
+                  reply_to_notif: str | None = None, blocks: list | None = None, key: str | None = None,
+                  update_key: str | None = None, item_type: str = "message", view: dict | None = None) -> None:
+    """Hand a message to the gateway. The file is owned by the gateway user so it can delete it.
+    blocks: Block Kit card (text stays the push/fallback text). key: remember this message so a later
+    item with update_key edits it in place. item_type "home" publishes `view` on Marvin's Home tab."""
     outbox = SPOOL / "outbox"
     name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
     tmp = SPOOL / "tmp" / f"root-{name}"
@@ -117,8 +121,9 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False, thr
         if os.geteuid() == 0:
             pw = pwd.getpwnam(GATEWAY_USER)
             os.fchown(fd, pw.pw_uid, pw.pw_gid)
-        os.write(fd, json.dumps({"v": 1, "text": text, "notif": notif, "silent": silent, "thread": thread,
-                                 "reply_to_notif": reply_to_notif, "ts": int(time.time())}).encode())
+        os.write(fd, json.dumps({"v": 2, "type": item_type, "text": text, "notif": notif, "silent": silent, "thread": thread,
+                                 "reply_to_notif": reply_to_notif, "blocks": blocks, "key": key, "update_key": update_key,
+                                 "view": view, "ts": int(time.time())}).encode())
     finally:
         os.close(fd)
     os.replace(tmp, outbox / name)
@@ -170,14 +175,42 @@ def summarize_status(status: dict, dispatch_on: bool, running: bool) -> str:
     return "\n".join(lines)
 
 
-def cmd_status(_: str) -> str:
+def status_lines() -> list[str]:
     res = run(OPS, "status")
     try:
         status = json.loads(res.stdout)
     except ValueError:
-        return f"status failed (rc={res.returncode})"
+        return [f"status failed (rc={res.returncode})"]
     dispatch_on = run("systemctl", "is-active", "--quiet", DISPATCH_TIMER).returncode == 0
-    return summarize_status(status, dispatch_on, session_running())
+    return summarize_status(status, dispatch_on, session_running()).splitlines()
+
+
+def cmd_status(_: str):
+    return cards.status_blocks(status_lines())
+
+
+def publish_home() -> None:
+    """Refresh Marvin's Home tab (a dashboard). Called on app_home_opened and after every run."""
+    if not chat_enabled():
+        return
+    pending = elevation.latest_pending()
+    pend = None
+    if pending is not None:
+        try:
+            pend = {"command": pending["command"], "url": f"{elevation.config()['base_url']}/approve/{pending['id']}"}
+        except (OSError, ValueError, KeyError):
+            pend = None
+    index = load_index()
+    recent = [(time.strftime("%a %H:%M", time.localtime(v.get("ts", 0))), v.get("title") or "(untitled)")
+              for _, v in sorted(index.items(), key=lambda kv: kv[1].get("ts", 0))]
+    paused = run("systemctl", "is-active", "--quiet", DISPATCH_TIMER).returncode != 0
+    view = cards.home_view(status_lines(), pend, recent, devops_events.read_notes(), paused)
+    queue_message("Home updated", item_type="home", view=view)
+
+
+def cmd_home(_: str) -> None:
+    publish_home()
+    return None
 
 
 def cmd_details(nid: str) -> str:
@@ -279,7 +312,7 @@ def cmd_revoke(_: str) -> str:
 
 
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
-            "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke}
+            "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:
@@ -344,8 +377,15 @@ def drain_inbox(gateway_uid: int) -> int:
                 reply = HANDLERS[req["cmd"]](req["arg"])
         except Exception as exc:
             reply = f"{req['cmd']} failed: {type(exc).__name__}"
-        if reply:
+        if isinstance(reply, tuple):  # a card: (fallback text, blocks)
+            queue_message(reply[0], silent=True, thread=req["thread"], blocks=reply[1])
+        elif reply:
             queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
+        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget"):
+            try:
+                publish_home()
+            except Exception:
+                pass
     return handled
 
 
