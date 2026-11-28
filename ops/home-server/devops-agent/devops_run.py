@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
+import cards
 import chat_root  # installed beside this file
 import devops_events
 import elevation
@@ -167,7 +168,7 @@ def ntfy(title: str, message: str, priority: int) -> None:
 
 
 def notify(title: str, message: str, priority: int, log_name: str | None = None, session: str | None = None,
-           reply_to: str | None = None, kind: str = "report") -> str | None:
+           reply_to: str | None = None, kind: str = "report", card=None) -> str | None:
     """Short notification with an ID (#a7f3) the owner can ask `details` about or reply to.
 
     Goes to the Slack gateway when it is configured and alive (in the thread of `reply_to` if
@@ -180,7 +181,8 @@ def notify(title: str, message: str, priority: int, log_name: str | None = None,
         print(f"notification index failed: {type(exc).__name__}", file=sys.stderr)
     if chat_root.chat_enabled() and chat_root.gateway_fresh():
         try:
-            chat_root.queue_message(f"{title}\n{message}", notif=nid, silent=priority <= 2, reply_to_notif=reply_to)
+            text, blocks = card(nid) if card else (f"{title}\n{message}", None)
+            chat_root.queue_message(text, notif=nid, silent=priority <= 2, reply_to_notif=reply_to, blocks=blocks)
             return nid
         except Exception as exc:
             print(f"chat queue failed: {type(exc).__name__}; using ntfy", file=sys.stderr)
@@ -360,7 +362,8 @@ def request_root(origin: dict, ids: list[int], session: str, deferred: dict) -> 
     msg = (f"Command: {a['command']}\nWhy: {a['description'] or '(no reason given)'}\n"
            f"Approve with Face ID: {a['url']}\nOr reply: approve <6-digit code>, or deny. "
            f"Expires {time.strftime('%H:%M', time.localtime(a['expires']))}.")
-    notify("[devops] ROOT REQUESTED", msg, 5, log, session, origin.get("reply_to") or origin.get("target"), kind="approval")
+    notify("[Marvin] ROOT REQUESTED", msg, 5, log, session, origin.get("reply_to") or origin.get("target"), kind="approval",
+           card=lambda nid: cards.root_request_card(a["command"], a["description"], a["url"], a["expires"], nid))
     devops_events.finish(ids, "waiting", session, "ROOT-REQUESTED")
 
 
@@ -371,13 +374,15 @@ def post_report(origin: dict, ids: list[int], text: str, is_err: bool, turns, se
     log = write_log(mode, f"codes: {codes}\nsession: {session}\nduration_s: {int(time.time() - origin['started'])} turns: {turns} is_error: {is_err}", text)
     if mode == "weekly" and outcome == "NO-ACTION-NEEDED":  # start quiet: an all-clear week is one low-priority line
         w = devops_events.week_summary()
-        nid = notify("[devops] weekly: all clear", f"This week: {w['alerts']} alert sessions ({w['resolved']} resolved, "
-                     f"{w['unresolved']} not), {w['owner']} chats, {w['followups']} follow-ups.", 2, log, session)
+        week = (f"This week: {w['alerts']} alert sessions ({w['resolved']} resolved, {w['unresolved']} not), "
+                f"{w['owner']} chats, {w['followups']} follow-ups. Nothing needs you.")
+        nid = notify("[Marvin] weekly: all clear", week, 2, log, session, card=lambda nid: cards.weekly_card(week, nid))
     else:
         bad = outcome not in ("RESOLVED", "NO-ACTION-NEEDED")
         label = "follow-up" if mode == "followup" else rep.get("INCIDENT", mode)
-        nid = notify(f"[devops] {outcome}: {label}"[:110], f"{rep.get('SUMMARY', text[:300])}\nOwner action: {rep.get('OWNER ACTION NEEDED', 'see log')}",
-                     4 if bad else 3, log, session, origin.get("reply_to"))
+        summary, action = rep.get("SUMMARY", text[:300]), rep.get("OWNER ACTION NEEDED", "see log")
+        nid = notify(f"[Marvin] {outcome}: {label}"[:110], f"{summary}\nOwner action: {action}", 4 if bad else 3, log, session,
+                     origin.get("reply_to"), card=lambda nid: cards.report_card(outcome, label, summary, action, nid, mode))
     if nid:
         devops_events.attach_notif(session, nid)
     devops_events.finish(ids, "done", session, outcome)
@@ -397,7 +402,8 @@ def post_owner(origin: dict, ids: list[int], text: str, is_err: bool, turns, ses
     nid = chat_root.register_notification(log, session=session, title="chat: " + " ".join(texts[0].split())[:60], kind="owner")
     if target:
         chat_root.set_session(target, session)  # later replies in that thread continue this session
-    chat_root.queue_message(reply[:3500], notif=nid, thread=thread)
+    fallback, blocks = cards.reply_blocks(reply[:11000], nid)
+    chat_root.queue_message(fallback, notif=nid, thread=thread, blocks=blocks)
     devops_events.attach_notif(session, nid)
     devops_events.finish(ids, "done", session, "ERROR" if is_err else "REPLIED")
 
@@ -426,7 +432,7 @@ def work(max_events: int = MAX_EVENTS_PER_WORK) -> int:
             print("worker already running")
             return 0
         for row in devops_events.recover_stale():
-            notify(f"[devops] FAILED: {row['kind']} event", "The worker crashed twice on this event; it was dropped. See the journal.", 4)
+            notify(f"[Marvin] FAILED: {row['kind']} event", "The worker crashed twice on this event; it was dropped. See the journal.", 4)
         for _ in range(max_events):
             batch = devops_events.claim_next()
             if not batch:
@@ -435,8 +441,12 @@ def work(max_events: int = MAX_EVENTS_PER_WORK) -> int:
                 process(batch)
             except Exception as exc:  # never leave an event 'running' after a handled error
                 devops_events.finish([r["id"] for r in batch], "failed", result=type(exc).__name__)
-                notify(f"[devops] FAILED: {batch[0]['kind']} event", f"Worker error {type(exc).__name__}; see the journal.", 4)
+                notify(f"[Marvin] FAILED: {batch[0]['kind']} event", f"Worker error {type(exc).__name__}; see the journal.", 4)
                 print(f"event failed: {exc!r}", file=sys.stderr)
+        try:
+            chat_root.publish_home()
+        except Exception as exc:  # the dashboard is a convenience; never fail the worker for it
+            print(f"home refresh failed: {type(exc).__name__}", file=sys.stderr)
     return 0
 
 

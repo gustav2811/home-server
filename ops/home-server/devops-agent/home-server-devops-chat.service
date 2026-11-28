@@ -1,5 +1,5 @@
 [Unit]
-Description=Slack gateway for the devops agent (unprivileged, outbound only)
+Description=Marvin's Slack gateway (unprivileged, outbound only: Socket Mode websocket or polling)
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/home-server-devops/chat.json
@@ -10,6 +10,8 @@ User=home-server-devops-chat
 Group=home-server-devops-chat
 ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/chat_gateway.py run
 LoadCredential=slack-token:/etc/home-server-devops/slack-token
+# App-level token for Socket Mode; an empty file means: poll as before.
+LoadCredential=slack-app-token:/etc/home-server-devops/slack-app-token
 StateDirectory=home-server-devops-chat
 StateDirectoryMode=0750
 Restart=always
