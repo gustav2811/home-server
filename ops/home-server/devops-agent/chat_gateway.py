@@ -223,6 +223,10 @@ class Gateway:
             target = self.key_map.get(update_key) if update_key else None
         if target:
             self.slack.call("chat.update", **{k: v for k, v in params.items() if k in ("channel", "text", "blocks")}, ts=target)
+            if notif:  # a progress card that became a notification: replies in its thread continue that session
+                with self.lock:
+                    self.msg_map[target] = notif
+                    self._save("msg_map.json", self.msg_map)
             return
         if thread and TS.fullmatch(thread):
             params["thread_ts"] = thread

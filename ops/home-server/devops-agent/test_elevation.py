@@ -50,9 +50,15 @@ def deferred(cmd=EXEC_CMD):
     return {"id": "toolu_1", "name": "Bash", "input": {"command": cmd, "description": "Restart docker; containers are wedged"}}
 
 
-def outbox():
+def outbox(include_progress: bool = False):
     items = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())]
-    return [i for i in items if i.get("type", "message") == "message"]
+    return [i for i in items if i.get("type", "message") == "message" and (include_progress or not is_progress(i))]
+
+def is_progress(item: dict) -> bool:
+    """A live progress card (first post or an interim update), not a result."""
+    return str(item.get("key") or "").startswith("progress-") or (
+        str(item.get("update_key") or "").startswith("progress-") and not item.get("notif"))
+
 
 
 class Hook(unittest.TestCase):
