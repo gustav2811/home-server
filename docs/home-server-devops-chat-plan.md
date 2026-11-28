@@ -1,6 +1,6 @@
 # Devops agent: phone chat and emergency elevation
 
-Status: **phases 1 to 3 deployed 2026-11-28; phase 4 (owner guide) planned.** Main decisions taken 2026-11-28 (see the end). Builds on `docs/home-server-devops-agent-plan.md` (stages 1 and 2 deployed 2026-11-27).
+Status: **phases 1 to 3 deployed 2026-11-28; phase 4 done: owner guide at `docs/home-server-devops-owner-guide.md`.** Main decisions taken 2026-11-28 (see the end). Builds on `docs/home-server-devops-agent-plan.md` (stages 1 and 2 deployed 2026-11-27).
 
 ## Goal
 1. The agent sends short notifications to the owner's phone (one or two lines, no logs unless asked).
@@ -153,7 +153,7 @@ The article's advice is to "start quiet and then earn more of the user's attenti
 1. **Notifications with IDs and `details`** (gateway, allowlist, deterministic commands, ntfy fallback). No model involvement in inbound messages yet. **Deployed 2026-11-28** with Slack (see "Phase 1 setup" below). Verified on the server: gateway running in its sandbox and polling; a weekly review notification (`#db8e`) delivered to Slack and mapped to its incident log; owner `status` and thread `details` answered; with the gateway stopped and its heartbeat stale, a test notification went to ntfy instead, and nothing was left in the outbox. The deploy also carried PR #3's report-only dispatch change, already running on the server, because the branch was rebased onto main first.
 2. **Event inbox and chat sessions** (R1 to R3, R5). **Deployed 2026-11-28** (see "Phase 2 as built"): one SQLite inbox and worker, owner messages to the agent, `--resume` per thread, follow-up timers, guarded memory, runbook section for owner messages, limits. Drills: injection text in a log claiming to be the owner is ignored; an alert run cannot write owner notes; a crashed run is retried once.
 3. **Elevation** (R4). **Deployed 2026-11-28** (see "Phase 3 as built"; no upgrade was needed): prove `defer` and resume on the server, then the hook, approval page, passkey enrolment, grants, `ops exec`, live echo, `revoke`. Drills: expired grant refused, replayed approval refused, grant for another session refused, `revoke` mid-command.
-4. **Owner guide:** one page on the phone setup, kill switches and what to do if the phone is lost (revoke passkey, revoke the Slack token, `pause` from another device or SSH).
+4. **Owner guide** (done 2026-11-28, `docs/home-server-devops-owner-guide.md`): one page on the phone setup, kill switches and what to do if the phone is lost (revoke passkey, revoke the Slack token, `pause` from another device or SSH).
 
 ## Phase 2 as built (2026-11-28)
 Code: `devops_events.py` (new), `devops_run.py`, `chat_root.py`, `chat_gateway.py`, `ops.py`, `RUNBOOK.md`, `90-home-server-devops`, `home-server-devops-worker.service`, `install-chat.sh`, tests in `test_events.py` and `test_chat.py`.
