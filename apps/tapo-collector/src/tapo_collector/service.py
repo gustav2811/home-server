@@ -17,17 +17,38 @@ from .transport import UploadConfig, Uploader
 from .sentry import reporter
 
 
-async def with_session_refresh(native, action):
-    """Run a getter; if the device dropped the session, log in again and retry once.
+# Home Assistant polls the same devices. A device keeps one session, so each client's login
+# invalidates the other's and the next request fails to decrypt. That is contention, not a fault.
+CONTENTION_MARKER = "Decryption error"
+CONTENTION_DELAY_SECONDS = 1.5
+# Report identity failures only once they persist; a single contended tick recovers on its own.
+IDENTITY_REPORT_AFTER = 3
 
-    Tapo devices expire sessions on their own. That is routine, so only a failure
-    that survives the refresh is an error worth reporting.
+
+def is_session_contention(exc: BaseException) -> bool:
+    return CONTENTION_MARKER in str(exc)
+
+
+async def with_session_refresh(native, action):
+    """Run a getter; if the device dropped the session, log in again and retry.
+
+    Tapo devices expire sessions on their own, and another client logging in drops
+    ours. Both are routine, so only a failure that survives the refresh is an error.
+    If the retry itself loses the session to the other client, wait briefly and try
+    once more; other failures (timeouts, rejected logins) are not retried again.
     """
     try:
         return await action()
     except Exception:
         await native.refresh_session()
+    try:
         return await action()
+    except Exception as exc:
+        if not is_session_contention(exc):
+            raise
+    await asyncio.sleep(CONTENTION_DELAY_SECONDS)
+    await native.refresh_session()
+    return await action()
 
 
 class Service:
@@ -106,11 +127,14 @@ class Service:
             try:
                 identity = normalise_native_result(await with_session_refresh(native, native.get_device_info))
                 actual_id = next((str(identity[key]) for key in ("device_id", "deviceId", "device_id_hash") if identity.get(key)), None)
+                managed["identity_failures"] = 0
                 if actual_id != device.device_id:
                     self.outbox.set_diagnostic(f"device_error:{device.device_id}", "wrong_device_id")
                     continue
             except Exception as exc:
-                reporter().capture_exception("device_identity", exc, kind)
+                managed["identity_failures"] = managed.get("identity_failures", 0) + 1
+                if managed["identity_failures"] >= IDENTITY_REPORT_AFTER:
+                    reporter().capture_exception("device_identity", exc, kind)
                 self.outbox.set_diagnostic(f"device_error:{device.device_id}", type(exc).__name__)
                 managed["native"] = None
                 continue

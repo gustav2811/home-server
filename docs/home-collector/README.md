@@ -465,3 +465,12 @@ production deployment or restart is needed for this feature.
 - Previous release (rollback): `home-collector-local:0.2.1-session-refresh-bd82af8`, a local-image historical deployment. Saved as `/opt/home-collector/release-before-ghcr-home-server-20261127.env`.
 - Pre-deploy: manual `home-collector-backup.service` run, encrypted R2 archive `home-collector-20261127T170254Z.tar.gz.age` byte-verified.
 - Verified after replacement: container healthy; durable observation 17:04:22Z; cloud acknowledgement 17:04:24Z; pending batches 0; time sync synchronized; off-device backup verified; collector generation 1; watchdog and backup timers active.
+
+### Release record: session contention tolerance (2026-11-28)
+
+- Why: Home Assistant's TP-Link integration polls the same P110 and both L530s. Each client's login drops the other's session, so about once an hour a request failed with `Decryption error` after the one refresh-and-retry, a tick was skipped and `device_identity` reached Sentry (issue `PERSONAL-FINANCE-CLOUDFLARE-S`, 208 events since 2026-11-16). Now a second `Decryption error` waits 1.5 s, logs in again and retries once more, and `device_identity` is reported only after 3 consecutive failing ticks for a device.
+- Source: `0a3c64a7bbba212c408ea42ad7c0b6c93584736c`, tag `tapo-v0.2.3-session-contention`, workflow run `46119889892` (`gustav2811/home-server`).
+- Deployed digest: `ghcr.io/gustav2811/tapo-collector@sha256:a767a998498f209fda1dbcaf84db5fcfc6c34655e90e26bc187256f395c81679`, pulled on the Lenovo by exact digest and applied through `release.env` (07:11 UTC).
+- Previous release (rollback): `ghcr.io/gustav2811/tapo-collector@sha256:2d6c2e6736a6085741c2536c78e50206892400cb8960d256a89ed4b076d936b9` (`tapo-v0.2.2-home-server-repo`). Saved as `/opt/home-collector/release-2026-11-28-before-session-contention.env`.
+- Pre-deploy: backlog 0 pending and 0 quarantined; manual `home-collector-backup.service` run, encrypted R2 archive `home-collector-20261128T071007Z.tar.gz.age` byte-verified.
+- Verified after replacement: container healthy; durable observations and cloud acknowledgements advancing every minute (07:12:37Z to 07:14:39Z, ack about 2 s later); pending 0; time sync synchronized; off-device backup verified; collector generation 1; watchdog and backup timers active; `home-server-health` not failed.

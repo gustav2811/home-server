@@ -26,7 +26,8 @@ class Validation(unittest.TestCase):
     def test_critical_units_never_restartable(self):
         for forbidden in ("docker", "tailscaled", "ssh", "home-server-network-firewall", "homeassistant-firewall"):
             self.assertNotIn(forbidden, ops.UNITS)
-        self.assertFalse(any("collector" in c for c in ops.CONTAINERS | ops.LOG_CONTAINERS))
+        self.assertFalse(any("collector" in c for c in ops.CONTAINERS | ops.UNITS))
+        self.assertIn("home-collector-collector-1", ops.LOG_CONTAINERS)  # read-only
 
     def test_violations(self):
         cfg = {"services": {"a": {"privileged": True, "cap_add": ["NET_ADMIN"], "pid": "host", "network_mode": "host",
@@ -146,6 +147,78 @@ class Commands(unittest.TestCase):
         with patch("os.geteuid", return_value=0):
             ops.main(["restart", "sshd"])
         self.assertIn("refused", Path(f"{TMP}/log/ops.log").read_text())
+
+
+class CloudRead(unittest.TestCase):
+    def setUp(self):
+        Path(f"{TMP}/etc/cloud").mkdir(parents=True, exist_ok=True)
+        Path(f"{TMP}/var").mkdir(exist_ok=True)
+        Path(f"{TMP}/var/state.json").unlink(missing_ok=True)
+        Path(f"{TMP}/etc/cloud.json").write_text(json.dumps({
+            "sentry": {"org": "gustav2811", "projects": ["personal-finance-cloudflare"]},
+            "cloudflare": {"account_id": "a" * 32}}))
+        for name in ("sentry", "cloudflare"):
+            t = Path(f"{TMP}/etc/cloud/{name}.token")
+            t.write_text("tok-123\n")
+            t.chmod(0o600)
+
+    def test_unconfigured_provider_refuses(self):
+        Path(f"{TMP}/etc/cloud.json").write_text("{}")
+        with self.assertRaises(ops.Refusal):
+            ops.cmd_sentry_issues("personal-finance-cloudflare")
+
+    def test_token_file_must_be_private(self):
+        Path(f"{TMP}/etc/cloud/sentry.token").chmod(0o644)
+        with self.assertRaises(ops.Refusal):
+            ops.cloud_token("sentry")
+        Path(f"{TMP}/etc/cloud/sentry.token").chmod(0o600)
+        self.assertEqual(ops.cloud_token("sentry"), "tok-123")
+
+    def test_sentry_project_allowlisted_and_trimmed(self):
+        with self.assertRaises(ops.Refusal):
+            ops.cmd_sentry_issues("other-project")
+        issue = {"shortId": "X-1", "title": "upload_http_503", "count": "41", "metadata": {"secret": "s"}, "permalink": "u"}
+        with patch.object(ops, "http_json", return_value=[issue]) as h, patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(ops.cmd_sentry_issues("personal-finance-cloudflare"), 0)
+        url, token = h.call_args[0][:2]
+        self.assertTrue(url.startswith("https://sentry.io/api/0/projects/gustav2811/personal-finance-cloudflare/issues/"))
+        self.assertEqual(token, "tok-123")
+        text = out.getvalue()
+        self.assertIn("UNTRUSTED SENTRY", text)
+        self.assertIn("upload_http_503", text)
+        self.assertNotIn("tok-123", text)
+        self.assertNotIn("metadata", text)
+
+    def test_cloud_reads_are_rate_limited(self):
+        for i in range(ops.CLOUD_LIMIT):
+            ops.cloud_rate_limit(i)
+        with self.assertRaises(ops.Refusal):
+            ops.cloud_rate_limit(ops.CLOUD_LIMIT)
+        ops.cloud_rate_limit(ops.CLOUD_WINDOW + ops.CLOUD_LIMIT)
+
+    def test_cloudflare_summaries(self):
+        rows = [{"dimensions": {"scriptName": "w", "status": "success"}, "sum": {"requests": 5, "errors": 0, "subrequests": 2}},
+                {"dimensions": {"scriptName": "w", "status": "scriptThrewException"}, "sum": {"requests": 3, "errors": 3, "subrequests": 0}}]
+        self.assertEqual(ops.summarise_workers(rows)[0], {"script": "w", "requests": 8, "errors": 3, "subrequests": 2,
+                                                          "by_status": {"success": 5, "scriptThrewException": 3}})
+        q = ops.summarise_queues([{"dimensions": {"queueId": "q1", "actionType": "WriteMessage"}, "sum": {"billableOperations": 7}}],
+                                 [{"dimensions": {"queueId": "q1"}, "avg": {"messages": 2.5}}], {"q1": "jobs"})
+        self.assertEqual(q, [{"queue": "jobs", "billable_operations": 7, "by_action": {"WriteMessage": 7}, "avg_backlog": 2.5}])
+        with self.assertRaises(ops.Refusal):
+            ops.cloudflare_account({"errors": [{"message": "not authorized"}]})
+
+    def test_cloudflare_query_uses_configured_account(self):
+        acct = {"workersInvocationsAdaptive": []}
+        with patch.object(ops, "http_json", return_value={"data": {"viewer": {"accounts": [acct]}}}) as h, \
+                patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(ops.cmd_cloudflare_workers("999"), 0)
+        url, token, body = h.call_args[0]
+        self.assertEqual((url, token, body["variables"]["a"]), (ops.CF_GRAPHQL, "tok-123", "a" * 32))
+
+    def test_bad_account_id_refused(self):
+        Path(f"{TMP}/etc/cloud.json").write_text(json.dumps({"cloudflare": {"account_id": "x\"}"}}))
+        with self.assertRaises(ops.Refusal):
+            ops.cmd_cloudflare_queues()
 
 
 if __name__ == "__main__":

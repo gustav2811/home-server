@@ -35,6 +35,25 @@ COOLDOWN_SECONDS = 3 * 3600
 MAX_CODES = 10
 CODE = re.compile(r"^[a-z0-9_]{1,64}$")
 FIELDS = ("OUTCOME", "INCIDENT", "STAGE", "SUMMARY", "EVIDENCE", "ACTIONS", "SUSPECTED INJECTION", "OWNER ACTION NEEDED")
+# Codes the runbook marks "report only": a session can diagnose but never fix them, so a second
+# session for the same unchanged set only repeats the first report. Keep in step with RUNBOOK.md.
+REPORT_ONLY_PREFIXES = ("collector_", "homeassistant_backup_", "host_health_probe_", "healthchecks_",
+                        "maintenance_", "root_filesystem_stats_")
+REPORT_ONLY_CODES = {"sunday_wd_backup_not_verified", "monitor_configuration_invalid"}
+
+
+def report_only(codes: list[str]) -> bool:
+    return bool(codes) and all(c in REPORT_ONLY_CODES or c.startswith(REPORT_ONLY_PREFIXES) for c in codes)
+
+
+def failure_key(codes: list[str]) -> str:
+    return hashlib.sha256(",".join(codes).encode()).hexdigest()[:16]
+
+
+def forget_cleared_report(state: dict, codes: list[str]) -> None:
+    """A reported report-only set stays quiet until it clears or changes; then it may be reported again."""
+    if state.get("reported") and state["reported"] != failure_key(codes):
+        del state["reported"]
 
 
 def valid_codes(codes) -> list[str]:
@@ -60,16 +79,20 @@ def allow_launch(state: dict, codes: list[str], now: float) -> tuple[bool, str]:
         return False, "daily session cap reached"
     if sessions and now - max(sessions) < MIN_GAP_SECONDS:
         return False, "minimum gap between sessions not elapsed"
-    key = hashlib.sha256(",".join(codes).encode()).hexdigest()[:16]
+    key = failure_key(codes)
+    if report_only(codes) and state.get("reported") == key:
+        return False, "report-only failure set already reported; waiting for it to change or clear"
     seen = state.setdefault("cooldown", {})
     if key in seen and now - seen[key] < COOLDOWN_SECONDS:
         return False, "same failure set already handled recently"
     return True, key
 
 
-def record_launch(state: dict, key: str, now: float) -> None:
+def record_launch(state: dict, key: str, now: float, codes: list[str] | None = None) -> None:
     state.setdefault("sessions", []).append(now)
     state.setdefault("cooldown", {})[key] = now
+    if codes is not None and report_only(codes):
+        state["reported"] = key
 
 
 def build_prompt(mode: str, codes: list[str]) -> str:
@@ -198,6 +221,7 @@ def main(argv: list[str]) -> int:
     if argv[0] == "weekly":
         return locked_session("weekly", [])  # read-only; does not use the alert session budget
     codes = persistent(state, probe(), now)
+    forget_cleared_report(state, codes)
     if not codes:
         save_state(state)
         return 0
@@ -206,7 +230,7 @@ def main(argv: list[str]) -> int:
         print(f"not launching: {key}")
         save_state(state)
         return 0
-    record_launch(state, key, now)
+    record_launch(state, key, now, codes)
     save_state(state)
     return locked_session("alert", codes)
 
