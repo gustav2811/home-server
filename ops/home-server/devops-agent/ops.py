@@ -5,7 +5,8 @@ The agent has no shell and no raw docker. Every privileged action is a subcomman
 Arguments are validated against fixed allowlists, mutating commands take a lock, are
 rate limited, are gated by /etc/home-server-devops/stage, and everything is logged.
 Subcommands: status, logs, restart, prune-disk, show-compose, edit-compose, rollback-config, rollback-collector (stage 3),
-and read-only collector-status, sentry-issues, cloudflare-workers, cloudflare-queues (tokens never leave root).
+and read-only collector-status, sentry-issues, cloudflare-workers, cloudflare-queues (tokens never leave root),
+and follow-up, remember, forget-note, which keep agent state (see devops_events.py).
 """
 import fcntl
 import json
@@ -609,6 +610,41 @@ def cmd_rollback_config(stack: str) -> int:
         return 0
 
 
+def cmd_follow_up(minutes: str, reason: str) -> int:
+    """Schedule a follow-up run of this session (10 to 240 minutes, at most 3 pending)."""
+    import devops_events  # installed beside this file
+    try:
+        at = devops_events.add_followup(minutes, reason)
+    except devops_events.Refused as exc:
+        raise Refusal(str(exc)) from None
+    log("follow-up", minutes=minutes, reason=reason)
+    print(f"follow-up scheduled for about {at}; it will resume this session")
+    return 0
+
+
+def cmd_remember(text: str) -> int:
+    """Append one owner note. Works only while answering an owner message."""
+    import devops_events
+    try:
+        n = devops_events.remember(text)
+    except devops_events.Refused as exc:
+        raise Refusal(str(exc)) from None
+    log("remember", note=n)
+    print(f"noted as {n}; the owner will see it")
+    return 0
+
+
+def cmd_forget_note(number: str) -> int:
+    import devops_events
+    try:
+        removed = devops_events.forget_note(number)
+    except devops_events.Refused as exc:
+        raise Refusal(str(exc)) from None
+    log("forget-note", note=number)
+    print(f"forgot: {removed}")
+    return 0
+
+
 COMMANDS = {
     "status": (cmd_status, 0, 0),
     "logs": (cmd_logs, 1, 2),
@@ -622,6 +658,9 @@ COMMANDS = {
     "sentry-issues": (cmd_sentry_issues, 1, 1),
     "cloudflare-workers": (cmd_cloudflare_workers, 0, 1),
     "cloudflare-queues": (cmd_cloudflare_queues, 0, 1),
+    "follow-up": (cmd_follow_up, 2, 2),
+    "remember": (cmd_remember, 1, 1),
+    "forget-note": (cmd_forget_note, 1, 1),
 }
 
 

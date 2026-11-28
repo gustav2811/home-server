@@ -107,9 +107,11 @@ class Interpret(unittest.TestCase):
         self.assertEqual(gw.interpret("details", "beef"), ("inbox", "details", "beef"))
         self.assertEqual(gw.interpret("Logs", "beef"), ("inbox", "details", "beef"))
 
-    def test_free_text_and_bad_ids_never_reach_root(self):
-        for text in ("stop restarting immich", "pause please", "restart immich", "details ../../etc/shadow",
-                     "details 1234;rm", "elevate", "status now", ""):
+    def test_free_text_goes_to_agent_never_as_a_command(self):
+        for text in ("stop restarting immich", "pause please", "restart immich", "elevate", "status now"):
+            self.assertEqual(gw.interpret(text, None), ("inbox", "message", text), text)
+        self.assertEqual(gw.interpret("forget", None), ("inbox", "forget", ""))
+        for text in ("details ../../etc/shadow", "details 1234;rm", ""):
             self.assertEqual(gw.interpret(text, None)[0], "reply", text)
 
 
@@ -140,11 +142,13 @@ class Polling(unittest.TestCase):
         self.assertEqual((req[0]["cmd"], req[0]["arg"], req[0]["thread"]), ("details", "beef", parent["ts"]))
         self.assertEqual(sum(1 for m, _ in slack.calls if m == "conversations.replies"), 1)
 
-    def test_free_text_answered_by_gateway(self):
-        slack = FakeSlack([msg("hello there")])
-        gateway(slack).poll_once(time.time())
-        self.assertEqual(inbox(), [])
-        self.assertIn("not enabled yet", posted(slack)[0]["text"])
+    def test_free_text_queued_with_thread_notification(self):
+        parent = {"type": "message", "bot_id": "B1", "text": "[devops] UNRESOLVED #beef", "ts": ts(-30), "latest_reply": ts(-1)}
+        slack = FakeSlack([msg("hello there"), parent], {parent["ts"]: [parent, msg("why did it fail?", age=1, thread_ts=parent["ts"])]})
+        gateway(slack, {parent["ts"]: "beef"}).poll_once(time.time())
+        got = sorted((r["arg"], r["notif"]) for r in inbox())
+        self.assertEqual(got, [("hello there", None), ("why did it fail?", "beef")])
+        self.assertEqual(posted(slack), [])
 
 
 class RootInbox(unittest.TestCase):

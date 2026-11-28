@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Root side of the devops chat (phase 1: deterministic commands, no model). Chat app: Slack.
+"""Root side of the devops chat (Slack). Deterministic commands run here; free text is queued
+for the agent as an owner event (devops_events.py) and answered by the worker.
 
   chat_root.py inbox   drain the inbox spool (started by home-server-devops-chat-inbox.path)
 
@@ -18,6 +19,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+import devops_events  # installed beside this file
 
 SPOOL = Path(os.environ.get("CHAT_SPOOL", "/var/spool/home-server-devops-chat"))
 GATEWAY_STATE = Path(os.environ.get("CHAT_STATE", "/var/lib/home-server-devops-chat"))
@@ -39,7 +42,9 @@ DETAILS_MAX = 3500
 INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
-COMMANDS = {"status", "details", "stop", "pause", "resume"}
+COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget"}
+MAX_MESSAGE = 2000
+WORKER_UNIT = "home-server-devops-worker.service"
 SECRET_PATTERNS = (re.compile(r"sk-ant-[A-Za-z0-9_-]+"), re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}"),
                    re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)\S+"))
 
@@ -70,23 +75,37 @@ def load_index() -> dict:
         return {}
 
 
-def register_notification(log_name: str | None, now: float | None = None) -> str:
-    """Give a notification a short ID and remember which incident log it belongs to."""
-    index = load_index()
-    nid = secrets.token_hex(2)
-    while nid in index:
-        nid = secrets.token_hex(2)
-    index[nid] = {"log": log_name, "ts": int(now or time.time())}
+def save_index(index: dict) -> None:
     for old in sorted(index, key=lambda k: index[k].get("ts", 0))[:-INDEX_KEEP]:
         del index[old]
     VAR.mkdir(parents=True, exist_ok=True)
     tmp = VAR / "notifications.json.tmp"
     tmp.write_text(json.dumps(index))
     tmp.replace(VAR / "notifications.json")
+
+
+def register_notification(log_name: str | None, now: float | None = None, session: str | None = None,
+                          title: str | None = None, kind: str | None = None) -> str:
+    """Give a notification a short ID and remember its incident log and Claude session."""
+    index = load_index()
+    nid = secrets.token_hex(2)
+    while nid in index:
+        nid = secrets.token_hex(2)
+    index[nid] = {"log": log_name, "ts": int(now or time.time()), "session": session,
+                  "title": (title or "")[:100] or None, "kind": kind}
+    save_index(index)
     return nid
 
 
-def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None) -> None:
+def set_session(nid: str, session: str) -> None:
+    index = load_index()
+    if nid in index:
+        index[nid]["session"] = session
+        save_index(index)
+
+
+def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None,
+                  reply_to_notif: str | None = None) -> None:
     """Hand a message to the gateway. The file is owned by the gateway user so it can delete it."""
     outbox = SPOOL / "outbox"
     name = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}.json"
@@ -96,7 +115,8 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False, thr
         if os.geteuid() == 0:
             pw = pwd.getpwnam(GATEWAY_USER)
             os.fchown(fd, pw.pw_uid, pw.pw_gid)
-        os.write(fd, json.dumps({"v": 1, "text": text, "notif": notif, "silent": silent, "thread": thread, "ts": int(time.time())}).encode())
+        os.write(fd, json.dumps({"v": 1, "text": text, "notif": notif, "silent": silent, "thread": thread,
+                                 "reply_to_notif": reply_to_notif, "ts": int(time.time())}).encode())
     finally:
         os.close(fd)
     os.replace(tmp, outbox / name)
@@ -194,6 +214,9 @@ def cmd_pause(_: str) -> str:
     tmp.replace(STAGE_FILE)
     res = run("systemctl", "disable", "--now", DISPATCH_TIMER)
     stopped = cmd_stop("") if session_running() else "No session was running."
+    cancelled = devops_events.cancel_pending("paused by owner")
+    if cancelled:
+        stopped += f" {cancelled} queued event(s) cancelled."
     return (f"Paused. Stage {before} -> 1, alert dispatch {'off' if res.returncode == 0 else 'NOT stopped (rc=%d)' % res.returncode}. "
             f"{stopped} Weekly review still runs. Raise the stage again over SSH.")
 
@@ -205,7 +228,22 @@ def cmd_resume(_: str) -> str:
     return f"Alert dispatch on. Stage stays {current_stage()} (raise it over SSH if needed)."
 
 
-HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume}
+def cmd_forget(_: str) -> str:
+    n = len(devops_events.read_notes())
+    devops_events.write_notes([])
+    return f"Forgot all {n} owner note(s)." if n else "There were no owner notes."
+
+
+def enqueue_message(text: str, thread: str | None, notif: str | None) -> str | None:
+    """Queue an owner message for the agent; the worker answers it. Reply only if it must wait."""
+    devops_events.enqueue("owner", {"text": text, "thread": thread, "notif": notif})
+    busy = session_running()
+    run("systemctl", "start", "--no-block", WORKER_UNIT)
+    return "Queued: the agent is busy with another run and will answer after it." if busy else None
+
+
+HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
+            "forget": cmd_forget}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:
@@ -228,12 +266,20 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
     if not isinstance(req, dict) or req.get("cmd") not in COMMANDS:
         return None
     arg = req.get("arg", "")
-    if not isinstance(arg, str) or (arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg))):
+    if not isinstance(arg, str):
+        return None
+    if req["cmd"] == "message":
+        if not 1 <= len(arg.strip()) <= MAX_MESSAGE or "\x00" in arg:
+            return None
+    elif arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg)):
         return None
     thread = req.get("thread")
     if thread is not None and not (isinstance(thread, str) and THREAD_TS.fullmatch(thread)):
         return None
-    return {"cmd": req["cmd"], "arg": arg, "thread": thread}
+    notif = req.get("notif")
+    if notif is not None and not (isinstance(notif, str) and NOTIF_ID.fullmatch(notif)):
+        return None
+    return {"cmd": req["cmd"], "arg": arg, "thread": thread, "notif": notif}
 
 
 def drain_inbox(gateway_uid: int) -> int:
@@ -250,12 +296,17 @@ def drain_inbox(gateway_uid: int) -> int:
             audit("rejected", file=path.name[:80])
             continue
         handled += 1
-        audit("command", cmd=req["cmd"], arg=req["arg"])
+        audit("command", cmd=req["cmd"], arg=req["arg"] if req["cmd"] != "message" else f"{len(req['arg'])} chars",
+              notif=req["notif"])
         try:
-            reply = HANDLERS[req["cmd"]](req["arg"])
+            if req["cmd"] == "message":
+                reply = enqueue_message(req["arg"], req["thread"], req["notif"])
+            else:
+                reply = HANDLERS[req["cmd"]](req["arg"])
         except Exception as exc:
-            reply = f"/{req['cmd']} failed: {type(exc).__name__}"
-        queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
+            reply = f"{req['cmd']} failed: {type(exc).__name__}"
+        if reply:
+            queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
     return handled
 
 
