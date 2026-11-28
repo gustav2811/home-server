@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
+import chat_root  # installed beside this file
+
 VAR = Path(os.environ.get("DEVOPS_VAR", "/var/lib/home-server-devops"))
 INCIDENTS = Path(os.environ.get("DEVOPS_INCIDENTS", "/var/log/home-server-devops/incidents"))
 LOCK = Path("/run/home-server-devops-session.lock")
@@ -147,7 +149,7 @@ def probe() -> list[str]:
     return valid_codes(codes)
 
 
-def notify(title: str, message: str, priority: int) -> None:
+def ntfy(title: str, message: str, priority: int) -> None:
     try:
         cfg = json.loads(NTFY.read_text())
         class NoRedirect(HTTPRedirectHandler):
@@ -158,6 +160,26 @@ def notify(title: str, message: str, priority: int) -> None:
         build_opener(NoRedirect).open(req, timeout=15)
     except Exception as exc:  # notification failure must never hide the incident log
         print(f"ntfy failed: {type(exc).__name__}", file=sys.stderr)
+
+
+def notify(title: str, message: str, priority: int, log_name: str | None = None) -> None:
+    """Short notification with an ID (#a7f3) the owner can ask /details about.
+
+    Goes to the Slack gateway when it is configured and alive; otherwise, or if queueing
+    fails, to ntfy. Never raises."""
+    try:
+        nid = chat_root.register_notification(log_name)
+        title = f"{title} #{nid}"
+    except Exception as exc:
+        nid = None
+        print(f"notification index failed: {type(exc).__name__}", file=sys.stderr)
+    if chat_root.chat_enabled() and chat_root.gateway_fresh():
+        try:
+            chat_root.queue_message(f"{title}\n{message}", notif=nid, silent=priority <= 2)
+            return
+        except Exception as exc:
+            print(f"chat queue failed: {type(exc).__name__}; using ntfy", file=sys.stderr)
+    ntfy(title[:120], message, priority)
 
 
 def run_session(mode: str, codes: list[str]) -> int:
@@ -192,7 +214,7 @@ def run_session(mode: str, codes: list[str]) -> int:
     os.chmod(logfile, 0o640)
     summary = rep.get("SUMMARY", text[:300])
     bad = outcome not in ("RESOLVED", "NO-ACTION-NEEDED")
-    notify(f"[devops] {outcome}: {rep.get('INCIDENT', mode)}"[:120], f"{summary}\nOwner action: {rep.get('OWNER ACTION NEEDED', 'see log')}\n(log {logfile.name})", 4 if bad else 3)
+    notify(f"[devops] {outcome}: {rep.get('INCIDENT', mode)}"[:110], f"{summary}\nOwner action: {rep.get('OWNER ACTION NEEDED', 'see log')}", 4 if bad else 3, logfile.name)
     return 0
 
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=Run owner chat commands queued by the Slack gateway
+
+[Path]
+DirectoryNotEmpty=/var/spool/home-server-devops-chat/inbox
+MakeDirectory=no
+
+[Install]
+WantedBy=paths.target

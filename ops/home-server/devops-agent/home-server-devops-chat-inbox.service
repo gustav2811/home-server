@@ -1,0 +1,9 @@
+[Unit]
+Description=Handle owner chat commands (status, details, stop, pause, resume)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/chat_root.py inbox
+TimeoutStartSec=2min
+PrivateTmp=yes
+ProtectHome=yes
