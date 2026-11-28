@@ -11,7 +11,10 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/spool/home-server-devops-approve/decisions /var/spool/home-server-devops-approve/tmp
+# One mount for the whole spool: tmp -> decisions must be a rename on one filesystem (two separate
+# ReadWritePaths are two bind mounts, and the rename fails with EXDEV). Directory permissions still keep
+# the page out of the root-owned spool root and pending/.
+ReadWritePaths=/var/spool/home-server-devops-approve
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
