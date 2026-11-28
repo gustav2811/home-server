@@ -44,10 +44,13 @@ APP_TOKEN = re.compile(r"^xapp-[0-9]+-[A-Z0-9]+-[0-9]+-[a-f0-9]{32,80}$")
 MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
 # Buttons: action_id -> inbox command. Values are re-validated here and again by the root handler.
 ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause", "resume": "resume",
-           "revoke": "revoke", "status": "status", "home": "home"}
+           "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "unsnooze": "unsnooze",
+           "feedback": "feedback"}
 SOCKET_PING_SECONDS = 30
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze"}
+SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
+FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 
 # Slack's message box treats a leading "/" as a slash command, so commands are plain words.
 # A message must be exactly the command, so free text such as "stop restarting immich" is
@@ -61,6 +64,7 @@ HELP = ("Hi, I'm Marvin, your house steward. Anything you write comes to me. Rep
         "pause  kill switch: stage 1, alert dispatch off, queued events cancelled\n"
         "resume  alert dispatch back on (stage stays as is)\n"
         "forget  clear all owner notes the agent keeps\n"
+        "snooze [2h|morning]  only problems and root requests for a while (default 1h); unsnooze to undo\n"
         "approve 123456  approve the pending root request with your authenticator code\n"
         "deny  refuse the pending root request\n"
         "revoke  end root access now and stop running root commands\n"
@@ -79,6 +83,11 @@ def interpret(text: str, reply_notif: str | None) -> tuple[str, str, str]:
     head = words[0].lstrip("/!")
     if len(words) == 1 and head in SIMPLE:
         return ("inbox", head, "")
+    if head == "snooze" and len(words) <= 2:
+        arg = words[1] if len(words) == 2 else "1h"
+        if SNOOZE_ARG.fullmatch(arg):
+            return ("inbox", "snooze", "morning" if arg == "tomorrow" else arg)
+        return ("reply", "Snooze for 1h to 12h, or until morning: `snooze 2h`, `snooze morning`.", "")
     if head == "approve" and len(words) <= 2:
         if len(words) == 2 and re.fullmatch(r"[0-9]{6}", words[1]):
             return ("inbox", "approve", words[1])
@@ -318,6 +327,13 @@ class Gateway:
             if thread is None and isinstance(reply_to, str) and NOTIF_ID.fullmatch(reply_to):
                 with self.lock:  # answer in the thread of an earlier notification (follow-ups)
                     thread = next((ts for ts, n in self.msg_map.items() if n == reply_to), None)
+            if item.get("type") == "ephemeral":  # "only visible to you": acknowledgements that should not buzz
+                try:
+                    self.slack.call("chat.postEphemeral", channel=self.channel, user=self.owner_user, text=escape(str(item.get("text", ""))[:3000]))
+                except Exception as exc:
+                    log(f"ephemeral not sent: {exc}")
+                path.unlink(missing_ok=True)
+                continue
             if item.get("type") == "home":  # disposable: a newer one follows; never block messages behind it
                 try:
                     if isinstance(item.get("view"), dict):
@@ -371,7 +387,16 @@ class Gateway:
             if cmd is None:
                 continue  # link buttons (approve_link) just open the page
             value = str(act.get("value") or "")
-            arg = value if cmd == "details" and NOTIF_ID.fullmatch(value) else ""
+            if cmd == "details":
+                arg = value if NOTIF_ID.fullmatch(value) else ""
+            elif cmd == "snooze":
+                arg = value if SNOOZE_ARG.fullmatch(value) and value != "tomorrow" else "1h"
+            elif cmd == "feedback":
+                if not FEEDBACK.fullmatch(value):
+                    continue
+                arg = value
+            else:
+                arg = ""
             with self.lock:
                 notif = self.msg_map.get(thread) if thread else None
             write_inbox(cmd, arg, thread, notif)

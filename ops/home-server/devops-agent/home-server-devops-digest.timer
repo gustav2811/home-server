@@ -1,0 +1,9 @@
+[Unit]
+Description=Marvin's morning digest at 07:30 SAST
+
+[Timer]
+OnCalendar=*-*-* 07:30:00 Africa/Johannesburg
+Persistent=false
+
+[Install]
+WantedBy=timers.target
