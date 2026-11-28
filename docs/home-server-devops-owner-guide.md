@@ -1,11 +1,14 @@
-# Devops agent: owner guide
+# Marvin: owner guide
 
-One page for running the home-server devops agent from your phone. The design and drill records are in `docs/home-server-devops-chat-plan.md`.
+One page for running **Marvin**, the home server's devops agent, from your phone. Design and drill records: `docs/home-server-devops-chat-plan.md` and `docs/home-server-devops-marvin-plan.md`.
 
 ## What it does
-- Watches the server. When a failure lasts 20 minutes, it diagnoses it, fixes what the runbook allows, and sends you a short Slack message.
+- Watches the server. When a failure lasts 20 minutes, it diagnoses it, fixes what the runbook allows, and tells you in a short Slack card (you can watch it work: the card ticks off steps live).
 - Answers you in Slack: ask questions, give instructions, ask for details.
 - Asks you before it does anything as root. You approve one command with Face ID (or an authenticator code), for one run, at most 30 minutes.
+- Keeps quiet at night (22:00 to 07:00): only problems and root requests get through; the rest comes in a 07:30 digest, which is skipped when there is nothing to say.
+- Remembers only house facts you choose to keep, and searches its past incidents before guessing.
+- **Home tab** (open Marvin, tap Home): status, anything waiting for you, open incidents, what it knows about the house, your preferences, and Pause / Snooze / Revoke buttons.
 
 ## Before you leave: phone checklist
 - [ ] **Slack** app signed in to your personal devops workspace (not the work one), with notifications on. Two-factor authentication on for that account.
@@ -15,25 +18,30 @@ One page for running the home-server devops agent from your phone. The design an
 - [ ] **ntfy** app still subscribed. It is the fallback when Slack or the gateway is down.
 
 ## Messages you will get
-| Title | Means | Do |
+Cards with buttons. **Details** shows the full report, **Snooze 1h** silences progress messages, and 👍/👎 tells Marvin how it did (it uses this in its weekly tidy-up).
+| Card | Means | Do |
 | --- | --- | --- |
-| `RESOLVED: <alert> #a7f3` | It fixed something | Nothing. Reply `details` in the thread if curious |
-| `UNRESOLVED: <alert> #a7f3` | It could not fix it, or it is not allowed to | Read "Owner action". Reply in the thread to ask or steer |
-| `NO-ACTION-NEEDED` | Looked, nothing to do | Nothing |
-| `weekly: all clear` | Sunday review, quiet week | Nothing |
-| `ROOT REQUESTED #a7f3` | It wants to run one command as root | See "Approving root" below |
-| `root: <command>` / `root exit N` | A root command you approved is running or has finished | Watch. Send `revoke` to stop it |
-| `FAILED: <kind> event` | The worker itself broke | Check over SSH when you can |
+| 👀 `Looking into <alert>` | Working on it now (steps tick off) | Nothing; it turns into the result |
+| ✅ `Fixed: <alert>` | It fixed something | Nothing. Reply in the thread if curious |
+| ⚠️ `Needs you: <alert>` | It could not fix it, or it is not allowed to | Read "What I need from you". Reply in the thread to ask or steer |
+| 👀 `All good` | Looked, nothing to do | Nothing |
+| 🔐 `May I use root?` | It wants to run one command as root | See "Approving root" below |
+| 🔐 `root running…` / `done ✓` | A root command you approved (one message, updated) | Watch. **Revoke root** stops it |
+| 📝 `May I remember this?` | It verified a fact about the house and wants to keep it | **Keep** if the fact and basis are right, else **Discard** |
+| ☀️ `Morning!` / 🔔 `While you were snoozed` | What happened while it was being quiet | Read; reply for details |
+| 🗓️ `Weekly check` / tidy-up | Sunday review and memory tidy-up (both read-only) | Nothing, unless it proposes notes |
+| `[Marvin] FAILED: <kind> event` | The worker itself broke | Check over SSH when you can |
 
 ## Talking to it
 - **Any text** goes to the agent. It answers in a few lines.
 - **Reply in a notification's thread** to continue that incident with full context.
 - **A new message** continues your last chat if it was under 30 minutes ago; otherwise it starts fresh.
+- It **searches past incidents** before guessing, and proposes **house notes** (facts it verified) that you keep or discard; it never remembers a house fact without your tap.
 - Ask it to **remember** a preference ("don't restart Home Assistant after 18:00"). You will see `Noted:` under its reply, and it follows the note on every later run.
 - It can schedule its own **follow-ups** (for example "check again in 30 minutes"). The result comes back in the same thread.
 - It can do what the runbook allows (restarts, logs, disk prune, compose override fixes at stage 2) when you ask. It cannot widen its own powers. Anything more goes through a root request.
 
-## Commands (send the word on its own)
+## Commands (send the word on its own, or `/marvin <word>`)
 | Command | Effect |
 | --- | --- |
 | `status` | Five-line server summary (answered without the agent) |
@@ -41,7 +49,9 @@ One page for running the home-server devops agent from your phone. The design an
 | `stop` | Kill the running agent session |
 | `pause` | **Kill switch:** stage 1, alert dispatch off, queued work cancelled, root revoked |
 | `resume` | Alert dispatch back on (the stage stays 1 until you raise it over SSH) |
-| `forget` | Clear all saved notes |
+| `forget` | Clear all your saved preferences |
+| `snooze` / `snooze 3h` / `snooze morning` | Only problems and root requests for a while; the rest is summarised after |
+| `unsnooze` | Back to normal; what was held arrives within 5 minutes |
 | `approve 123456` | Approve the pending root request with your authenticator code |
 | `deny` | Refuse the pending root request |
 | `revoke` | End root now, kill running root commands, deny pending requests |
