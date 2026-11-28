@@ -41,7 +41,7 @@ TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
 SLACK_ID = re.compile(r"^[A-Z0-9]{8,12}$")
 TOKEN = re.compile(r"^xoxb-[0-9]+-[0-9]+-[A-Za-z0-9]{20,40}$")
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume", "forget"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke"}
 
 # Slack's message box treats a leading "/" as a slash command, so commands are plain words.
 # A message must be exactly the command, so free text such as "stop restarting immich" is
@@ -55,6 +55,9 @@ HELP = ("Anything you write goes to the agent. Reply in a notification's thread 
         "pause  kill switch: stage 1, alert dispatch off, queued events cancelled\n"
         "resume  alert dispatch back on (stage stays as is)\n"
         "forget  clear all owner notes the agent keeps\n"
+        "approve 123456  approve the pending root request with your authenticator code\n"
+        "deny  refuse the pending root request\n"
+        "revoke  end root access now and stop running root commands\n"
         "help  this list")
 
 
@@ -70,6 +73,10 @@ def interpret(text: str, reply_notif: str | None) -> tuple[str, str, str]:
     head = words[0].lstrip("/!")
     if len(words) == 1 and head in SIMPLE:
         return ("inbox", head, "")
+    if head == "approve" and len(words) <= 2:
+        if len(words) == 2 and re.fullmatch(r"[0-9]{6}", words[1]):
+            return ("inbox", "approve", words[1])
+        return ("reply", "Send approve followed by the 6-digit code from your authenticator app, or use the Face ID link.", "")
     if head in DETAIL_WORDS and len(words) <= 2:
         nid = words[1].lstrip("#") if len(words) == 2 else (reply_notif or "")
         if nid and not NOTIF_ID.fullmatch(nid):
@@ -144,7 +151,7 @@ class Slack:
 
 
 def write_inbox(cmd: str, arg: str, thread: str | None, notif: str | None = None) -> None:
-    name = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}.json"
+    name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
     tmp = SPOOL / "tmp" / name
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as fh:

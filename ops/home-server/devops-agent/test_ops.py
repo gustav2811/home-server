@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-TMP = tempfile.mkdtemp()
-for k, v in {"OPS_ETC": "etc", "OPS_VAR": "var", "OPS_LOG": "log", "OPS_BACKUPS": "bk", "OPS_LOCK": "lock", "OPS_OPT": "opt", "OPS_PROPOSALS": "prop"}.items():
-    os.environ[k] = f"{TMP}/{v}"
+sys.path.insert(0, os.path.dirname(__file__))
+import testenv  # noqa: E402,F401  (must come before the modules under test)
+TMP = str(testenv.ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 ops = importlib.import_module("ops")
 

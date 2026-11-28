@@ -8,10 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-_TMP = Path(tempfile.mkdtemp())
-for k, v in {"CHAT_SPOOL": "spool", "CHAT_STATE": "state", "CHAT_CONFIG": "etc/chat.json", "DEVOPS_VAR": "var",
-             "DEVOPS_INCIDENTS": "incidents", "DEVOPS_STAGE": "etc/stage", "CHAT_AUDIT": "log/chat.log"}.items():
-    os.environ.setdefault(k, str(_TMP / v))  # another test module may already have configured these
+sys.path.insert(0, os.path.dirname(__file__))
+import testenv  # noqa: E402,F401  (must come before the modules under test)
 sys.path.insert(0, os.path.dirname(__file__))
 import chat_root as cr  # noqa: E402
 import devops_events as ev  # noqa: E402

@@ -1,0 +1,7 @@
+# Grants are read by the agent's hook (as the agent user), written only by root.
+d /var/lib/home-server-devops-grants 0755 root root -
+# Spool root and pending are root-owned: the page can read requests but never publish one.
+d /var/spool/home-server-devops-approve 0750 root home-server-devops-approve -
+d /var/spool/home-server-devops-approve/pending 0750 root home-server-devops-approve -
+d /var/spool/home-server-devops-approve/decisions 0700 home-server-devops-approve home-server-devops-approve -
+d /var/spool/home-server-devops-approve/tmp 0700 home-server-devops-approve home-server-devops-approve -

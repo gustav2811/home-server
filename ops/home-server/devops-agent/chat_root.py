@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import devops_events  # installed beside this file
+import elevation
 
 SPOOL = Path(os.environ.get("CHAT_SPOOL", "/var/spool/home-server-devops-chat"))
 GATEWAY_STATE = Path(os.environ.get("CHAT_STATE", "/var/lib/home-server-devops-chat"))
@@ -42,7 +43,8 @@ DETAILS_MAX = 3500
 INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
-COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget"}
+COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke"}
+TOTP_CODE = re.compile(r"^[0-9]{6}$")
 MAX_MESSAGE = 2000
 WORKER_UNIT = "home-server-devops-worker.service"
 SECRET_PATTERNS = (re.compile(r"sk-ant-[A-Za-z0-9_-]+"), re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}"),
@@ -108,7 +110,7 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False, thr
                   reply_to_notif: str | None = None) -> None:
     """Hand a message to the gateway. The file is owned by the gateway user so it can delete it."""
     outbox = SPOOL / "outbox"
-    name = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}.json"
+    name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
     tmp = SPOOL / "tmp" / f"root-{name}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -215,6 +217,9 @@ def cmd_pause(_: str) -> str:
     res = run("systemctl", "disable", "--now", DISPATCH_TIMER)
     stopped = cmd_stop("") if session_running() else "No session was running."
     cancelled = devops_events.cancel_pending("paused by owner")
+    grants, killed = elevation.revoke_all()
+    if grants or killed:
+        stopped += f" Root access revoked ({grants} grant(s), {killed} command(s) stopped)."
     if cancelled:
         stopped += f" {cancelled} queued event(s) cancelled."
     return (f"Paused. Stage {before} -> 1, alert dispatch {'off' if res.returncode == 0 else 'NOT stopped (rc=%d)' % res.returncode}. "
@@ -242,8 +247,39 @@ def enqueue_message(text: str, thread: str | None, notif: str | None) -> str | N
     return "Queued: the agent is busy with another run and will answer after it." if busy else None
 
 
+def cmd_approve(code: str) -> str:
+    """TOTP fallback for when the tailnet page is unreachable: approve the pending root request."""
+    row = elevation.latest_pending()
+    if row is None:
+        return "No root request is pending."
+    try:
+        if not elevation.verify_totp(code):
+            return "Wrong or already-used code. Nothing approved."
+        elevation.decide(row["id"], True, "totp in chat")
+    except elevation.Refused as exc:
+        return f"Not approved: {exc}"
+    return (f"Approved for 30 minutes (this run only): {row['command'][:300]}\n"
+            "Every root command will show here. Send revoke to end it now.")
+
+
+def cmd_deny(_: str) -> str:
+    row = elevation.latest_pending()
+    if row is None:
+        return "No root request is pending."
+    try:
+        elevation.decide(row["id"], False, "denied in chat")
+    except elevation.Refused as exc:
+        return f"Could not deny: {exc}"
+    return "Denied. The agent will report without root."
+
+
+def cmd_revoke(_: str) -> str:
+    grants, killed = elevation.revoke_all()
+    return f"Root access revoked: {grants} grant(s) ended, {killed} running command(s) stopped, pending requests denied."
+
+
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
-            "forget": cmd_forget}
+            "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:
@@ -271,6 +307,9 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
     if req["cmd"] == "message":
         if not 1 <= len(arg.strip()) <= MAX_MESSAGE or "\x00" in arg:
             return None
+    elif req["cmd"] == "approve":
+        if not TOTP_CODE.fullmatch(arg):
+            return None
     elif arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg)):
         return None
     thread = req.get("thread")
@@ -296,7 +335,7 @@ def drain_inbox(gateway_uid: int) -> int:
             audit("rejected", file=path.name[:80])
             continue
         handled += 1
-        audit("command", cmd=req["cmd"], arg=req["arg"] if req["cmd"] != "message" else f"{len(req['arg'])} chars",
+        audit("command", cmd=req["cmd"], arg=req["arg"] if req["cmd"] not in ("message", "approve") else f"{len(req['arg'])} chars",
               notif=req["notif"])
         try:
             if req["cmd"] == "message":

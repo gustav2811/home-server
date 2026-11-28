@@ -1,0 +1,45 @@
+[Unit]
+Description=Root approval page for the devops agent (unprivileged relay; tailnet-only via Tailscale Serve)
+After=network.target
+
+[Service]
+Type=simple
+User=home-server-devops-approve
+Group=home-server-devops-approve
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/approve_web.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+# One mount for the whole spool: tmp -> decisions must be a rename on one filesystem (two separate
+# ReadWritePaths are two bind mounts, and the rename fails with EXDEV). Directory permissions still keep
+# the page out of the root-owned spool root and pending/.
+ReadWritePaths=/var/spool/home-server-devops-approve
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
