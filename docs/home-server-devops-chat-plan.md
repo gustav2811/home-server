@@ -1,6 +1,6 @@
 # Devops agent: phone chat and emergency elevation
 
-Status: **phase 1 deployed 2026-11-28; phases 2 to 4 planned.** Main decisions taken 2026-11-28 (see the end). Builds on `docs/home-server-devops-agent-plan.md` (stages 1 and 2 deployed 2026-11-27).
+Status: **phases 1 and 2 deployed 2026-11-28; phases 3 and 4 planned.** Main decisions taken 2026-11-28 (see the end). Builds on `docs/home-server-devops-agent-plan.md` (stages 1 and 2 deployed 2026-11-27).
 
 ## Goal
 1. The agent sends short notifications to the owner's phone (one or two lines, no logs unless asked).
@@ -147,12 +147,34 @@ The article's advice is to "start quiet and then earn more of the user's attenti
 ### Considered, not adopted (yet)
 - **Auto mode** (classifier review of risky actions) as an extra layer during root grants: worth testing once phase 3 exists, if it works with the subscription token. It would add to the human approval, not replace it.
 - **MCP Apps approval cards:** not needed. A Slack link and the tailnet page cover it.
+- **A memory service such as mem0:** not adopted. It extracts "facts" from conversations automatically, which is exactly the path by which injected log text would become lasting memory. It also needs an LLM and embedding provider for that extraction (a billed API, against the subscription-only decision) or a hosted service holding server details. Our memory is at most 30 owner-approved lines, which fit in the prompt, so retrieval adds nothing. If searchable history is wanted later, a read-only `ops history <words>` over the incident logs (SQLite full-text search) gives it without an LLM writing memory.
 
 ## Phases
 1. **Notifications with IDs and `details`** (gateway, allowlist, deterministic commands, ntfy fallback). No model involvement in inbound messages yet. **Deployed 2026-11-28** with Slack (see "Phase 1 setup" below). Verified on the server: gateway running in its sandbox and polling; a weekly review notification (`#db8e`) delivered to Slack and mapped to its incident log; owner `status` and thread `details` answered; with the gateway stopped and its heartbeat stale, a test notification went to ntfy instead, and nothing was left in the outbox. The deploy also carried PR #3's report-only dispatch change, already running on the server, because the branch was rebased onto main first.
-2. **Event inbox and chat sessions** (R1 to R3, R5): one SQLite inbox and worker, owner messages to the agent, `--resume` per thread, follow-up timers, guarded memory, runbook section for owner messages, limits. Drills: injection text in a log claiming to be the owner is ignored; an alert run cannot write owner notes; a crashed run is retried once.
+2. **Event inbox and chat sessions** (R1 to R3, R5). **Deployed 2026-11-28** (see "Phase 2 as built"): one SQLite inbox and worker, owner messages to the agent, `--resume` per thread, follow-up timers, guarded memory, runbook section for owner messages, limits. Drills: injection text in a log claiming to be the owner is ignored; an alert run cannot write owner notes; a crashed run is retried once.
 3. **Elevation** (R4): upgrade Claude Code and prove `defer` and resume on the server, then the hook, approval page, passkey enrolment, grants, `ops exec`, live echo, `revoke`. Drills: expired grant refused, replayed approval refused, grant for another session refused, `revoke` mid-command.
 4. **Owner guide:** one page on the phone setup, kill switches and what to do if the phone is lost (revoke passkey, revoke the Slack token, `pause` from another device or SSH).
+
+## Phase 2 as built (2026-11-28)
+Code: `devops_events.py` (new), `devops_run.py`, `chat_root.py`, `chat_gateway.py`, `ops.py`, `RUNBOOK.md`, `90-home-server-devops`, `home-server-devops-worker.service`, `install-chat.sh`, tests in `test_events.py` and `test_chat.py`.
+
+**Flow**
+| Producer | Event | Run |
+| --- | --- | --- |
+| `dispatch` (every 5 min) | `alert` once a failure persists and the existing budget allows it (dedup on the failure set). It also fires due follow-up timers | New session, report format, notification with an ID |
+| `weekly` (Sunday 08:30) | `weekly` (dedup per ISO week) | New session. An all-clear week sends one low-priority line with the week's counts |
+| `chat_root` (owner free text) | `owner` with the Slack thread and the replied-to notification ID | Resumes the replied-to notification's session (if under 24 h old). A top-level message continues the last chat if it is under 30 minutes old, otherwise starts a new one. Several quick messages to one conversation are batched into one run. Plain-text answer posted in the same thread |
+| `ops follow-up` (agent) | timer, then `followup` when due | Resumes the session that scheduled it and posts its report in the thread of that session's notification |
+
+- One worker (`devops_run.py work`, `home-server-devops-worker.service`) drains up to 6 events per start under the existing session lock. Producers start it with `systemctl start --no-block`; leftovers wait for the next dispatch tick (at most 5 minutes). A row left `running` by a crashed worker is retried once, then marked failed and notified. A model error is not retried (it was already reported).
+- Session IDs are chosen by the launcher (`--session-id`) and resumed with `--resume`. `--no-session-persistence` is gone, so transcripts stay in the agent's home for Claude Code's default 30 days. A failed resume starts a fresh session, and the thread is re-pointed to it.
+- `pause` now also cancels queued events. `forget` clears all owner notes. The daily owner-chat cap is 40 runs. Alert limits are unchanged.
+
+**Memory as built (differs from R3).** Owner notes are a root-owned file (`/var/lib/home-server-devops/owner-notes.md`, at most 30 lines of 200 characters). The agent changes them only through `ops remember` and `ops forget-note`. Those refuse unless the run in progress (recorded by the worker in `current-run.json`) was started by an owner message, so an alert or follow-up run cannot plant a note however it is prompted. Every change is appended to the owner's reply by the launcher, not the model. Notes and the last 8 notifications go into every prompt as data. Per-incident progress files were dropped: resuming the session already carries the context.
+
+**Found during the build:** Claude Code's own auto memory was on for the agent account. It loads a memory folder into every session and would have been a second, unguarded memory. Both folders were empty, so nothing had been planted. The launcher now sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`.
+
+**Verified on the server 2026-11-28:** `--session-id` and `--resume` work with `claude -p` on 2.1.218; dispatch tick clean; `ops remember` and `ops follow-up` refused through the real sudoers path when no owner run is active; an owner drill (`owner-now`) answered in 5 s and saved a note, with the `Noted:` line in Slack; a second message continued the same session and scheduled a 10-minute follow-up through `ops follow-up`. The timer fired on the next dispatch tick (10:52), the worker resumed that session, and it re-checked sabnzbd (healthy, `NO-ACTION-NEEDED`) and posted the report in the thread of the notification that scheduled it. Three owner messages sent from the phone were answered in the same session. No delivery or worker errors, and the outbox was empty afterwards.
 
 ## Phase 1 setup
 Code: `ops/home-server/devops-agent/` (`chat_gateway.py`, `chat_root.py`, `install-chat.sh`, `slack-app-manifest.yaml`, the `home-server-devops-chat*` units, `test_chat.py`).

@@ -1,0 +1,13 @@
+[Unit]
+Description=Devops agent worker: run queued events (alerts, weekly, owner messages, follow-ups) one at a time
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/devops_run.py work
+# Up to 6 events per start, each capped at 20 minutes by the launcher.
+TimeoutStartSec=150min
+# No NoNewPrivileges: the agent's own sudo (restricted to the ops wrapper) must keep working.
+PrivateTmp=yes
+ProtectHome=yes

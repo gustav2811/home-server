@@ -41,19 +41,21 @@ TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
 SLACK_ID = re.compile(r"^[A-Z0-9]{8,12}$")
 TOKEN = re.compile(r"^xoxb-[0-9]+-[0-9]+-[A-Za-z0-9]{20,40}$")
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget"}
 
 # Slack's message box treats a leading "/" as a slash command, so commands are plain words.
 # A message must be exactly the command, so free text such as "stop restarting immich" is
 # never mistaken for "stop".
-HELP = ("Commands (send the word on its own):\n"
+HELP = ("Anything you write goes to the agent. Reply in a notification's thread to continue that incident; "
+        "a new message continues your last chat for 30 minutes.\n"
+        "Commands (send the word on its own; answered without the agent):\n"
         "status  short server status\n"
         "details [id]  full report for a notification (or reply 'details' in its thread)\n"
         "stop  kill a running agent session\n"
-        "pause  kill switch: stage 1 and alert dispatch off\n"
+        "pause  kill switch: stage 1, alert dispatch off, queued events cancelled\n"
         "resume  alert dispatch back on (stage stays as is)\n"
+        "forget  clear all owner notes the agent keeps\n"
         "help  this list")
-NOT_YET = "Free-text chat with the agent is not enabled yet (phase 2).\n" + HELP
 
 
 def log(msg: str) -> None:
@@ -73,9 +75,9 @@ def interpret(text: str, reply_notif: str | None) -> tuple[str, str, str]:
         if nid and not NOTIF_ID.fullmatch(nid):
             return ("reply", "Notification IDs look like a7f3.", "")
         return ("inbox", "details", nid)
-    if len(words) == 1 and head in ("help", "start", "commands"):
+    if len(words) == 1 and head in ("help", "commands"):
         return ("reply", HELP, "")
-    return ("reply", NOT_YET, "")
+    return ("inbox", "message", text.strip()[:2000])
 
 
 def owner_text(msg: dict, owner_user: str, now: float) -> str | None:
@@ -141,12 +143,12 @@ class Slack:
         return data
 
 
-def write_inbox(cmd: str, arg: str, thread: str | None) -> None:
+def write_inbox(cmd: str, arg: str, thread: str | None, notif: str | None = None) -> None:
     name = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}.json"
     tmp = SPOOL / "tmp" / name
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as fh:
-        json.dump({"v": 1, "cmd": cmd, "arg": arg, "thread": thread, "ts": int(time.time())}, fh)
+        json.dump({"v": 1, "cmd": cmd, "arg": arg, "thread": thread, "notif": notif, "ts": int(time.time())}, fh)
     os.replace(tmp, SPOOL / "inbox" / name)  # same filesystem: the root handler never sees a partial file
 
 
@@ -195,7 +197,7 @@ class Gateway:
             reply_notif = self.msg_map.get(thread) if thread else None
         kind, a, b = interpret(text, reply_notif)
         if kind == "inbox":
-            write_inbox(a, b, thread)
+            write_inbox(a, b, thread, reply_notif)
         else:
             self.send(a, thread=thread)
 
@@ -257,6 +259,10 @@ class Gateway:
                 continue
             notif = item.get("notif") if isinstance(item.get("notif"), str) and NOTIF_ID.fullmatch(item["notif"]) else None
             thread = item.get("thread") if isinstance(item.get("thread"), str) else None
+            reply_to = item.get("reply_to_notif")
+            if thread is None and isinstance(reply_to, str) and NOTIF_ID.fullmatch(reply_to):
+                with self.lock:  # answer in the thread of an earlier notification (follow-ups)
+                    thread = next((ts for ts, n in self.msg_map.items() if n == reply_to), None)
             self.send(str(item.get("text", "")), thread=thread, notif=notif)  # raises -> retry later
             path.unlink(missing_ok=True)
 

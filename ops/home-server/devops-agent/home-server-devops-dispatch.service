@@ -1,12 +1,12 @@
 [Unit]
-Description=Probe health and start a bounded devops agent session if a failure persists
+Description=Probe health, fire due follow-ups and queue alert events for persistent failures
 After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/devops_run.py dispatch
-TimeoutStartSec=30min
+TimeoutStartSec=5min
 # No NoNewPrivileges: the agent's own sudo (restricted to the ops wrapper) must keep working.
 PrivateTmp=yes
 ProtectHome=yes
