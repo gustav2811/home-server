@@ -217,16 +217,23 @@ class Artwork(unittest.TestCase):
         self.assertEqual(c.taste_profile(self.conn)["creators"], {"willtong93": -2})
 
     def test_owner_replacing_a_cover_is_learned_not_fought(self):
-        self.net.routes[("GET", "http://127.0.0.1:8096/Items/")] = (200, {}, [{"ImageType": "Primary", "Path": "/media/x/poster.jpg"}])
+        ours = "/media/movies/Library/The Matrix (1999)/poster.jpg"
+        self.net.routes[("GET", "http://127.0.0.1:8096/Items/")] = (200, {}, [{"ImageType": "Primary", "Path": ours}])
         row = c.apply_art(self.conn, cfg(), self.jf, {"item": self.item, "full": {777: SET}}, 777, "", time.time())
-        self.assertEqual(c.detect_overrides(self.conn, self.jf), [])
+        self.assertEqual(c.detect_overrides(self.conn, self.jf, cfg()), [])
         (self.folder / "poster.jpg").write_bytes(b"\xff\xd8\xff the owner's own pick")
-        self.assertEqual(c.detect_overrides(self.conn, self.jf), ["The Matrix"])
+        self.assertEqual(c.detect_overrides(self.conn, self.jf, cfg()), ["The Matrix"])
         self.assertEqual(self.conn.execute("SELECT status FROM artwork WHERE id=?", (row["id"],)).fetchone()[0], "overridden")
         self.assertEqual(c.taste_profile(self.conn)["creators"], {"willtong93": -1})
         self.assertIn("already overridden", c.revert_art(self.conn, cfg(), self.jf, row["id"]).lower())  # never undoes the owner
         self.assertEqual(hashlib.sha256((self.folder / "poster.jpg").read_bytes()).hexdigest(),
                          hashlib.sha256(b"\xff\xd8\xff the owner's own pick").hexdigest())
+
+    def test_cover_changed_in_jellyfin_ui_is_noticed(self):
+        self.net.routes[("GET", "http://127.0.0.1:8096/Items/")] = (200, {}, [{"ImageType": "Primary",
+                                                                            "Path": "/config/metadata/library/ab/abcd/poster.jpg"}])
+        c.apply_art(self.conn, cfg(), self.jf, {"item": self.item, "full": {777: SET}}, 777, "", time.time())
+        self.assertEqual(c.detect_overrides(self.conn, self.jf, cfg()), ["The Matrix"])
 
     def test_owner_art_is_left_alone(self):
         (self.folder / "poster.png").write_bytes(b"\x89PNG\r\n\x1a\nowner")
@@ -261,10 +268,15 @@ class NightlyRun(unittest.TestCase):
                 return 200, {}, {"Items": movies, "TotalRecordCount": 4}
             if "IncludeItemTypes=Series&" in url and "userId" not in url:
                 return 200, {}, {"Items": series, "TotalRecordCount": 2}
+            if "IncludeItemTypes=BoxSet" in url:
+                return 200, {}, self.theirs
+            if f"ParentId={'f' * 32}" in url:
+                return 200, {}, {"Items": [{"Id": "a" * 32}, {"Id": "b" * 32}], "TotalRecordCount": 2}
             if "ParentId=" in url:
                 return 200, {}, {"Items": [], "TotalRecordCount": 0}
             return 200, {}, {"Items": [], "TotalRecordCount": 0}
         self.net.routes[("GET", f"{jf}/Items?")] = items
+        self.theirs = {"Items": [{"Id": "f" * 32, "Name": "Middle-earth"}], "TotalRecordCount": 1}
         self.net.routes[("GET", f"{jf}/Users")] = (200, {}, [{"Id": "u" * 32, "Name": "Ron", "Policy": {}}])
         self.net.routes[("POST", f"{jf}/Collections")] = lambda url, body: (200, {}, {"Id": "c" * 32})
         self.net.routes[("POST", f"{jf}/Playlists")] = (200, {}, {"Id": "e" * 32})
@@ -279,13 +291,16 @@ class NightlyRun(unittest.TestCase):
     def test_one_night(self):
         plan = {"editor_note": "A Westeros night.",
                 "shelves": [{"slug": "class-of-1999", "name": "Class of 1999", "items": ["a" * 32, "b" * 32, "c" * 32]}],
-                "franchises": [{"slug": "westeros", "name": "Westeros", "items": ["s" * 32, "k" * 32]}],
+                "franchises": [{"slug": "westeros", "name": "Westeros", "items": ["s" * 32, "k" * 32]},
+                               {"slug": "middle-earth", "name": "Middle-earth", "items": ["c" * 32, "d" * 32]},
+                               {"slug": "dup", "name": "Duplicate", "items": ["a" * 32, "b" * 32]}],
                 "picks": {"u" * 32: {"items": ["a" * 32, "b" * 32, "d" * 32]}},
                 "clear_out": [{"id": "s" * 32, "reason": "Ended, 200 GB, untouched for years."}]}
         with patch.object(c, "editor", return_value=plan) as ed, patch.object(at, "quiet", return_value=False):
             result = c.run(now=time.time())
         prompt = ed.call_args[0][0]
         self.assertIn("Game of Thrones", prompt)
+        self.assertIn("owner_collections", prompt)  # the owner's own collections are shown, never duplicated (name or titles)
         self.assertEqual((result["shelves"], result["playlists"], result["clear_out"]), (2, 1, 1))
         conn = c.db()
         self.assertEqual({r["slug"] for r in conn.execute("SELECT slug FROM shelves")}, {"class-of-1999", "franchise-westeros"})

@@ -309,6 +309,14 @@ def host_path(cfg: dict, path: str | None) -> Path | None:
     return p if inside_roots(cfg, p) else None
 
 
+def media_path(cfg: dict, p: Path) -> str:
+    """Host path -> the path Jellyfin sees (inverse of host_path)."""
+    for inner, outer in cfg["media_map"].items():
+        if str(p).startswith(outer):
+            return inner + str(p)[len(outer):]
+    return str(p)
+
+
 def inside_roots(cfg: dict, p: Path) -> bool:
     if ".." in p.parts:
         return False
@@ -620,8 +628,9 @@ def revert_art(conn, cfg: dict, jf: Jellyfin | None, art_id: int) -> str:
     return f"Reverted {row['title']} to what it had before. I'll lean away from {row['creator']}'s style."
 
 
-def detect_overrides(conn, jf: Jellyfin | None) -> list[str]:
+def detect_overrides(conn, jf: Jellyfin | None, cfg: dict | None = None) -> list[str]:
     """The feedback loop: if the owner replaced a cover we put up, learn from it (and never fight it)."""
+    cfg = cfg or config()
     found = []
     for row in conn.execute("SELECT * FROM artwork WHERE status='applied'").fetchall():
         changed = False
@@ -637,7 +646,8 @@ def detect_overrides(conn, jf: Jellyfin | None) -> list[str]:
                 imgs = jf.call("GET", f"/Items/{row['item_id']}/Images") or []
                 primary = next((i for i in imgs if i.get("ImageType") == "Primary"), None)
                 ours = [e["path"] for e in json.loads(row["files"]) if e.get("path") and Path(e["path"]).stem == "poster"]
-                if primary and ours and Path(str(primary.get("Path") or "")).name != Path(ours[0]).name:
+                # Jellyfin points at our file in place; an image uploaded in its UI lives in its metadata folder instead
+                if primary and ours and str(primary.get("Path") or "") != media_path(cfg, Path(ours[0])):
                     changed = True
             except (Refused, URLError, OSError):
                 pass
@@ -745,6 +755,11 @@ def validate(plan: dict, facts: dict, cfg: dict) -> dict:
 
 
 # ---------- shelves and playlists ----------
+
+def covered(items: list[str], theirs: list[dict]) -> bool:
+    """True when one of the owner's own collections already holds all these titles."""
+    return any(set(items) <= set(t["items"]) for t in theirs if t["items"])
+
 
 def set_collection(conn, jf: Jellyfin, slug: str, name: str, kind: str, items: list[str], blurb: str, now: float) -> str:
     row = conn.execute("SELECT * FROM shelves WHERE slug=?", (slug,)).fetchone()
@@ -946,7 +961,7 @@ def run(dry_run: bool = False, now: float | None = None) -> dict:
     jf = svc.get("jf")
     if not jf:
         raise Refused("no Jellyfin API key in /etc/home-server-devops/curator/jellyfin.token")
-    overridden = detect_overrides(conn, jf)
+    overridden = detect_overrides(conn, jf, cfg)
     lib = library(jf)
     histories = {u["Id"]: watch_history(jf, u["Id"]) for u in lib["users"]}
     owned_tmdb = {str((m.get("ProviderIds") or {}).get("Tmdb")) for m in lib["movies"]}
@@ -967,7 +982,10 @@ def run(dry_run: bool = False, now: float | None = None) -> dict:
             os.chown(p, agent.pw_uid, agent.pw_gid)
     except KeyError:
         pass
-    seeds = franchise(conn, svc.get("tmdb"), lib["movies"], now)
+    mine = {r["jf_id"] for r in conn.execute("SELECT jf_id FROM shelves")}
+    theirs = [{"name": b.get("Name"), "items": [i["Id"] for i in jf.items(ParentId=b["Id"])]}
+              for b in jf.items(Recursive="true", IncludeItemTypes="BoxSet") if b["Id"] not in mine]
+    seeds = {cid: g for cid, g in franchise(conn, svc.get("tmdb"), lib["movies"], now).items() if not covered(g["items"], theirs)}
     facts = {
         "today": time.strftime("%A %d %B %Y", time.localtime(now)),
         "library": {"movies": [brief_item(m) for m in lib["movies"]], "series": [brief_item(s) for s in lib["series"]]},
@@ -980,10 +998,14 @@ def run(dry_run: bool = False, now: float | None = None) -> dict:
         "artwork": art_facts,
         "franchise_seeds": [{"tmdb_collection": cid, "name": g["name"], "items": g["items"]} for cid, g in seeds.items()],
         "current_shelves": [dict(r) for r in conn.execute("SELECT slug, name, kind FROM shelves")],
+        "owner_collections": [{"name": t["name"], "size": len(t["items"])} for t in theirs],
         "taste": prof,
         "overridden_since_last_run": overridden,
     }
     plan = validate(editor(build_prompt(facts), desk), facts, cfg)
+    taken = {(t["name"] or "").strip().lower() for t in theirs}
+    plan["franchises"] = [f for f in plan["franchises"] if f["name"].lower() not in taken and not covered(f["items"], theirs)]
+    plan["shelves"] = [f for f in plan["shelves"] if f["name"].lower() not in taken]
     if dry_run:
         return {"plan": plan, "facts": {k: v for k, v in facts.items() if k != "library"}}
     changes = []
