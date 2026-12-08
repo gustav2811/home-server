@@ -180,10 +180,14 @@ def db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    if "created" not in {r[1] for r in conn.execute("PRAGMA table_info(shelves)")}:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(shelves)")}
+    if "created" not in cols:
         conn.execute("ALTER TABLE shelves ADD COLUMN created REAL")
         conn.execute("UPDATE shelves SET created = updated")
-        conn.commit()
+    for col in ("cover_tag", "cover_spec"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE shelves ADD COLUMN {col} TEXT")
+    conn.commit()
     return conn
 
 
@@ -641,6 +645,9 @@ def shelf_art(conn, jf: Jellyfin, jf_id: str, tmdb_collection: int) -> None:
         data, ext = download(poster)
         jf.call("POST", f"/Items/{jf_id}/Images/Primary", body=base64.b64encode(data),
                 headers={"Content-Type": "image/png" if ext == "png" else "image/webp" if ext == "webp" else "image/jpeg"})
+        tag = (jf.dto(jf_id).get("ImageTags") or {}).get("Primary")  # ours: the agent may redraw it later
+        conn.execute("UPDATE shelves SET cover_tag=?, cover_spec=? WHERE jf_id=?", (tag, json.dumps(["mediux", best["id"]]), jf_id))
+        conn.commit()
     except (Refused, URLError, OSError) as exc:
         log("shelf_art_skipped", error=str(exc)[:120])
 
@@ -966,6 +973,7 @@ class Tools:
         for b in self.jf.items(Recursive="true", IncludeItemTypes="BoxSet", Fields="Overview,ChildCount"):
             m = mine.get(b["Id"])
             out.append({"id": b["Id"], "name": b.get("Name"), "size": b.get("ChildCount"), "by": "curator" if m else "owner",
+                        "has_cover": "Primary" in (b.get("ImageTags") or {}),
                         "slug": m["slug"] if m else None, "kind": m["kind"] if m else None, "blurb": (b.get("Overview") or "")[:200]})
         return out
 
@@ -1075,7 +1083,8 @@ class Tools:
 
     def t_shelves(self):
         """shelves: the shelves and playlists you manage, and what this run has changed so far"""
-        return {"shelves": [dict(r) for r in self.conn.execute("SELECT slug, name, kind, jf_id FROM shelves")],
+        return {"shelves": [{**{k: r[k] for k in ("slug", "name", "kind", "jf_id")}, "cover": self.cover_state(dict(r))}
+                            for r in self.conn.execute("SELECT * FROM shelves")],
                 "playlists": [dict(r) for r in self.conn.execute("SELECT user_id, updated FROM playlists")],
                 "this_run": (self.state or {}).get("changes", []), "limits_left": (self.state or {}).get("left")}
 
@@ -1480,6 +1489,116 @@ class Tools:
                                 "your_score": scores.get(s["creator"]["username"], 0), "day": day})
         return out
 
+    # ----- shelf covers -----
+    def cover_state(self, row: dict) -> str:
+        """none | yours | owner-replaced (the owner put their own cover on your shelf: leave it)"""
+        try:
+            tag = (self.jf.dto(row["jf_id"]).get("ImageTags") or {}).get("Primary")
+        except Refused:
+            return "unknown"
+        if not tag:
+            return "none"
+        if row.get("cover_tag") and tag != row["cover_tag"]:
+            return "owner-replaced"
+        return "yours" if row.get("cover_tag") else "owner-replaced"
+
+    def image(self, item_id: str, kind: str = "Primary", width: int = 600) -> bytes | None:
+        st, _, data = http("GET", f"{self.jf.url}/Items/{item_id}/Images/{kind}?" + urlencode({"maxWidth": width, "quality": 85}),
+                           self.jf.h, raw=True)
+        return data if st == 200 and data else None
+
+    def render_cover(self, slug: str, template: str, accent: str, ids: str) -> tuple[dict, bytes]:
+        import shelf_covers  # needs Pillow; only the cover tools load it
+        row = self.conn.execute("SELECT * FROM shelves WHERE slug=?", (slug or "",)).fetchone()
+        if not row:
+            raise Refused("covers are only for your own shelves; the owner's collections keep theirs")
+        if template not in shelf_covers.TEMPLATES:
+            raise Refused(f"template is one of {', '.join(shelf_covers.TEMPLATES)}")
+        if accent not in shelf_covers.ACCENTS:
+            raise Refused(f"accent is one of {', '.join(shelf_covers.ACCENTS)}")
+        items = need_ids(ids, 9)
+        self.ids_exist(items)
+        blurb = ""
+        try:
+            blurb = (self.jf.dto(row["jf_id"]).get("Overview") or "")[:300]
+        except Refused:
+            pass
+        lookup = {i["Id"]: i for i in self.lib()["movies"] + self.lib()["series"]}
+        programme = [f"{lookup[i].get('Name')}" + (f"  ({lookup[i].get('ProductionYear')})" if lookup[i].get("ProductionYear") else "") for i in items]
+        if template == "mosaic":
+            data = shelf_covers.render("mosaic", row["name"], blurb, posters=[p for p in (self.image(i, "Primary", 500) for i in items) if p], accent=accent)
+        elif template == "feature":
+            data = shelf_covers.render("feature", row["name"], blurb, backdrop=self.image(items[0], "Backdrop", 1280),
+                                       programme=programme[1:], accent=accent)
+        else:
+            data = shelf_covers.render("type", row["name"], blurb, programme=programme, accent=accent)
+        return dict(row), data
+
+    def t_cover_draft(self, slug: str, template: str, accent: str, ids: str):
+        """cover-draft <slug> <mosaic|feature|type> <accent> <id,id,...>: render a cover for one of your shelves onto your desk (Read it); nothing changes. Accents: oxblood midnight forest mustard teal plum cream noir coral. mosaic uses up to 9 posters, feature the first title's backdrop, type lists the titles"""
+        if self.state is None:
+            raise Refused("no curator run is active")
+        row, data = self.render_cover(slug, template, accent, ids)
+        DESK.mkdir(parents=True, exist_ok=True)
+        path = DESK / f"cover-{slug}-{template}-{accent}.jpg"
+        path.write_bytes(data)
+        give_to_agent(path)
+        return f"OK: draft at {path} (Read it before using shelf-cover with the same arguments)"
+
+    def t_shelf_cover(self, slug: str, template: str, accent: str, ids: str):
+        """shelf-cover <slug> <mosaic|feature|type> <accent> <id,id,...>: render and put the cover on one of your shelves (draft it first)"""
+        row = self.conn.execute("SELECT * FROM shelves WHERE slug=?", (slug or "",)).fetchone()
+        if row and self.cover_state(dict(row)) == "owner-replaced":
+            taste(self.conn, "cover_override", None, 0, f"owner put their own cover on shelf {row['name']}")
+            raise Refused("the owner put their own cover on this shelf; leave it")
+        row, data = self.render_cover(slug, template, accent, ids)
+        st = self.write("shelf_writes", f"put a {template} cover on {row['name']}")
+        self.jf.call("POST", f"/Items/{row['jf_id']}/Images/Primary", body=base64.b64encode(data), headers={"Content-Type": "image/jpeg"})
+        tag = (self.jf.dto(row["jf_id"]).get("ImageTags") or {}).get("Primary")
+        self.conn.execute("UPDATE shelves SET cover_tag=?, cover_spec=? WHERE slug=?", (tag, json.dumps([template, accent, ids]), slug))
+        self.conn.commit()
+        change(st, f"Shelf cover: {row['name']} ({template}, {accent})")
+        return f"OK: {row['name']} has a {template} cover"
+
+    # ----- what actually got watched (Playback Reporting plugin) -----
+    def playback(self, sql: str) -> list[list]:
+        st, _, data = http("POST", f"{self.jf.url}/user_usage_stats/submit_custom_query", self.jf.h,
+                           {"CustomQueryString": sql, "ReplaceUserId": True})
+        if st == 404:
+            raise Refused("the Playback Reporting plugin is not installed")
+        ok(st, "Playback Reporting")
+        return (data or {}).get("results") or []
+
+    def t_watch_log(self, days: str = "14", user_id: str = ""):
+        """watch-log [days] [userId]: every play in the last days (default 14): who, what, how long, on which device. Recorded since 2026-12-08"""
+        n = min(need_int(days, "days"), 365)
+        who = f"AND UserId = '{need_id(user_id, 'user')}'" if user_id else ""
+        rows = self.playback(f"SELECT UserId, ItemType, ItemName, COUNT(*), SUM(PlayDuration), MAX(DateCreated), "
+                             f"GROUP_CONCAT(DISTINCT DeviceName) FROM PlaybackActivity WHERE DateCreated >= datetime('now', '-{n} days') "
+                             f"{who} GROUP BY UserId, ItemId ORDER BY MAX(DateCreated) DESC LIMIT 300")
+        return [{"viewer": r[0], "type": r[1], "title": r[2], "plays": int(r[3] or 0), "minutes": round(int(r[4] or 0) / 60),
+                 "last": (r[5] or "")[:16], "devices": r[6]} for r in rows] or "no plays recorded in that window yet"
+
+    def t_habits(self, days: str = "60"):
+        """habits [days]: per viewer, when they watch (hour, weekday or weekend), how long a sitting lasts, films or series, and on what"""
+        n = min(need_int(days, "days"), 365)
+        rows = self.playback(f"SELECT UserId, strftime('%H', DateCreated), strftime('%w', DateCreated), ItemType, PlayDuration, ClientName "
+                             f"FROM PlaybackActivity WHERE DateCreated >= datetime('now', '-{n} days') LIMIT 20000")
+        out = {}
+        for who, hour, wday, kind, secs, client in rows:
+            v = out.setdefault(who, {"plays": 0, "minutes": 0, "evening_7_to_11": 0, "late_after_11": 0, "daytime": 0, "weekend": 0,
+                                     "movies": 0, "episodes": 0, "clients": {}})
+            v["plays"] += 1
+            v["minutes"] += round(int(secs or 0) / 60)
+            h = int(hour or 0)
+            v["evening_7_to_11" if 19 <= h < 23 else "late_after_11" if h >= 23 or h < 5 else "daytime"] += 1
+            v["weekend"] += 1 if wday in ("0", "6") else 0
+            v["movies" if kind == "Movie" else "episodes"] += 1
+            v["clients"][client] = v["clients"].get(client, 0) + 1
+        for v in out.values():
+            v["avg_sitting_min"] = round(v["minutes"] / v["plays"]) if v["plays"] else 0
+        return out or "no plays recorded in that window yet"
+
     # ----- write tools -----
     def t_shelf(self, slug: str, name: str, blurb: str, ids: str, tmdb_collection: str = ""):
         """shelf <slug> <name> <blurb> <id,id,...> [tmdbCollectionId]: create or update one of YOUR shelves (exact membership)"""
@@ -1663,7 +1782,7 @@ def tool_names() -> dict[str, callable]:
 
 
 WRITE_TOOLS = {"shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
-               "propose-clear-out", "propose-request", "taste-notes", "note"}
+               "propose-clear-out", "propose-request", "taste-notes", "note", "shelf-cover"}
 
 
 def tool_main(argv: list[str]) -> int:
