@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py attention.py curator.py
+python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py attention.py curator.py curate
 python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
@@ -30,6 +30,10 @@ install -d -m 0755 -o root -g root /opt/home-server-devops/hooks
 install -m 0755 -o root -g root elevation_hook.py /opt/home-server-devops/hooks/elevation_hook.py
 install -m 0644 -o root -g root agent-settings.json /opt/home-server-devops/agent-settings.json
 install -m 0755 -o root -g root curator.py /opt/home-server-devops/bin/curator.py
+install -m 0755 -o root -g root curate /opt/home-server-devops/bin/curate
+visudo -cf 91-home-server-curator
+install -m 0440 -o root -g root 91-home-server-curator /etc/sudoers.d/91-home-server-curator
+visudo -c >/dev/null
 install -m 0644 -o root -g root CURATOR.md /opt/home-server-devops/CURATOR.md
 [[ -f /etc/home-server-devops/curator.json ]] || install -m 0644 -o root -g root curator.json.example /etc/home-server-devops/curator.json
 install -m 0755 -o root -g root chat_root.py /opt/home-server-devops/bin/chat_root.py

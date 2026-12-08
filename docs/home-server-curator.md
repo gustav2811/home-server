@@ -1,6 +1,6 @@
 # The curator: Jellyfin programming by Marvin
 
-Status: **built 2026-12-08, not yet deployed.** Code in `ops/home-server/devops-agent/` (`curator.py`, `CURATOR.md`, `home-server-curator*.{service,timer}`), tests in `test_curator.py`.
+Status: **built 2026-12-08, not yet deployed.** Code in `ops/home-server/devops-agent/` (`curator.py`, `curate`, `CURATOR.md`, `91-home-server-curator`, `home-server-curator*.{service,timer}`), tests in `test_curator.py`.
 
 ## What it does
 Every night at 00:30 the curator programmes the Jellyfin library like a repertory cinema and a film magazine:
@@ -26,12 +26,22 @@ The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` a
 - The editor writes short taste notes each night from all of the above.
 
 ## How it is built
-- `curator.py` (root, a timer) gathers facts from Jellyfin, Sonarr, TMDB and the public Mediux API and does every write. The Arr API keys are read from their own `config.xml` at run time; nothing is copied.
-- The **editor** is one Claude run (Opus, as the unprivileged `home-server-curator` user) with only the **Read** tool, limited to a desk folder of Mediux preview images. It gets the library digest and taste profile, and answers with one JSON plan. `validate()` drops every ID that is not in the digest, enforces the caps, and keeps watched films out of picks. Titles, overviews and Mediux set names are untrusted data; the brief (`CURATOR.md`) says so, and the validator makes it matter less.
-- **Deletion and requests never happen in a run.** A run only creates proposals. A Slack button goes gateway → inbox → `chat_root.py` → `curator.decide()`, the same owner-checked path as Marvin's other buttons. Before deleting, it re-reads the series from Sonarr and refuses if its ID or path changed. Proposals expire after 14 days, and a second tap does nothing.
-- Deletion is `DELETE /api/v3/series/{id}?deleteFiles=true&addImportListExclusion=true`, so Sonarr removes the files and will not fetch the series again.
-- Covers are written atomically, owned by the media owner, and only inside `/srv/home-storage/household/{movies,series}/Library`. Any older file of the same name is moved to `/var/lib/home-server-curator/art-backups/` first, so **Revert** can restore it.
-- Mediux etiquette (their API rules): ETag revalidation for every call, no polling, back off on 429/503, the creator named on every card.
+The curator is an **agent loop**, built like Marvin. Rules are enforced in the tool, not by limiting what the agent is shown.
+- `curator.py run` (root, timer or your feedback) opens a run: it records the run's limits in `run.json`, clears a desk folder, and starts Claude (Opus) as the unprivileged `home-server-curator` user with `CURATOR.md` as its runbook.
+- The agent has two tools: **Bash**, limited to `sudo -n /opt/home-server-devops/bin/curate <tool>` (sudoers `91-home-server-curator`), and **Read**, limited to its desk, where `curate preview` puts Mediux posters and backdrops for it to look at.
+- **Read tools**: `library`, `item`, `collections` (yours and its own), `collection`, `viewers`, `history`, `trending`, `franchise` (TMDB parts and which we own), `sets`, `preview`, `taste`, `clear-out-candidates`, `shelves`. Their output is marked untrusted.
+- **Write tools**, each validated and capped per run in `curate`:
+  - `shelf` / `retire`: its own shelves only.
+  - `collection-add` / `collection-remove` / `rename`: any collection, yours included, at most 10 edits a run. Each one is reported in the morning card, and it can never delete yours.
+  - `playlist`: a viewer's Picked for You.
+  - `art`: covers. Refused on your covers and on any it was told to leave.
+  - `propose-clear-out` / `propose-request`: send a card to you; they never act.
+  - `taste-notes`, `note`.
+
+  Outside a run, every write is refused. In a dry run, every write is refused and recorded as "would".
+- **Deletion and requests happen only on your tap.** A Slack button goes gateway → inbox → `chat_root.py` → `curator.decide()`, the same owner-checked path as Marvin's other buttons. Before deleting, it re-reads the series from Sonarr and refuses if its ID or path changed. Proposals expire after 14 days, and a second tap does nothing. Deletion is `DELETE /api/v3/series/{id}?deleteFiles=true&addImportListExclusion=true`.
+- Covers are written atomically, owned by the media owner, and only inside `/srv/home-storage/household/{movies,series}/Library`. An older file of the same name is moved to `/var/lib/home-server-curator/art-backups/` first, so **Revert** can restore it.
+- The Arr API keys are read from their own `config.xml` at run time; nothing is copied. Mediux etiquette: ETag revalidation, no polling, back off on 429/503, the creator named on every card.
 
 ## Setup (once)
 1. **Jellyfin API key**: Dashboard → API Keys → **+**, name it `curator`. On the server:
@@ -51,6 +61,7 @@ The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` a
 | --- | --- |
 | What it manages | `sudo -n /usr/bin/python3 /opt/home-server-devops/bin/curator.py status` |
 | Run now | `sudo -n systemctl start home-server-curator.service` |
+| Try a tool | `sudo -n /opt/home-server-devops/bin/curate help` (reads work any time; writes only inside a run) |
 | Log | `/var/log/home-server-devops/curator.log`, `journalctl -u home-server-curator` |
 | Pause | `sudo -n systemctl disable --now home-server-curator.timer home-server-curator-post.timer` |
 | Tune | `/etc/home-server-devops/curator.json` (caps, idle days, playlist name, Radarr root and profile) |
