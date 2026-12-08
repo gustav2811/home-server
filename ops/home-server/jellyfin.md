@@ -26,10 +26,60 @@ up to 60 seconds for the LAN address before starting Compose.
 | Shows mount | `/srv/home-storage/household/series` → `/media/series`, read-only |
 | Transcoding | Intel VA-API on `/dev/dri/renderD128`, with host render group 991 passed to the container; a forced Safari transcode produced frames with the hardware encoder |
 
-The container runs as UID/GID 1000 and uses `restart: unless-stopped`.
+The container runs as the dedicated `jellyfin` user (UID/GID 1500, see Hardening below) and is started by `jellyfin.service`.
 Jellyfin uses local user accounts. Tailscale controls access to the private
 HTTPS endpoint. Each viewer can have a separate non-admin account with access
 to Movies and Shows and independent watch history and subtitle preferences.
+
+## Hardening (2026-12-08)
+
+Prerequisites for later public exposure; nothing is public, no router forward.
+Rollback directory on the Lenovo: `/var/backups/jellyfin-hardening.V8pFhj1J`
+(`compose.yaml`, `jellyfin.service`, `network.xml` and a stopped-service
+`config.tar`).
+
+1. **Network config** (`/var/lib/jellyfin/config/config/network.xml`).
+   `LocalNetworkSubnets` = `192.168.10.0/24`, `100.64.0.0/10`, `172.21.0.0/16`
+   (media-arr, where Seerr lives) and `172.20.0.1/32`. `KnownProxies` =
+   `127.0.0.1`, `172.20.0.1`. Docker NATs everything that comes in through the
+   loopback binding or through the host's own address (Tailscale Serve, Seerr)
+   to the bridge gateway `172.20.0.1`, so that address must be trusted as a
+   proxy (Jellyfin then uses `X-Forwarded-For`, e.g. the tailnet client address)
+   and counts as local when no header is present. Before this, an empty list made
+   every private range look local. `EnableRemoteAccess` stays `false`; it flips at
+   go-live. **Go-live caveat:** a public reverse proxy on the host must set
+   `X-Forwarded-For`, otherwise its traffic looks local. The admin account's
+   per-user "allow remote access" must be off (done in the dashboard, see PR).
+2. **Dedicated user.** [sysusers file](jellyfin/home-server-jellyfin.sysusers.conf)
+   installed as `/etc/sysusers.d/home-server-jellyfin.conf` creates `jellyfin`
+   (1500:1500). `config` and `cache` were `chown -R` to it; compose uses
+   `user: "1500:1500"` with `group_add: ["991"]` for the render node. Media
+   stays `gustav:gustav 755`, mounted read-only and readable.
+3. **Lockdown.** `cap_drop: [ALL]` and `no-new-privileges:true`
+   (verified: `CapEff` 0, `NoNewPrivs` 1; a VA-API `h264_vaapi` transcode inside
+   the container still succeeds).
+4. **Egress block.** `jellyfin_default` is pinned to `172.20.0.0/16`.
+   [jellyfin-egress.nft](nftables/jellyfin-egress.nft), loaded by
+   [jellyfin-egress-firewall.service](systemd/jellyfin-egress-firewall.service)
+   (installed to `/etc/nftables.d/` and `/etc/systemd/system/`, enabled; ordered
+   before Docker) hooks `forward` at priority -10, ahead of Docker's rules, so it
+   survives Docker restarts and reboots. It accepts established/related and the
+   container's own subnet, then drops new connections to `192.168.10.0/24`,
+   `10.0.0.0/8`, `172.16.0.0/12`, `100.64.0.0/10` and `169.254.0.0/16`. Internet
+   egress is open. Verified from inside the container: router `192.168.10.1`
+   times out, TMDB responds, Docker DNS resolves, media reads work. Container
+   to host-own-address traffic is INPUT and is not covered by this table.
+
+Verified live: LAN, loopback and tailnet `/health` return 200; Seerr's server-side
+request to `http://192.168.10.78:8096` succeeds; Jellyfin log shows no
+`RejectDueToRemoteAccessDisabled` for it.
+
+Rollback: stop `jellyfin.service`; `systemctl disable --now
+jellyfin-egress-firewall.service` and remove its unit and nft file; restore
+`compose.yaml` and `network.xml` from the rollback directory (or untar
+`config.tar` over `/var/lib/jellyfin` for a full state restore, then
+`chown -R 1000:1000` if also reverting the user); reload systemd and start
+the service. The `jellyfin` user can stay.
 
 ## Libraries and artwork
 

@@ -1,0 +1,11 @@
+# Jellyfin container egress block. Pinned subnet: jellyfin_default = 172.20.0.0/16.
+# Runs in the forward hook ahead of Docker's own rules (priority 0), so it
+# survives Docker restarts. Internet egress stays allowed.
+table inet jellyfin_egress {
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    ip saddr 172.20.0.0/16 ct state established,related counter accept
+    ip saddr 172.20.0.0/16 ip daddr 172.20.0.0/16 counter accept
+    ip saddr 172.20.0.0/16 ip daddr { 192.168.10.0/24, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16 } counter drop
+  }
+}
