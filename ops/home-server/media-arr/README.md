@@ -203,19 +203,22 @@ Proton VPN. The Web UI stays on loopback, published by `gluetun`.
 
 The client keeps qBittorrent's queue, with a larger active set than the
 factory defaults (3 downloads, 3 uploads, 5 torrents, slow torrents counting
-against the cap). The deployed policy is 5 downloads, 25 uploads and 30
-active torrents, and slow torrents do not consume a slot. A torrent below
+against the cap). The deployed policy (8 December) is 8 downloads, 10 uploads
+and **no combined cap**, and slow torrents do not consume a slot. Seeding can
+therefore never block a download: before this, a combined cap of 30 filled up
+with seeders and new grabs sat at "queued" with 0%. A torrent below
 2 KiB/s drops out of the active count after 60 seconds, so a dead swarm
 cannot pin the queue. [connect-qbittorrent.py](connect-qbittorrent.py)
 writes and checks these preferences. Re-run it with `--apply` after a
 recreate.
 
-Speed is capped at 7 MiB/s down and 3 MiB/s up. A 14 November sample showed
+Speed is capped at 15 MiB/s down and 5 MiB/s up (about 42 Mbit/s, which also
+leaves the upstream free for family streams from tv.klingbiel.org). A 14 November sample showed
 that downloads at 4-10 MB/s pushed gateway latency to 30-140 ms and stretched
 connects to Healthchecks to 2-5 s, which made the host monitors miss pings. The
 same script sets these limits. Raise them only after watching latency.
 
-Seeding stops at ratio 2 or 72 hours, whichever comes first. The action is
+Seeding stops at ratio 1 or 72 hours, whichever comes first. The action is
 stop, not remove, so imported files and the Arr history are untouched. Imports
 are hardlinks, so a stopped torrent uses no extra disk. Before this limit,
 42 torrents seeded forever and uploaded 328 GiB in four days.
@@ -257,7 +260,9 @@ Prowlarr runs LimeTorrents, The Pirate Bay, YTS (movies), and EZTV (TV) plus 133
 EZTV and 1337x sit behind Cloudflare, so they carry the `flaresolverr` tag and
 Prowlarr and the `flaresolverr` container both run inside the `gluetun`
 namespace, because Cloudflare ties its clearance cookie to the client address. Nyaa.si is disabled: 257 queries,
-no grabs. Prowlarr analytics are off. Prowlarr's app sync is add-only, so after adding
+no grabs. The altHUB Usenet indexer is disabled in Prowlarr, and RSS and both
+searches are off for it in Radarr and Sonarr. There is no Usenet download client,
+so its grabs sat in the queue as "download client unavailable" (8 Dec). Prowlarr analytics are off. Prowlarr's app sync is add-only, so after adding
 an indexer re-run `connect-qbittorrent.py --apply` to enforce 3 minimum seeders.
 
 Sonarr and Radarr wait 45 minutes before grabbing a torrent, so better-seeded

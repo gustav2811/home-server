@@ -252,7 +252,11 @@ Branding → login disclaimer, a form to `/sso/OID/start/cloudflare`.
 `http://seerr:5055` over `jellyfin_seerr` (internal Docker network, no gateway,
 172.29.0.0/24; only Jellyfin and Seerr are on it). Seerr stays tailnet-only.
 Seerr defaults: request + auto-approve + issues, quota 10 movies and 6 seasons
-per 7 days. Jellyfin Enhanced auto-imports new Jellyfin users into Seerr.
+per 7 days. Jellyfin Enhanced auto-imports new Jellyfin users into Seerr. Its "view in Seerr"
+link is off (Seerr is tailnet-only, so it would be a dead link for family).
+Seerr sends Radarr and Sonarr the `1080p Starter` profile. Request
+notifications are deferred until the Telegram move (ntfy stays for critical
+alerts only).
 
 ### Runbook
 
