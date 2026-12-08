@@ -1,11 +1,7 @@
-"""Marvin phase A: websocket client, Socket Mode envelopes, buttons, cards, escaping, Home tab."""
-import base64
-import hashlib
+"""Marvin in Telegram: rendering cards to HTML, buttons, the confirm step, edits in place, the pinned dashboard."""
 import json
 import os
-import socket
 import sys
-import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -15,171 +11,109 @@ import testenv  # noqa: E402,F401  (must come before the modules under test)
 import cards  # noqa: E402
 import chat_gateway as gw  # noqa: E402
 import chat_root as cr  # noqa: E402
-import slack_socket as ss  # noqa: E402
-
-OWNER = "U0OWNER01"
-DM = "D0BOTDM01"
-
-
-def server_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes:
-    n = len(payload)
-    head = bytes([(0x80 if fin else 0) | opcode])
-    head += bytes([n]) if n < 126 else bytes([126]) + n.to_bytes(2, "big")
-    return head + payload
-
-
-def decode_client_frame(sock: socket.socket) -> tuple[int, bytes]:
-    b1, b2 = sock.recv(2, socket.MSG_WAITALL)
-    n = b2 & 0x7F
-    if n == 126:
-        n = int.from_bytes(sock.recv(2, socket.MSG_WAITALL), "big")
-    mask = sock.recv(4, socket.MSG_WAITALL)
-    data = sock.recv(n, socket.MSG_WAITALL) if n else b""
-    return b1 & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
-
-
-class WebSocketFrames(unittest.TestCase):
-    def setUp(self):
-        self.client, self.server = socket.socketpair()
-        self.ws = ss.WebSocket(self.client)
-
-    def tearDown(self):
-        self.client.close()
-        self.server.close()
-
-    def test_client_frames_are_masked_and_decodable(self):
-        self.ws.send_text("x" * 300)  # extended 16-bit length
-        op, data = decode_client_frame(self.server)
-        self.assertEqual((op, data), (0x1, b"x" * 300))
-        raw = ss.WebSocket.encode(0x1, b"hi", mask=b"\x01\x02\x03\x04")
-        self.assertEqual(raw[1] & 0x80, 0x80)
-
-    def test_fragments_ping_and_close(self):
-        self.server.sendall(server_frame(0x9, b"p") + server_frame(0x1, b'{"a":', fin=False) + server_frame(0x0, b"1}"))
-        self.assertEqual(self.ws.recv_text(), '{"a":1}')
-        self.assertEqual(decode_client_frame(self.server), (0xA, b"p"))  # pong echoes the ping payload
-        self.server.sendall(server_frame(0x8, b""))
-        with self.assertRaises(ss.Closed):
-            self.ws.recv_text()
-
-    def test_handshake_checks_accept_key(self):
-        def serve(good: bool):
-            req = self.server.recv(4096).decode()
-            key = next(line.split(": ")[1] for line in req.split("\r\n") if line.lower().startswith("sec-websocket-key"))
-            acc = base64.b64encode(hashlib.sha1(key.encode() + ss.GUID).digest()).decode() if good else "wrong"
-            self.server.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {acc}\r\n\r\n".encode()
-                                + server_frame(0x1, b"hello"))
-        t = threading.Thread(target=serve, args=(True,))
-        t.start()
-        self.ws._handshake("wss-primary.slack.com", "/link/?ticket=x")
-        t.join()
-        self.assertEqual(self.ws.recv_text(), "hello")  # bytes after the headers are kept
-
-    def test_bad_accept_refused(self):
-        def serve():
-            self.server.recv(4096)
-            self.server.sendall(b"HTTP/1.1 101 OK\r\nSec-WebSocket-Accept: nope\r\n\r\n")
-        t = threading.Thread(target=serve)
-        t.start()
-        with self.assertRaises(ss.Closed):
-            self.ws._handshake("wss-primary.slack.com", "/")
-        t.join()
-
-    def test_refuses_non_slack_urls(self):
-        for url in ("ws://wss-primary.slack.com/x", "wss://evil.example/x", "wss://slack.com.evil.example/x"):
-            with self.assertRaises(ValueError):
-                ss.WebSocket.connect(url)
-
-
-class Escaping(unittest.TestCase):
-    def test_mrkdwn_escaped_everywhere_plain_untouched(self):
-        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "<!channel> & <http://x|y>"},
-                   "fields": [{"type": "mrkdwn", "text": "<@U1>"}]},
-                  {"type": "header", "text": {"type": "plain_text", "text": "<keep>"}}]
-        out = gw.escape_blocks(blocks)
-        self.assertEqual(out[0]["text"]["text"], "&lt;!channel&gt; &amp; &lt;http://x|y&gt;")
-        self.assertEqual(out[0]["fields"][0]["text"], "&lt;@U1&gt;")
-        self.assertEqual(out[1]["text"]["text"], "<keep>")
-
-    def test_markdown_links_defanged_except_own_host(self):
-        text = "see [your bank](https://evil.example/login) or [approve](https://home.ts.net:8460/approve/x)"
-        out = gw.escape_blocks([{"type": "markdown", "text": text}], "home.ts.net:8460")[0]["text"]
-        self.assertIn("your bank (https://evil.example/login)", out)
-        self.assertIn("[approve](https://home.ts.net:8460/approve/x)", out)
-
-
-def make_gateway(msg_map=None):
-    g = gw.Gateway.__new__(gw.Gateway)
-    g.owner_user, g.channel, g.allowed_host = OWNER, DM, None
-    g.lock, g.rate = threading.Lock(), gw.RateLimit(20)
-    g.msg_map, g.key_map, g.seen_events = dict(msg_map or {}), {}, []
-    g.last_top, g.seen_replies = f"{time.time() - 60:.6f}", {}
-    calls = []
-    g.slack = type("S", (), {"call": lambda self, m, **p: calls.append((m, p)) or {"ts": f"1800000000.{len(calls):06d}"}})()
-    return g, calls
+from fakegram import OWNER, STRANGER, FakeBot, gateway, tap, drain  # noqa: E402
 
 
 def inbox():
-    out = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir())]
-    for p in (cr.SPOOL / "inbox").iterdir():
-        p.unlink()
-    return out
+    return drain(cr.SPOOL / "inbox")
 
 
-def msg_event(text="status", user=OWNER, **extra):
-    return {"type": "events_api", "envelope_id": "e1",
-            "payload": {"event_id": extra.pop("event_id", os.urandom(4).hex()),
-                        "event": {"type": "message", "channel": DM, "user": user, "text": text, "ts": f"{time.time():.6f}", **extra}}}
+class Rendering(unittest.TestCase):
+    def test_everything_escaped_formatting_kept(self):
+        r = gw.render([{"type": "header", "text": {"type": "plain_text", "text": "<b>hi</b>"}},
+                       {"type": "section", "text": {"type": "mrkdwn", "text": "*Why:* <script> & jellyfin_unavailable _quiet_"},
+                        "fields": [{"type": "mrkdwn", "text": "`docker ps`"}]},
+                       {"type": "section", "text": {"type": "mrkdwn", "text": cards.code("rm -rf <x> ``` *not bold*")}},
+                       {"type": "context", "elements": [{"type": "mrkdwn", "text": "#a7f3 · 10:00"}]}], "fb", None)
+        text, mode = gw.body(r)
+        self.assertEqual(mode, "HTML")
+        self.assertIn("<b>&lt;b&gt;hi&lt;/b&gt;</b>", text)
+        self.assertIn("<b>Why:</b> &lt;script&gt; &amp; jellyfin_unavailable <i>quiet</i>", text)  # snake_case stays as is
+        self.assertIn("<code>docker ps</code>", text)
+        self.assertIn("<pre>rm -rf &lt;x&gt; ˋˋˋ *not bold*</pre>", text)  # nothing is formatted inside code
+        self.assertIn("<i>#a7f3 · 10:00</i>", text)
+
+    def test_model_links_defanged_except_own_host(self):
+        text = ("see [your bank](https://evil.example/login) or [approve](https://home.ts.net:8460/approve/x?a=1&b=2)\n"
+                "## Plan\n- **restart** sabnzbd\n<a href='https://evil.example'>x</a>")
+        out = gw.markdown(text, "home.ts.net:8460")
+        self.assertIn("your bank (https://evil.example/login)", out)
+        self.assertIn('<a href="https://home.ts.net:8460/approve/x?a=1&amp;b=2">approve</a>', out)
+        self.assertIn("<b>Plan</b>", out)
+        self.assertIn("• <b>restart</b> sabnzbd", out)
+        self.assertIn("&lt;a href=", out)  # raw HTML from the model is text
+        self.assertNotIn("<a href='https://evil", out)
+        lookalike = gw.markdown("[x](https://home.ts.net:8460.evil.example/x)", "home.ts.net:8460")
+        self.assertNotIn("<a ", lookalike)  # only our host followed by "/" counts
+
+    def test_buttons_become_a_keyboard(self):
+        _, blocks = cards.root_request_card("systemctl restart docker", "wedged", "https://h.ts.net/approve/t", time.time() + 900, "a7f3")
+        r = gw.render(blocks, "", None)
+        self.assertEqual(r.rows, [[{"text": "Approve with Face ID", "url": "https://h.ts.net/approve/t"},
+                                   {"text": "Deny", "callback_data": "deny|a7f3"}]])
+        _, blocks = cards.report_card("RESOLVED", "x", "ok", "none", "a7f3", "alert", running=True)
+        rows = gw.render(blocks, "", None).rows
+        self.assertEqual([[b["callback_data"] for b in row] for row in rows],
+                         [["details|a7f3", "stop", "snooze|1h"], ["feedback_up|up:a7f3", "feedback_down|down:a7f3"]])
+        data = [b["callback_data"] for row in rows for b in row]
+        self.assertTrue(all(len(x.encode()) <= 64 for x in data))
+
+    def test_too_long_goes_plain_and_trimmed(self):
+        r = gw.render([{"type": "markdown", "text": "**x** " * 2000}], "", None)
+        text, mode = gw.body(r)
+        self.assertIsNone(mode)
+        self.assertLessEqual(len(text), gw.MAX_TEXT)
+        self.assertNotIn("<b>", text)
 
 
-class Envelopes(unittest.TestCase):
+class Buttons(unittest.TestCase):
     def setUp(self):
         inbox()
 
-    def test_owner_message_once_strangers_and_bots_dropped(self):
-        g, _ = make_gateway()
-        g.on_envelope(msg_event("status", event_id="ev1"), time.time())
-        g.on_envelope(msg_event("status", event_id="ev1"), time.time())  # redelivery
-        g.on_envelope(msg_event("pause", user="U0STRANGER"), time.time())
-        g.on_envelope(msg_event("pause", bot_id="B1"), time.time())
-        g.on_envelope(msg_event("pause", channel="C0OTHER"), time.time())
-        self.assertEqual([(r["cmd"], r["thread"]) for r in inbox()], [("status", None)])
-
-    def test_thread_reply_carries_notification(self):
-        g, _ = make_gateway({"1800000000.000005": "beef"})
-        g.on_envelope(msg_event("why?", thread_ts="1800000000.000005"), time.time())
-        r = inbox()[0]
-        self.assertEqual((r["cmd"], r["arg"], r["thread"], r["notif"]), ("message", "why?", "1800000000.000005", "beef"))
-
-    def test_home_opened(self):
-        g, _ = make_gateway()
-        g.on_envelope({"type": "events_api", "payload": {"event_id": "h1", "event": {"type": "app_home_opened", "user": OWNER, "tab": "home"}}}, time.time())
-        g.on_envelope({"type": "events_api", "payload": {"event_id": "h2", "event": {"type": "app_home_opened", "user": "U0X", "tab": "home"}}}, time.time())
-        self.assertEqual([r["cmd"] for r in inbox()], ["home"])
-
-    def test_buttons(self):
-        g, _ = make_gateway({"1800000000.000007": "cafe"})
-
-        def click(action_id, value=None, user=OWNER):
-            act = {"action_id": action_id, **({"value": value} if value else {})}
-            g.on_envelope({"type": "interactive", "payload": {"type": "block_actions", "user": {"id": user},
-                                                              "container": {"type": "message", "message_ts": "1800000000.000007"},
-                                                              "actions": [act]}}, time.time())
-        click("details", "cafe")
-        click("details", "../x")          # bad value: details of the latest, never a path
-        click("deny", "cafe")
-        click("approve_link")             # link button: opens the page, nothing to do here
-        click("rm_rf", "x")               # unknown action
-        click("revoke", user="U0STRANGER")
+    def test_taps_become_validated_commands(self):
+        g = gateway()
+        g.msg_map["marvin:107"] = "cafe"
+        for data in ("details|cafe", "details|../x", "deny|cafe", "rm_rf|x", "snooze_morning|morning", "feedback_down|evil", "home"):
+            g.on_update("marvin", {"callback_query": tap(data, mid=107)}, time.time())
+        g.on_update("marvin", {"callback_query": tap("revoke", uid=STRANGER)}, time.time())
+        g.on_update("marvin", {"callback_query": tap("revoke", chat=STRANGER)}, time.time())  # a message not in the owner's chat
         got = [(r["cmd"], r["arg"], r["thread"], r["notif"]) for r in inbox()]
-        self.assertEqual(got, [("details", "cafe", "1800000000.000007", "cafe"), ("details", "", "1800000000.000007", "cafe"),
-                               ("deny", "", "1800000000.000007", "cafe")])
+        self.assertEqual(got, [("details", "cafe", "107", "cafe"), ("deny", "", "107", "cafe"), ("snooze", "morning", "107", "cafe"),
+                               ("home", "", "107", "cafe")])
+        answered = [m for m in g.bots["marvin"].methods() if m == "answerCallbackQuery"]
+        self.assertEqual(len(answered), 8)  # every owner tap is answered, so the button stops spinning; the stranger's is not
+        toasts = [p["text"] for m, p in g.bots["marvin"].calls if m == "answerCallbackQuery"]
+        self.assertEqual(toasts.count("That button no longer works."), 4)  # ../x, rm_rf, evil feedback, wrong chat
 
-    def test_slash_command(self):
-        g, _ = make_gateway()
-        g.on_envelope({"type": "slash_commands", "payload": {"user_id": OWNER, "text": "status"}}, time.time())
-        g.on_envelope({"type": "slash_commands", "payload": {"user_id": "U0X", "text": "pause"}}, time.time())
-        self.assertEqual([r["cmd"] for r in inbox()], ["status"])
+    def test_feedback_thanked_on_the_button(self):
+        g = gateway()
+        g.on_update("marvin", {"callback_query": tap("feedback_up|up:beef")}, time.time())
+        self.assertEqual([(r["cmd"], r["arg"]) for r in inbox()], [("feedback", "up:beef")])
+        toast = [p for m, p in g.bots["marvin"].calls if m == "answerCallbackQuery"][0]
+        self.assertIn("Thanks", toast["text"])
+
+    def test_destructive_button_asks_first(self):
+        """Delete files carries a confirm: the first tap only asks; the answer's own button does it."""
+        bot = FakeBot()
+        g = gateway(curator=bot)
+        _, blocks = cards.curator_clear_out_card(12, {"title": "Containment", "size_gb": 40.0, "ended": True, "idle_days": 300,
+                                                      "watchers": 0, "reason": "ended"})
+        g.send("curator", "🧹 Clear out Containment?", blocks=blocks, key="cur-12")
+        first = bot.sent()[0]["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(first["callback_data"], "?cur_delete_12|12")
+        g.on_update("curator", {"callback_query": tap(first["callback_data"], mid=101)}, time.time())
+        self.assertEqual(inbox(), [])  # nothing deleted yet
+        question = bot.sent()[1]
+        self.assertIn("permanently deletes Containment", question["text"])
+        self.assertEqual(question["reply_parameters"]["message_id"], 101)
+        yes, cancel = question["reply_markup"]["inline_keyboard"][0]
+        self.assertEqual((yes["text"], yes["callback_data"], cancel["callback_data"]), ("Delete", "cur_delete_12|12", "cancel"))
+        g.on_update("curator", {"callback_query": tap(cancel["callback_data"], mid=102)}, time.time())
+        self.assertEqual(inbox(), [])
+        g.on_update("curator", {"callback_query": tap(yes["callback_data"], mid=102)}, time.time())
+        r = inbox()
+        self.assertEqual([(x["cmd"], x["arg"], x["agent"]) for x in r], [("curator", "delete:12", "curator")])
+        self.assertIn("editMessageReplyMarkup", bot.methods())  # the question's buttons are gone afterwards
 
 
 class Sending(unittest.TestCase):
@@ -187,41 +121,69 @@ class Sending(unittest.TestCase):
         for p in (cr.SPOOL / "outbox").iterdir():
             p.unlink()
 
-    def test_blocks_escaped_and_update_in_place(self):
-        g, calls = make_gateway()
-        g._save = lambda *a: None
-        text, blocks = cards.exec_card("echo <!channel>")
-        g.send(text, blocks=blocks, key="k1")
-        text, blocks = cards.exec_card("echo <!channel>", 0)
-        g.send(text, blocks=blocks, update_key="k1")
-        (m1, p1), (m2, p2) = calls
-        self.assertEqual((m1, m2), ("chat.postMessage", "chat.update"))
-        self.assertEqual(p2["ts"], "1800000000.000001")
-        self.assertNotIn("<!channel>", p1["blocks"])
+    def test_update_in_place_and_progress_becomes_notification(self):
+        g = gateway()
+        text, blocks = cards.exec_card("echo <hi>")
+        g.send("marvin", text, blocks=blocks, key="k1")
+        text, blocks = cards.exec_card("echo <hi>", 0)
+        g.send("marvin", text, blocks=blocks, update_key="k1", notif="beef")
+        (m1, p1), (m2, p2) = g.bots["marvin"].calls
+        self.assertEqual((m1, m2), ("sendMessage", "editMessageText"))
+        self.assertEqual(p2["message_id"], 101)
+        self.assertNotIn("<hi>", p1["text"])
+        self.assertEqual(p2["reply_markup"], {"inline_keyboard": []})  # Revoke root goes once the command is done
+        self.assertEqual(g.msg_map["marvin:101"], "beef")
 
-    def test_home_item_published(self):
-        g, calls = make_gateway()
-        cr.queue_message("Home updated", item_type="home", view=cards.home_view(["stage 2"], None, [], [], False))
+    def test_failed_edit_sends_a_new_message(self):
+        g = gateway(FakeBot(fail={"editMessageText": "Bad Request: message to edit not found"}))
+        g.key_map["k1"] = "marvin:55"
+        g.send("marvin", "done", update_key="k1")
+        self.assertEqual(g.bots["marvin"].methods(), ["editMessageText", "sendMessage"])
+
+    def test_dashboard_posted_pinned_then_edited(self):
+        g = gateway()
+        view = cards.home_view(["stage 2"], None, [], [], False)
+        cr.queue_message("Home updated", item_type="home", view=view)
         g.flush_outbox()
-        self.assertEqual(calls[0][0], "views.publish")
-        self.assertEqual(calls[0][1]["user_id"], OWNER)
-        self.assertEqual(json.loads(calls[0][1]["view"])["type"], "home")
+        cr.queue_message("Home updated", item_type="home", view=view)
+        g.flush_outbox()
+        self.assertEqual(g.bots["marvin"].methods(), ["sendMessage", "pinChatMessage", "editMessageText"])
+        first = g.bots["marvin"].sent()[0]
+        self.assertTrue(first["disable_notification"])
+        self.assertIn("House steward", first["text"].replace("house steward", "House steward"))
 
+    def test_home_command_posts_fresh_dashboard_and_deletes_old(self):
+        g = gateway()
+        view = cards.home_view(["stage 2"], None, [], [], False)
+        cr.queue_message("Home updated", item_type="home", view=view)
+        g.flush_outbox()
+        cr.queue_message("Home updated", item_type="home", view=view, fresh=True)
+        g.flush_outbox()
+        bot = g.bots["marvin"]
+        self.assertEqual(bot.methods(), ["sendMessage", "pinChatMessage", "sendMessage", "pinChatMessage", "deleteMessage"])
+        self.assertEqual(bot.calls[-1][1]["message_id"], 101)
+        self.assertEqual(g.key_map["home"], "marvin:102")
 
-    def test_failed_home_publish_never_blocks_messages(self):
-        g, calls = make_gateway()
+    def test_old_dashboard_too_old_to_delete_is_unpinned(self):
+        g = gateway(FakeBot(fail={"deleteMessage": "Bad Request: message can't be deleted"}))
+        g.key_map["home"] = "marvin:5"
+        g.publish_home(cards.home_view(["stage 2"], None, [], [], False), fresh=True)
+        self.assertEqual(g.bots["marvin"].methods()[-2:], ["deleteMessage", "unpinChatMessage"])
 
-        def call(m, **p):
-            calls.append(m)
-            if m == "views.publish":
-                raise RuntimeError("slack views.publish error: not_enabled")
-            return {"ts": "1800000000.000001"}
-        g.slack = type("S", (), {"call": lambda self, m, **p: call(m, **p)})()
-        g._save = lambda *a: None
+    def test_slack_era_state_is_dropped(self):
+        (gw.STATE / "key_map.json").write_text(json.dumps({"cur-1": "1796743806.687369", "home": "marvin:5"}))
+        (gw.STATE / "msg_map.json").write_text(json.dumps({"1795860037.352189": "cafe", "marvin:4": "beef"}))
+        g = gw.Gateway({"marvin": FakeBot()}, OWNER)
+        self.assertEqual(g.key_map, {"home": "marvin:5"})
+        self.assertEqual(g.msg_map, {"marvin:4": "beef"})
+        self.assertEqual(json.loads((gw.STATE / "key_map.json").read_text()), {"home": "marvin:5"})
+
+    def test_failed_dashboard_never_blocks_messages(self):
+        g = gateway(FakeBot(fail={"sendMessage": ["Bad Request: something"]}))
         cr.queue_message("Home updated", item_type="home", view={"type": "home", "blocks": []})
-        cr.queue_message("after the home item")
+        cr.queue_message("after the dashboard")
         g.flush_outbox()
-        self.assertEqual(calls, ["views.publish", "chat.postMessage"])
+        self.assertEqual(g.bots["marvin"].methods(), ["sendMessage", "sendMessage"])
         self.assertEqual(list((cr.SPOOL / "outbox").iterdir()), [])
 
 

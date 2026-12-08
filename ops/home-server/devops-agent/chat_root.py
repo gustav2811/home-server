@@ -1,6 +1,7 @@
 #!/usr/bin/python3
-"""Root side of the devops chat (Slack). Deterministic commands run here; free text is queued
-for the agent as an owner event (devops_events.py) and answered by the worker.
+"""Root side of the owner chats (Telegram: one bot per agent). Deterministic commands run here; free text
+in Marvin's chat is queued for him as an owner event (devops_events.py) and answered by the worker;
+free text in the curator's chat becomes curator feedback.
 
   chat_root.py inbox   drain the inbox spool (started by home-server-devops-chat-inbox.path)
 
@@ -44,7 +45,9 @@ MAX_PER_RUN = 20
 DETAILS_MAX = 3500
 INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
-THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
+THREAD_ID = re.compile(r"^[0-9]{1,12}$")  # a Telegram message ID the answer replies to
+AGENTS = ("marvin", "curator")
+CURATOR_CHAT_COMMANDS = {"message", "curator"}  # all the curator's chat can ask for
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
             "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator"}
 CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert):[0-9]{1,9}$")
@@ -53,13 +56,14 @@ FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
 MAX_MESSAGE = 2000
 WORKER_UNIT = "home-server-devops-worker.service"
-SECRET_PATTERNS = (re.compile(r"sk-ant-[A-Za-z0-9_-]+"), re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}"),
+SECRET_PATTERNS = (re.compile(r"sk-ant-[A-Za-z0-9_-]+"),
+                   re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}|\b[0-9]{6,12}:AA[A-Za-z0-9_-]{30,}"),
                    re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)\S+"))
 
 
 def redact(text: str) -> str:
     text = SECRET_PATTERNS[0].sub("sk-ant-REDACTED", text)
-    text = SECRET_PATTERNS[1].sub("REDACTED-SLACK-TOKEN", text)
+    text = SECRET_PATTERNS[1].sub("REDACTED-CHAT-TOKEN", text)
     return SECRET_PATTERNS[2].sub(lambda m: f"{m.group(1)}{m.group(2)}REDACTED", text)
 
 
@@ -114,10 +118,13 @@ def set_session(nid: str, session: str) -> None:
 
 def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None,
                   reply_to_notif: str | None = None, blocks: list | None = None, key: str | None = None,
-                  update_key: str | None = None, item_type: str = "message", view: dict | None = None) -> None:
+                  update_key: str | None = None, item_type: str = "message", view: dict | None = None,
+                  agent: str = "marvin", fresh: bool = False) -> None:
     """Hand a message to the gateway. The file is owned by the gateway user so it can delete it.
-    blocks: Block Kit card (text stays the push/fallback text). key: remember this message so a later
-    item with update_key edits it in place. item_type "home" publishes `view` on Marvin's Home tab."""
+    blocks: card (text stays the push/fallback text). key: remember this message so a later item with
+    update_key edits it in place. item_type "home" updates Marvin's pinned dashboard with `view`
+    (fresh: post it anew at the bottom of the chat instead of editing the pinned one).
+    agent: whose chat (bot) it goes to."""
     outbox = SPOOL / "outbox"
     name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
     tmp = SPOOL / "tmp" / f"root-{name}"
@@ -128,7 +135,8 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False, thr
             os.fchown(fd, pw.pw_uid, pw.pw_gid)
         os.write(fd, json.dumps({"v": 2, "type": item_type, "text": text, "notif": notif, "silent": silent, "thread": thread,
                                  "reply_to_notif": reply_to_notif, "blocks": blocks, "key": key, "update_key": update_key,
-                                 "view": view, "ts": int(time.time())}).encode())
+                                 "view": view, "fresh": bool(fresh), "agent": agent if agent in AGENTS else "marvin",
+                                 "ts": int(time.time())}).encode())
     finally:
         os.close(fd)
     os.replace(tmp, outbox / name)
@@ -194,8 +202,8 @@ def cmd_status(_: str):
     return cards.status_blocks(status_lines())
 
 
-def publish_home() -> None:
-    """Refresh Marvin's Home tab (a dashboard). Called on app_home_opened and after every run."""
+def publish_home(fresh: bool = False) -> None:
+    """Refresh Marvin's dashboard (pinned in his chat). Called after every run, and fresh on /home."""
     if not chat_enabled():
         return
     pending = elevation.latest_pending()
@@ -214,11 +222,11 @@ def publish_home() -> None:
     view = cards.home_view(status_lines(), pend, recent, devops_events.read_notes(), paused,
                            attention.describe(), attention.snoozed_until() is not None, incidents,
                            [dict(r) for r in devops_events.house_notes("kept")], [dict(r) for r in devops_events.house_notes("proposed")])
-    queue_message("Home updated", item_type="home", view=view)
+    queue_message("Home updated", item_type="home", view=view, fresh=fresh)
 
 
 def cmd_home(_: str) -> None:
-    publish_home()
+    publish_home(fresh=True)
     return None
 
 
@@ -281,10 +289,10 @@ def cmd_forget(_: str) -> str:
     return f"Forgot all {n} owner note(s)." if n else "There were no owner notes."
 
 
-def enqueue_message(text: str, thread: str | None, notif: str | None) -> str | None:
-    """Queue an owner message for the agent; the worker answers it. Reply only if it must wait.
-    Replies in a curator card's thread, and messages that start with "curator", go to the curator instead."""
-    if (notif and load_index().get(notif, {}).get("kind") == "curator") or text.strip().lower().startswith(CURATOR_WORDS):
+def enqueue_message(text: str, thread: str | None, notif: str | None, agent: str = "marvin") -> str | None:
+    """Queue an owner message for Marvin; the worker answers it. Reply only if it must wait.
+    Text in the curator's chat (or a reply to a curator card, or "curator ..." in Marvin's chat) goes to the curator."""
+    if agent == "curator" or (notif and load_index().get(notif, {}).get("kind") == "curator") or text.strip().lower().startswith(CURATOR_WORDS):
         import curator  # lazy: curator imports this module
         return curator.record_feedback(text)
     devops_events.enqueue("owner", {"text": text, "thread": thread, "notif": notif})
@@ -341,7 +349,7 @@ def cmd_feedback(arg: str):
     with (VAR / "feedback.jsonl").open("a") as fh:
         fh.write(json.dumps({"ts": int(time.time()), "nid": nid, "vote": vote, "kind": entry.get("kind"),
                              "title": entry.get("title"), "session": entry.get("session")}) + "\n")
-    return ("ephemeral", "Thanks! Noted 👍" if vote == "up" else "Thanks for telling me. I'll take that into account 👎")
+    return None  # the gateway already thanked the owner on the button itself
 
 
 def decide_note(arg: str, keep: bool) -> str:
@@ -371,7 +379,7 @@ def cmd_curator(arg: str):
     except (curator.Refused, OSError) as exc:
         return f"Nothing changed: {exc}."
     if card and action != "revert":
-        queue_message(card[0], blocks=card[1], update_key=f"cur-{number}")  # the card becomes its outcome
+        queue_message(card[0], blocks=card[1], update_key=f"cur-{number}", agent="curator")  # the card becomes its outcome
         return None
     return note
 
@@ -430,12 +438,15 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
     elif arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg)):
         return None
     thread = req.get("thread")
-    if thread is not None and not (isinstance(thread, str) and THREAD_TS.fullmatch(thread)):
+    if thread is not None and not (isinstance(thread, str) and THREAD_ID.fullmatch(thread)):
+        return None
+    agent = req.get("agent", "marvin")
+    if agent not in AGENTS or (agent == "curator" and req["cmd"] not in CURATOR_CHAT_COMMANDS):
         return None
     notif = req.get("notif")
     if notif is not None and not (isinstance(notif, str) and NOTIF_ID.fullmatch(notif)):
         return None
-    return {"cmd": req["cmd"], "arg": arg, "thread": thread, "notif": notif}
+    return {"cmd": req["cmd"], "arg": arg, "thread": thread, "notif": notif, "agent": agent}
 
 
 def drain_inbox(gateway_uid: int) -> int:
@@ -456,17 +467,15 @@ def drain_inbox(gateway_uid: int) -> int:
               notif=req["notif"])
         try:
             if req["cmd"] == "message":
-                reply = enqueue_message(req["arg"], req["thread"], req["notif"])
+                reply = enqueue_message(req["arg"], req["thread"], req["notif"], req["agent"])
             else:
                 reply = HANDLERS[req["cmd"]](req["arg"])
         except Exception as exc:
             reply = f"{req['cmd']} failed: {type(exc).__name__}"
-        if isinstance(reply, tuple) and reply[0] == "ephemeral":  # only visible to the owner, no notification
-            queue_message(reply[1], item_type="ephemeral")
-        elif isinstance(reply, tuple):  # a card: (fallback text, blocks)
-            queue_message(reply[0], silent=True, thread=req["thread"], blocks=reply[1])
-        elif reply:
-            queue_message(reply, silent=True, thread=req["thread"])  # answer in the thread it was asked in
+        if isinstance(reply, tuple):  # a card: (fallback text, blocks)
+            queue_message(reply[0], silent=True, thread=req["thread"], blocks=reply[1], agent=req["agent"])
+        elif reply:  # answer in the chat it was asked in, as a reply if the owner replied to something
+            queue_message(reply, silent=True, thread=req["thread"], agent=req["agent"])
         if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget", "snooze", "unsnooze", "keep_note", "discard_note"):
             try:
                 publish_home()

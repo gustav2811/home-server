@@ -3,7 +3,6 @@ import io
 import json
 import os
 import sys
-import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -13,7 +12,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import testenv  # noqa: E402,F401  (must come before the modules under test)
 import attention as at  # noqa: E402
 import cards  # noqa: E402
-import chat_gateway as gw  # noqa: E402
+import fakegram  # noqa: E402
 import chat_root as cr  # noqa: E402
 import devops_events as ev  # noqa: E402
 import devops_run as d  # noqa: E402
@@ -23,7 +22,7 @@ d.LOCK = ev.VAR / "session.lock"
 
 
 def reset():
-    for p in (ev.DB, ev.CURRENT_RUN, at.STATE, cr.VAR / "notifications.json", cr.VAR / "feedback.jsonl"):
+    for p in (ev.DB, ev.CURRENT_RUN, at.STATE, cr.VAR / "notifications.json", cr.VAR / "main_session.json", cr.VAR / "feedback.jsonl"):
         p.unlink(missing_ok=True)
     for folder in (cr.SPOOL / "outbox", cr.SPOOL / "inbox", ops.LOGDIR / "incidents"):
         folder.mkdir(parents=True, exist_ok=True)
@@ -160,10 +159,9 @@ class OwnerTaps(unittest.TestCase):
     def test_buttons_reach_root_and_decide(self):
         ev.set_current_run("s1", "alert")
         note = ev.propose_note("fact to keep", "checked")
-        g = gw.Gateway.__new__(gw.Gateway)
-        g.owner_user, g.lock, g.msg_map = "U0OWNER01", threading.Lock(), {}
+        g = fakegram.gateway()
         for action in (f"keep_note_{note}", "keep_note_x", "discard_note_99999999999", "keep_note_1;rm"):
-            g.on_block_actions({"user": {"id": "U0OWNER01"}, "container": {}, "actions": [{"action_id": action, "value": str(note)}]})
+            g.on_update("marvin", {"callback_query": fakegram.tap(f"{action}|{note}")}, time.time())
         reqs = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir())]
         self.assertEqual([(r["cmd"], r["arg"]) for r in reqs], [("keep_note", str(note))])
         with patch.object(cr, "publish_home"):

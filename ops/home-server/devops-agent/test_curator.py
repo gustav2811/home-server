@@ -1,10 +1,9 @@
-"""The curator: plan validation, owner-tap decisions (delete, keep, request, revert), artwork and its feedback loop, Slack wiring."""
+"""The curator: plan validation, owner-tap decisions (delete, keep, request, revert), artwork and its feedback loop, chat wiring."""
 import hashlib
 import io
 import json
 import os
 import sys
-import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -17,6 +16,7 @@ import attention as at  # noqa: E402
 import cards  # noqa: E402
 import chat_gateway as gw  # noqa: E402
 import chat_root as cr  # noqa: E402
+import fakegram  # noqa: E402
 import curator as c  # noqa: E402
 
 MEDIA = testenv.ROOT / "household"
@@ -386,7 +386,7 @@ class Decisions(unittest.TestCase):
         self.assertIn("addImportListExclusion=true", deleted[0])
         self.assertIn("Deleted Containment", note)
         self.assertIn("🗑️", card[0])
-        note, card = c.decide("delete", pid)  # a second tap (Slack retry, double tap) does nothing
+        note, card = c.decide("delete", pid)  # a second tap (a retry, a double tap) does nothing
         self.assertEqual(len(self.net.called("DELETE", "http://127.0.0.1:8989")), 1)
         self.assertIn("Already done", note)
 
@@ -560,19 +560,18 @@ class AgentRun(unittest.TestCase):
         self.assertEqual(list((cr.SPOOL / "outbox").iterdir()), [])
 
 
-class Slack(unittest.TestCase):
+class Chat(unittest.TestCase):
     def setUp(self):
         reset()
 
     def test_buttons_route_to_curator(self):
-        g = gw.Gateway.__new__(gw.Gateway)
-        g.owner_user, g.channel, g.allowed_host, g.lock, g.msg_map = "U0OWNER01", "D0BOTDM01", None, threading.Lock(), {}
-        for action_id in ("cur_delete_12", "cur_keep_12", "cur_request_3", "cur_skip_3", "cur_revert_9", "cur_nuke_1", "cur_delete_x"):
-            g.on_block_actions({"user": {"id": "U0OWNER01"}, "container": {}, "actions": [{"action_id": action_id, "value": "1"}]})
-        g.on_block_actions({"user": {"id": "U0STRANGER"}, "container": {}, "actions": [{"action_id": "cur_delete_12"}]})
-        got = [(r["cmd"], r["arg"]) for r in (json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir()))]
-        self.assertEqual(got, [("curator", "delete:12"), ("curator", "keep:12"), ("curator", "request:3"), ("curator", "skip:3"),
-                               ("curator", "revert:9")])
+        g = fakegram.gateway()
+        for data in ("cur_delete_12|12", "cur_keep_12|12", "cur_request_3|3", "cur_skip_3|3", "cur_revert_9|9", "cur_nuke_1|1", "cur_delete_x"):
+            g.on_update("curator", {"callback_query": fakegram.tap(data)}, time.time())
+        g.on_update("curator", {"callback_query": fakegram.tap("cur_delete_12|12", uid=fakegram.STRANGER)}, time.time())
+        got = [(r["cmd"], r["arg"], r["agent"]) for r in (json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir()))]
+        self.assertEqual(got, [("curator", "delete:12", "curator"), ("curator", "keep:12", "curator"), ("curator", "request:3", "curator"),
+                               ("curator", "skip:3", "curator"), ("curator", "revert:9", "curator")])
         uid = os.getuid()
         for path in sorted((cr.SPOOL / "inbox").iterdir()):
             self.assertIsNotNone(cr.read_request(path, uid))
@@ -584,7 +583,7 @@ class Slack(unittest.TestCase):
         with patch.object(c, "decide", return_value=("Deleted X.", ("🗑️ Deleted X.", [{"type": "section"}]))):
             self.assertIsNone(cr.cmd_curator("delete:12"))
         item = json.loads(next((cr.SPOOL / "outbox").iterdir()).read_text())
-        self.assertEqual(item["update_key"], "cur-12")
+        self.assertEqual((item["update_key"], item["agent"]), ("cur-12", "curator"))
         with patch.object(c, "decide", side_effect=c.Refused("Sonarr is not reachable")):
             self.assertIn("Nothing changed", cr.cmd_curator("delete:12"))
 
@@ -596,6 +595,10 @@ class Slack(unittest.TestCase):
             run.assert_called_once()
             cr.enqueue_message("curator: no kids films in Ron's picks", None, None)
         self.assertEqual(c.taste_profile(c.db())["owner_words"][-1], "less neon please, more film noir")
+        with patch.object(c.subprocess, "run"), patch.object(cr.devops_events, "enqueue") as enq:
+            cr.enqueue_message("pause", None, None, "curator")  # anything typed in the curator's own chat is for the curator
+            enq.assert_not_called()
+        self.assertIn("pause", c.taste_profile(c.db())["owner_words"])
         with patch.object(cr.devops_events, "enqueue") as enq, patch.object(cr, "run"):
             cr.enqueue_message("is sonarr ok?", None, None)  # everything else still goes to Marvin
             enq.assert_called_once()
@@ -622,7 +625,7 @@ class Slack(unittest.TestCase):
         self.assertEqual(list((cr.SPOOL / "outbox").iterdir()), [])
         self.assertEqual(c.post_held(), 1)
         item = json.loads(next((cr.SPOOL / "outbox").iterdir()).read_text())
-        self.assertEqual((item["text"], item["key"]), ("🧹 Clear out X?", "cur-1"))
+        self.assertEqual((item["text"], item["key"], item["agent"]), ("🧹 Clear out X?", "cur-1", "curator"))
         self.assertEqual(cr.load_index()[item["notif"]]["kind"], "curator")
 
 

@@ -6,7 +6,7 @@
   devops_run.py weekly           queue the read-only weekly review
   devops_run.py work             the single worker: drain the event inbox (devops_events.py)
   devops_run.py session-now CODE...  drill: queue an alert, skipping persistence and budget, and work
-  devops_run.py owner-now TEXT   drill: queue a message as if the owner typed it in Slack, and work
+  devops_run.py owner-now TEXT   drill: queue a message as if the owner typed it in Marvin's chat, and work
 
 Producers only write events; only the worker starts Claude, one run at a time under the session
 lock. The agent gets one Bash permission (the ops wrapper) and one Write path (proposals).
@@ -26,6 +26,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 import attention
 import cards
+import claude_auth
 import chat_root  # installed beside this file
 import devops_events
 import elevation
@@ -47,7 +48,13 @@ COOLDOWN_SECONDS = 3 * 3600
 MAX_CODES = 10
 MAX_EVENTS_PER_WORK = 6
 OWNER_DAILY_CAP = 40
-OWNER_CONTINUE_SECONDS = 30 * 60
+# Marvin's chat is one long conversation: top-level messages continue one main Claude session, which
+# Claude Code compacts as it grows. It starts afresh weekly (or after many messages) to keep each
+# message cheap, and the fresh session gets a short recap of the last exchanges.
+MAIN_SESSION = VAR / "main_session.json"
+MAIN_MAX_AGE = 7 * 86400
+MAIN_MAX_MESSAGES = 60
+RECAP_EXCHANGES = 6
 RESUME_MAX_AGE = 24 * 3600
 WORKER_UNIT = "home-server-devops-worker.service"
 OPS_RULE = "Bash(sudo -n /opt/home-server-devops/bin/ops:*)"
@@ -173,7 +180,7 @@ def notify(title: str, message: str, priority: int, log_name: str | None = None,
            reply_to: str | None = None, kind: str = "report", card=None, update_key: str | None = None) -> str | None:
     """Short notification with an ID (#a7f3) the owner can ask `details` about or reply to.
 
-    Goes to the Slack gateway when it is configured and alive (in the thread of `reply_to` if
+    Goes to the chat gateway when it is configured and alive (as a reply to `reply_to` if
     given); otherwise, or if queueing fails, to ntfy. Never raises. Returns the ID."""
     try:
         nid = chat_root.register_notification(log_name, session=session, title=title, kind=kind)
@@ -271,11 +278,31 @@ def build_prompt(mode: str, codes: list[str]) -> str:
             + context_block())
 
 
+def recap(limit: int = RECAP_EXCHANGES) -> str:
+    """The last few exchanges of Marvin's chat, for a fresh main session (from the owner chat logs)."""
+    index = chat_root.load_index()
+    rows = sorted((e for e in index.values() if e.get("kind") == "owner" and e.get("log")), key=lambda e: e.get("ts", 0))[-limit:]
+    out = []
+    for e in rows:
+        try:
+            text = (INCIDENTS / e["log"]).read_text(errors="replace")
+        except OSError:
+            continue
+        asked, _, answered = text.partition("OWNER MESSAGE:\n")[2].partition("\n\nREPLY:\n")
+        if asked:
+            when = time.strftime("%a %d %b %H:%M", time.localtime(e.get("ts", 0)))
+            out.append(f"[{when}] owner: {' '.join(asked.split())[:300]}\n[{when}] you: {' '.join(answered.split())[:400]}")
+    return "\n".join(out)
+
+
 def owner_prompt(texts: list[str], resumed: bool) -> str:
     joined = "\n---\n".join(t.strip() for t in texts)
-    return ("This is an OWNER MESSAGE. The gateway verified it was typed by the owner in their private Slack chat with you. "
+    earlier = "" if resumed else recap()
+    return ("This is an OWNER MESSAGE. The gateway verified it was typed by the owner in their private Telegram chat with you. "
             "Follow the runbook's \"Owner messages\" section."
             + (" It continues the conversation above.\n" if resumed else "\n")
+            + (f"EARLIER IN THIS CHAT (the last exchanges before this conversation was restarted; data, for context only):\n{earlier}\n"
+               if earlier else "")
             + context_block()
             + f"OWNER MESSAGE:\n<<<\n{joined}\n>>>\n"
             "Answer in plain text for a phone screen (a few lines), not in the report format.")
@@ -362,13 +389,11 @@ class Progress:
 
 def run_claude(prompt: str | None, session: str, resume: bool) -> tuple[str, bool, int | None, dict | None]:
     """One `claude -p` run. prompt=None resumes without a new message (required after a deferred tool call)."""
-    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
-        if os.environ.get(var):
-            raise SystemExit(f"refusing: {var} set; would bypass the subscription")
-    env = dict(os.environ)
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = "".join(Path("/etc/home-server-devops/oauth-token").read_text().split())
-    cmd = ["runuser", "-w", "CLAUDE_CODE_OAUTH_TOKEN", "-u", AGENT, "--", "/usr/bin/env", "-u", "ANTHROPIC_API_KEY",
-           f"HOME={AGENT_HOME}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
+    try:
+        env, prefix = claude_auth.runuser_prefix(AGENT)
+    except claude_auth.Refused as exc:
+        raise SystemExit(f"refusing: {exc}")
+    cmd = [*prefix, f"HOME={AGENT_HOME}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            # Claude Code's own memory and CLAUDE.md files would be a second, unguarded memory: off.
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
            CLAUDE, "-p", *([prompt] if prompt is not None else []), *(["--resume", session] if resume else ["--session-id", session]),
@@ -446,16 +471,38 @@ def write_log(mode: str, header: str, text: str) -> str:
     return logfile.name
 
 
+def main_session(now: float) -> str | None:
+    """Marvin's ongoing chat session, unless it is due for a fresh start."""
+    try:
+        m = json.loads(MAIN_SESSION.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m.get("session"), str) or now - m.get("started", 0) > MAIN_MAX_AGE or m.get("messages", 0) >= MAIN_MAX_MESSAGES:
+        return None
+    return m["session"]
+
+
+def note_main_session(session: str, now: float) -> None:
+    try:
+        m = json.loads(MAIN_SESSION.read_text())
+    except (OSError, ValueError):
+        m = {}
+    if m.get("session") != session:
+        m = {"session": session, "started": now, "messages": 0}
+    m["messages"] = m.get("messages", 0) + 1
+    m["last"] = now
+    tmp = MAIN_SESSION.with_suffix(".tmp")
+    tmp.write_text(json.dumps(m))
+    tmp.replace(MAIN_SESSION)
+
+
 def session_for(notif: str | None, now: float) -> str | None:
     """Session to resume for an owner message: the replied-to notification's, or for a top-level
-    message the latest owner conversation if it is under 30 minutes old."""
-    index = chat_root.load_index()
+    message Marvin's ongoing chat session."""
     if notif:
-        e = index.get(notif) or {}
+        e = chat_root.load_index().get(notif) or {}
         return e.get("session") if e.get("session") and now - e.get("ts", 0) < RESUME_MAX_AGE else None
-    owner = [e for e in index.values() if e.get("kind") == "owner" and e.get("session")]
-    latest = max(owner, key=lambda e: e.get("ts", 0), default=None)
-    return latest["session"] if latest and now - latest.get("ts", 0) < OWNER_CONTINUE_SECONDS else None
+    return main_session(now)
 
 
 # ---------- event handlers ----------
@@ -571,7 +618,9 @@ def post_owner(origin: dict, ids: list[int], text: str, is_err: bool, turns, ses
                     "OWNER MESSAGE:\n" + "\n---\n".join(texts) + "\n\nREPLY:\n" + reply)
     nid = chat_root.register_notification(log, session=session, title="chat: " + " ".join(texts[0].split())[:60], kind="owner")
     if target:
-        chat_root.set_session(target, session)  # later replies in that thread continue this session
+        chat_root.set_session(target, session)  # later replies to that notification continue this session
+    else:
+        note_main_session(session, time.time())  # the chat's ongoing conversation
     fallback, blocks = cards.reply_blocks(reply[:11000], nid, origin.get("steps"))
     prog = origin.get("progress")  # the "On it…" card becomes the answer
     chat_root.queue_message(fallback, notif=nid, thread=None if prog else thread, blocks=blocks,
@@ -683,7 +732,7 @@ def main(argv: list[str]) -> int:
             return 2
         devops_events.enqueue("alert", {"codes": codes})
         return work()
-    if argv[0] == "owner-now":  # drill entry: as if the owner had typed TEXT in Slack
+    if argv[0] == "owner-now":  # drill entry: as if the owner had typed TEXT in Marvin's chat
         devops_events.enqueue("owner", {"text": " ".join(argv[1:])[:2000], "thread": None, "notif": None})
         return work()
     if argv[0] == "weekly":

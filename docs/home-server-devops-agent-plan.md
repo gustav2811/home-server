@@ -9,9 +9,9 @@ A last-resort responder: a Claude Code session on the Lenovo that wakes on alert
 | Topic | Decision |
 | --- | --- |
 | Authentication | Subscription only. **No API key, no fallback, no billed usage.** |
-| Credential | One-year token from `claude setup-token`, passed as `CLAUDE_CODE_OAUTH_TOKEN` from a root-owned credential file. |
+| Credential | One-year token from `claude setup-token`, passed as `CLAUDE_CODE_OAUTH_TOKEN` from a root-owned credential file. **Since 2026-12-08:** the owner's Console API key (`anthropic-api-key`, prepaid credits with a spend limit) when present, chosen by `claude_auth.py`; see the chat plan, "Claude billing". |
 | Model | `claude-sonnet-5-5`, medium effort. |
-| Usage cap | No monthly spend cap, because nothing is metered. Per-incident and per-day session limits stay (they bound load and subscription rate limits). |
+| Usage cap | (Subscription era.) No monthly spend cap, because nothing was metered. With the API key, the Console spend limit is the cap. Per-incident and per-day session limits stay (they bound load and subscription rate limits). |
 | Trigger | On alert, plus a weekly read-only review. |
 | Autonomy | Level B (restart, roll back, edit config) under strict guidance, **enabled in stages** (see Phases). |
 | Reporting | ntfy through the existing publisher: normal priority for session summaries, high priority only when unresolved. Titles prefixed `[devops]`. Plus a per-incident log file. |

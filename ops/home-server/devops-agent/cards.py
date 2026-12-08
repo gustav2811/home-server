@@ -1,9 +1,10 @@
-"""Block Kit cards for Marvin (root side; the gateway only sends them).
+"""Cards for Marvin and the curator (root side; the gateway renders and sends them).
 
-Each builder returns (fallback_text, blocks). The fallback text is what the phone shows in the
-push notification and what ntfy gets when Slack is down. Dynamic text goes into mrkdwn or
-plain_text objects only; the gateway escapes every mrkdwn text (&, <, >) before sending, so log
-text can never become a mention or a link. Button values carry only validated IDs.
+Cards are Block Kit-style dicts (header, section, markdown, context, actions), one format for every
+sender; the Telegram gateway turns them into HTML text plus inline buttons. Each builder returns
+(fallback_text, blocks); the fallback text is what ntfy gets when the chat is down. Dynamic text goes
+into mrkdwn or plain_text objects only; the gateway HTML-escapes all of it before sending, so log
+text can never become markup or a link. Button values carry only validated IDs.
 """
 import time
 
@@ -60,7 +61,7 @@ def report_card(outcome: str, label: str, summary: str, owner_action: str | None
         blocks.append({"type": "section", "text": md(f"*What I need from you:* {owner_action}")})
     if steps:
         blocks.append({"type": "context", "elements": [md(did_line(steps), 2900)]})
-    blocks.append(context(f"#{nid}" if nid else "", clock(), mode, "reply in the thread to ask me about it"))
+    blocks.append(context(f"#{nid}" if nid else "", clock(), mode, "swipe to reply to ask me about it"))
     actions = [button("Details", "details", nid)] if nid else []
     if running:
         actions.append(button("Stop", "stop", None, "danger"))
@@ -99,7 +100,7 @@ def exec_card(command: str, rc: int | None = None) -> tuple[str, list]:
 
 
 def feedback_buttons(nid: str) -> list[dict]:
-    # Slack requires unique action_ids within a block (and a view), so each button gets its own
+    # each button gets its own action_id, so a tap always maps to exactly one command
     return [button("👍", "feedback_up", f"up:{nid}"), button("👎", "feedback_down", f"down:{nid}")]
 
 
@@ -124,7 +125,7 @@ def digest_card(greeting: str, fixed: list[str], held: list[str], needs: list[st
     if still_open:
         blocks.append({"type": "section", "text": md("*Still open*\n" + "\n".join(f"• {o}" for o in still_open[:8]))})
     if to_review:
-        blocks.append({"type": "section", "text": md(f"*{to_review} house note(s) to review* on my Home tab.")})
+        blocks.append({"type": "section", "text": md(f"*{to_review} house note(s) to review* on my dashboard (/home).")})
     if fixed:
         blocks.append({"type": "section", "text": md("*Sorted while you were away*\n" + "\n".join(f"• {f}" for f in fixed[:10]))})
     if held:
@@ -149,7 +150,7 @@ def home_view(status_lines: list[str], pending: dict | None, recent: list[tuple[
               house: list[dict] | None = None, proposals: list[dict] | None = None) -> dict:
     blocks = [{"type": "header", "text": plain(f"🏠 {NAME}, your house steward")},
               {"type": "section", "text": md("I keep an eye on the Lenovo, fix what I'm allowed to, and ask before anything big. "
-                                              "Message me in the *Messages* tab any time.")},
+                                              "Message me in this chat any time.")},
               {"type": "divider"},
               {"type": "section", "text": md("*Right now*\n" + "\n".join(f"• {line}" for line in status_lines[:8]))}]
     if pending:
@@ -228,7 +229,7 @@ def note_proposal_card(row: dict) -> tuple[str, list]:
     return f"{title} {row.get('text', '')}"[:200], [
         {"type": "section", "text": md(f"*{title}*\n{note_line(row)}")},
         note_buttons(row["id"]),
-        context(f"proposal #{row['id']}", "I only remember house facts you keep; you can review them on my Home tab"),
+        context(f"proposal #{row['id']}", "I only remember house facts you keep; review them on my dashboard (/home)"),
     ]
 
 
@@ -283,5 +284,5 @@ def curator_programme_card(note: str, changes: list[str], art: list[dict], overr
     if overridden:
         blocks.append({"type": "section", "text": md("*You changed* " + ", ".join(overridden[:8]) + ". Noted; I'll learn from it.")})
     blocks.append(context(f"{playlists} Picked for You playlist(s) refreshed" if playlists else "",
-                          clock(), "reply in the thread to ask for changes"))
+                          clock(), "reply here to ask for changes"))
     return f"{title}: {(note or '')[:150]}", blocks[:50]

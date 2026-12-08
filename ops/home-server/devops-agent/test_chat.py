@@ -1,31 +1,19 @@
 import json
 import os
 import sys
-import tempfile
-import threading
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(__file__))
 import testenv  # noqa: E402  (must come before the modules under test)
 TMP = testenv.ROOT
-sys.path.insert(0, os.path.dirname(__file__))
 import chat_gateway as gw  # noqa: E402
 import chat_root as cr  # noqa: E402
 import devops_run as d  # noqa: E402
+from fakegram import OWNER, STRANGER, FakeBot, gateway, message, drain  # noqa: E402
 
-OWNER = "U0OWNER01"
 UID = os.getuid()
-
-
-def ts(offset=0.0):
-    return f"{time.time() + offset:.6f}"
-
-
-def msg(text="status", user=OWNER, age=0, **extra):
-    return {"type": "message", "user": user, "text": text, "ts": ts(-age), **extra}
 
 
 def clear(*dirs):
@@ -34,57 +22,24 @@ def clear(*dirs):
             p.unlink()
 
 
-class FakeSlack:
-    """Records calls; serves canned history and thread replies."""
-
-    def __init__(self, history=(), replies=None):
-        self.history, self.replies, self.calls, self.n = list(history), replies or {}, [], 0
-
-    def call(self, method, **params):
-        self.calls.append((method, params))
-        if method == "conversations.history":
-            return {"messages": self.history}
-        if method == "conversations.replies":
-            return {"messages": self.replies.get(params["ts"], [])}
-        if method == "chat.postMessage":
-            self.n += 1
-            return {"ts": f"1800000000.{self.n:06d}"}
-        raise AssertionError(method)
-
-
-def gateway(slack, msg_map=None):
-    g = gw.Gateway.__new__(gw.Gateway)
-    g.slack, g.owner_user, g.channel = slack, OWNER, "D0BOTDM01"
-    g.lock, g.rate, g.msg_map = threading.Lock(), gw.RateLimit(20), dict(msg_map or {})
-    g.last_top, g.seen_replies = ts(-60), {}
-    return g
-
-
-def posted(slack):
-    return [p for m, p in slack.calls if m == "chat.postMessage"]
-
-
 def inbox():
-    return [json.loads(p.read_text()) for p in sorted((TMP / "spool/inbox").iterdir())]
+    return drain(TMP / "spool/inbox")
 
 
 class OwnerText(unittest.TestCase):
-    def test_only_fresh_plain_owner_messages(self):
+    def test_only_fresh_plain_owner_messages_in_the_private_chat(self):
         now = time.time()
-        self.assertEqual(gw.owner_text(msg(), OWNER, now), "status")
-        for bad in (msg(user="U0STRANGER"), msg(bot_id="B1"), msg(subtype="message_changed"), msg(subtype="bot_message"),
-                    msg(age=gw.MAX_MESSAGE_AGE + 5), msg(text="x" * 2001), msg(text="  "), {**msg(), "ts": "garbage"},
-                    {**msg(), "type": "reaction_added"}):
+        self.assertEqual(gw.owner_text(message(), OWNER, now), "status")
+        for bad in (message(uid=STRANGER, chat=STRANGER), message(uid=STRANGER), message(chat=-100123, ctype="group"),
+                    message(is_bot=True), message(age=gw.MAX_MESSAGE_AGE + 5), message(text="x" * 2001), message(text="  "),
+                    {**message(), "date": "garbage"}, {**message(), "text": None}):
             self.assertIsNone(gw.owner_text(bad, OWNER, now), bad)
 
-    def test_escape_blocks_mentions_and_links(self):
-        self.assertEqual(gw.escape("<!channel> & <http://x|y>"), "&lt;!channel&gt; &amp; &lt;http://x|y&gt;")
-
     def test_token_format_checked(self):
-        for bad in ("not-a-token", "xoxp-1-2-" + "a" * 30, "123456789:" + "A" * 35):
+        for bad in ("not-a-token", "xoxb-123-456-" + "a" * 24, "12:short"):
             with self.assertRaises(SystemExit):
-                gw.Slack(bad)
-        gw.Slack("xoxb-123-456-" + "a" * 24)
+                gw.Telegram(bad)
+        gw.Telegram("123456789:AA" + "a" * 33)
 
     def test_rate_limit(self):
         r = gw.RateLimit(3)
@@ -94,13 +49,15 @@ class OwnerText(unittest.TestCase):
 
 class Interpret(unittest.TestCase):
     def test_commands_are_exact_words(self):
-        for word in ("status", "Status", "stop", "pause", "resume", "/status", "!stop"):
-            self.assertEqual(gw.interpret(word, None), ("inbox", word.lstrip("/!").lower(), ""))
+        for word in ("status", "Status", "stop", "pause", "resume", "/status", "!stop", "/status@marvin_home_bot"):
+            self.assertEqual(gw.interpret(word, None), ("inbox", word.lstrip("/!").split("@")[0].lower(), ""))
         self.assertEqual(gw.interpret("details", None), ("inbox", "details", ""))
-        self.assertEqual(gw.interpret("details #A7F3", None), ("inbox", "details", "a7f3"))
-        self.assertEqual(gw.interpret("help", None)[0], "reply")
+        self.assertEqual(gw.interpret("/details #A7F3", None), ("inbox", "details", "a7f3"))
+        self.assertEqual(gw.interpret("/home", None), ("inbox", "home", ""))
+        for word in ("help", "/start", "/help"):
+            self.assertEqual(gw.interpret(word, None)[0], "reply")
 
-    def test_thread_reply_details_uses_notification(self):
+    def test_reply_details_uses_notification(self):
         self.assertEqual(gw.interpret("details", "beef"), ("inbox", "details", "beef"))
         self.assertEqual(gw.interpret("Logs", "beef"), ("inbox", "details", "beef"))
 
@@ -111,41 +68,50 @@ class Interpret(unittest.TestCase):
         for text in ("details ../../etc/shadow", "details 1234;rm", ""):
             self.assertEqual(gw.interpret(text, None)[0], "reply", text)
 
+    def test_curator_chat_has_no_marvin_commands(self):
+        """In the curator's chat everything but help is feedback for the curator: "pause" there must not pause Marvin."""
+        for text in ("pause", "/status", "stop", "less neon please"):
+            self.assertEqual(gw.interpret(text, None, "curator"), ("inbox", "message", text), text)
+        self.assertEqual(gw.interpret("/start", None, "curator")[0], "reply")
 
-class Polling(unittest.TestCase):
+
+class Receiving(unittest.TestCase):
     def setUp(self):
         clear("spool/inbox")
 
-    def test_new_top_level_owner_messages_only_once(self):
-        old = msg("status", age=120)  # before last_top: already handled
-        new = msg("status")
-        stranger = msg("pause", user="U0STRANGER")
-        slack = FakeSlack([old, new, stranger])
-        g = gateway(slack)
-        g.poll_once(time.time())
-        g.poll_once(time.time())
-        self.assertEqual([r["cmd"] for r in inbox()], ["status"])
-        self.assertIsNone(inbox()[0]["thread"])
+    def test_updates_handled_once_and_strangers_dropped(self):
+        bot = FakeBot([{"update_id": 5, "message": message("status")},
+                       {"update_id": 6, "message": message("pause", uid=STRANGER, chat=STRANGER)},
+                       {"update_id": 7, "message": message("pause", chat=-100555, ctype="group")},
+                       {"update_id": 8, "message": message("status", age=3600)}])
+        g = gateway(bot)
+        g.poll_once("marvin", timeout=0)
+        g.poll_once("marvin", timeout=0)
+        self.assertEqual([(r["cmd"], r["thread"], r["agent"]) for r in inbox()], [("status", None, "marvin")])
+        polls = [p for m, p in bot.calls if m == "getUpdates"]
+        self.assertEqual(polls[1]["offset"], 9)  # acknowledged, never fetched again
+        self.assertEqual(gw.Gateway({"marvin": bot}, OWNER).offsets, {"marvin": 9})  # survives a restart
 
-    def test_thread_reply_maps_to_notification_and_answers_in_thread(self):
-        parent = {"type": "message", "bot_id": "B1", "text": "[devops] RESOLVED #beef", "ts": ts(-30), "latest_reply": ts(-1)}
-        reply = msg("details", age=1, thread_ts=parent["ts"])
-        slack = FakeSlack([parent], {parent["ts"]: [parent, reply]})
-        g = gateway(slack, {parent["ts"]: "beef"})
-        g.poll_once(time.time())
-        g.poll_once(time.time())  # latest_reply already seen: no second request
-        req = inbox()
-        self.assertEqual(len(req), 1)
-        self.assertEqual((req[0]["cmd"], req[0]["arg"], req[0]["thread"]), ("details", "beef", parent["ts"]))
-        self.assertEqual(sum(1 for m, _ in slack.calls if m == "conversations.replies"), 1)
+    def test_swipe_reply_maps_to_notification_and_quotes_the_question(self):
+        g = gateway()
+        g.msg_map["marvin:101"] = "beef"
+        g.on_update("marvin", {"message": message("why did it fail?", mid=12, reply_to=101)}, time.time())
+        g.on_update("marvin", {"message": message("hello there", mid=13)}, time.time())
+        got = [(r["arg"], r["thread"], r["notif"]) for r in inbox()]
+        self.assertEqual(got, [("why did it fail?", "12", "beef"), ("hello there", None, None)])
 
-    def test_free_text_queued_with_thread_notification(self):
-        parent = {"type": "message", "bot_id": "B1", "text": "[devops] UNRESOLVED #beef", "ts": ts(-30), "latest_reply": ts(-1)}
-        slack = FakeSlack([msg("hello there"), parent], {parent["ts"]: [parent, msg("why did it fail?", age=1, thread_ts=parent["ts"])]})
-        gateway(slack, {parent["ts"]: "beef"}).poll_once(time.time())
-        got = sorted((r["arg"], r["notif"]) for r in inbox())
-        self.assertEqual(got, [("hello there", None), ("why did it fail?", "beef")])
-        self.assertEqual(posted(slack), [])
+    def test_each_bot_feeds_its_own_agent(self):
+        g = gateway()
+        g.msg_map["marvin:101"] = "beef"
+        g.on_update("curator", {"message": message("more film noir", reply_to=101)}, time.time())  # 101 in the curator chat is another message
+        r = inbox()[0]
+        self.assertEqual((r["cmd"], r["arg"], r["notif"], r["agent"]), ("message", "more film noir", None, "curator"))
+
+    def test_help_answered_locally(self):
+        g = gateway()
+        g.on_update("marvin", {"message": message("/start")}, time.time())
+        self.assertEqual(inbox(), [])
+        self.assertIn("Marvin", g.bots["marvin"].sent()[0]["text"])
 
 
 class RootInbox(unittest.TestCase):
@@ -165,7 +131,9 @@ class RootInbox(unittest.TestCase):
         self.put({"cmd": "shell", "arg": ""})
         self.put({"cmd": "details", "arg": "../../x"})
         self.put({"cmd": "status", "arg": "extra"})
-        self.put({"cmd": "status", "arg": "", "thread": "not-a-ts"})
+        self.put({"cmd": "status", "arg": "", "thread": "1800000000.000001"})
+        self.put({"cmd": "status", "arg": "", "agent": "someone"})
+        self.put({"cmd": "pause", "arg": "", "agent": "curator"})  # the curator's chat cannot pause Marvin
         self.put("not json")
         self.put({"cmd": "status"}, name="evil.json")
         self.put("x" * (cr.MAX_INBOX_BYTES + 10))
@@ -183,15 +151,15 @@ class RootInbox(unittest.TestCase):
     def test_details_flow_answers_in_thread_and_redacts(self):
         (TMP / "incidents" / "20261128T101010-alert.md").write_text(
             "# alert\nOUTCOME: RESOLVED\nSUMMARY: restarted sabnzbd\nEVIDENCE: token=abc123 sk-ant-oat01-SECRETSECRET "
-            "xoxb-111-222-SLACKSECRETSLACKSECRET\n")
+            "xoxb-111-222-SLACKSECRETSLACKSECRET 123456789:AAtelegramSECRETtelegramSECRETtelegram\n")
         nid = cr.register_notification("20261128T101010-alert.md")
-        self.put({"cmd": "details", "arg": nid, "thread": "1800000000.000001"})
+        self.put({"cmd": "details", "arg": nid, "thread": "4711"})
         self.put({"cmd": "details", "arg": "ffff" if nid != "ffff" else "eeee"})
         self.assertEqual(cr.drain_inbox(UID), 2)
         out = sorted(self.outbox(), key=lambda o: o["thread"] is None)  # same-millisecond files: order by content
         self.assertIn("restarted sabnzbd", out[0]["text"])
-        self.assertEqual(out[0]["thread"], "1800000000.000001")
-        for secret in ("abc123", "SECRETSECRET", "SLACKSECRET"):
+        self.assertEqual(out[0]["thread"], "4711")
+        for secret in ("abc123", "SECRETSECRET", "SLACKSECRET", "telegramSECRET"):
             self.assertNotIn(secret, out[0]["text"])
         self.assertIn("No notification", out[1]["text"])
         self.assertIsNone(out[1]["thread"])
@@ -243,7 +211,7 @@ class NotifyRouting(unittest.TestCase):
         self.assertRegex(title, r"^\[devops\] RESOLVED: x #[0-9a-f]{4}$")
         self.assertEqual(cr.load_index()[title[-4:]]["log"], "log.md")
 
-    def test_slack_when_gateway_alive_and_ntfy_when_stale(self):
+    def test_chat_when_gateway_alive_and_ntfy_when_stale(self):
         (TMP / "etc/chat.json").write_text("{}")
         (TMP / "state/heartbeat").touch()
         with patch.object(d, "ntfy") as n:
@@ -262,32 +230,53 @@ class GatewayOutbox(unittest.TestCase):
     def setUp(self):
         clear("spool/outbox")
 
-    def test_flush_sends_escaped_maps_threads_and_drops_stale(self):
-        cr.queue_message("hello <!channel> #beef", notif="beef")
-        cr.queue_message("answer", thread="1800000000.000009")
+    def test_flush_sends_escaped_replies_and_drops_stale(self):
+        cr.queue_message("hello <b>&</b> #beef", notif="beef")
+        cr.queue_message("answer", thread="4711", silent=True)
+        cr.queue_message("🎬 Tonight's programme", agent="curator", key="prog")
         stale = TMP / "spool/outbox" / "1000000000000-00000000.json"
         stale.write_text(json.dumps({"text": "old", "ts": 0}))
-        slack = FakeSlack()
-        g = gateway(slack)
+        g = gateway()
         g.flush_outbox()
         self.assertEqual(list((TMP / "spool/outbox").iterdir()), [])
-        sent = posted(slack)
+        sent = g.bots["marvin"].sent()
         self.assertEqual(len(sent), 2)
-        self.assertNotIn("<!channel>", sent[0]["text"])
-        self.assertNotIn("thread_ts", sent[0])
-        self.assertEqual(sent[1]["thread_ts"], "1800000000.000009")
-        self.assertEqual(g.msg_map, {"1800000000.000001": "beef"})
+        self.assertEqual(sent[0]["text"], "hello &lt;b&gt;&amp;&lt;/b&gt; #beef")
+        self.assertEqual((sent[0]["chat_id"], sent[0]["parse_mode"], sent[0]["disable_notification"]), (OWNER, "HTML", False))
+        self.assertNotIn("reply_parameters", sent[0])
+        self.assertEqual(sent[1]["reply_parameters"]["message_id"], 4711)
+        self.assertTrue(sent[1]["disable_notification"])
+        self.assertEqual(g.bots["curator"].sent()[0]["text"], "🎬 Tonight&#x27;s programme".replace("&#x27;", "'"))
+        self.assertEqual(g.msg_map, {"marvin:101": "beef"})
+        self.assertEqual(g.key_map, {"prog": "curator:101"})
+
+    def test_follow_up_replies_to_its_notification(self):
+        cr.queue_message("first", notif="cafe")
+        cr.queue_message("follow-up result", reply_to_notif="cafe")
+        g = gateway()
+        g.flush_outbox()
+        self.assertEqual(g.bots["marvin"].sent()[1]["reply_parameters"]["message_id"], 101)
+
+    def test_curator_falls_back_to_marvins_bot(self):
+        cr.queue_message("🧹 Clear out X?", agent="curator")
+        g = gateway(curator=False)
+        g.flush_outbox()
+        self.assertEqual(len(g.bots["marvin"].sent()), 1)
 
     def test_failed_send_keeps_item(self):
         cr.queue_message("retry me")
-        g = gateway(None)
-
-        def boom(*a, **k):
-            raise RuntimeError("slack chat.postMessage HTTP 502")
-        g.slack = type("S", (), {"call": boom})()
-        with self.assertRaises(RuntimeError):
+        g = gateway(FakeBot(fail={"sendMessage": "Bad Gateway"}))
+        with self.assertRaises(gw.TelegramError):
             g.flush_outbox()
         self.assertEqual(len(list((TMP / "spool/outbox").iterdir())), 1)
+
+    def test_markup_refused_is_sent_plain(self):
+        cr.queue_message("x", blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": "*odd* card"}}])
+        bot = FakeBot(fail={"sendMessage": ["Bad Request: can't parse entities: unclosed tag"]})
+        gateway(bot).flush_outbox()
+        retry = bot.sent()[1]
+        self.assertNotIn("parse_mode", retry)
+        self.assertEqual(retry["text"], "odd card")
 
 
 if __name__ == "__main__":

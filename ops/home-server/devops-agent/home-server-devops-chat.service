@@ -1,5 +1,5 @@
 [Unit]
-Description=Marvin's Slack gateway (unprivileged, outbound only: Socket Mode websocket or polling)
+Description=Telegram gateway for Marvin and the curator (unprivileged, outbound only: long polling)
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/home-server-devops/chat.json
@@ -9,9 +9,9 @@ Type=simple
 User=home-server-devops-chat
 Group=home-server-devops-chat
 ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/chat_gateway.py run
-LoadCredential=slack-token:/etc/home-server-devops/slack-token
-# App-level token for Socket Mode; an empty file means: poll as before.
-LoadCredential=slack-app-token:/etc/home-server-devops/slack-app-token
+LoadCredential=telegram-marvin-token:/etc/home-server-devops/telegram-marvin-token
+# The curator's own bot; an empty file means its cards go to Marvin's chat.
+LoadCredential=telegram-curator-token:/etc/home-server-devops/telegram-curator-token
 StateDirectory=home-server-devops-chat
 StateDirectoryMode=0750
 Restart=always

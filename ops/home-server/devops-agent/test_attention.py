@@ -2,7 +2,6 @@
 import json
 import os
 import sys
-import threading
 import time
 import unittest
 from datetime import datetime
@@ -16,6 +15,7 @@ import chat_gateway as gw  # noqa: E402
 import chat_root as cr  # noqa: E402
 import devops_events as ev  # noqa: E402
 import devops_run as d  # noqa: E402
+import fakegram  # noqa: E402
 
 d.LOCK = ev.VAR / "session.lock"
 
@@ -25,7 +25,7 @@ def sast(h, m=0):
 
 
 def reset():
-    for p in (at.STATE, ev.DB, ev.CURRENT_RUN, cr.VAR / "notifications.json", cr.VAR / "feedback.jsonl"):
+    for p in (at.STATE, ev.DB, ev.CURRENT_RUN, cr.VAR / "notifications.json", cr.VAR / "main_session.json", cr.VAR / "feedback.jsonl"):
         p.unlink(missing_ok=True)
     for folder in (cr.SPOOL / "outbox", cr.SPOOL / "inbox"):
         folder.mkdir(parents=True, exist_ok=True)
@@ -152,19 +152,19 @@ class Commands(unittest.TestCase):
         self.assertIn("Snoozed until", cr.cmd_snooze("2h"))
         self.assertIn("back to telling you", cr.cmd_unsnooze(""))
         nid = cr.register_notification("x.md", title="[Marvin] RESOLVED: y", kind="report", session="s1")
-        kind, text = cr.cmd_feedback(f"down:{nid}")
-        self.assertEqual(kind, "ephemeral")
+        self.assertIsNone(cr.cmd_feedback(f"down:{nid}"))  # thanked on the button by the gateway; no extra message
         row = json.loads((cr.VAR / "feedback.jsonl").read_text().splitlines()[-1])
         self.assertEqual((row["vote"], row["nid"], row["session"]), ("down", nid, "s1"))
 
-    def test_inbox_validation_and_ephemeral(self):
+    def test_inbox_validation_and_no_reply_message(self):
         for cmd, arg in (("snooze", "forever"), ("feedback", "maybe:beef"), ("feedback", "up:../x")):
             (cr.SPOOL / "inbox" / f"{time.time_ns()}-{os.urandom(4).hex()}.json").write_text(json.dumps({"cmd": cmd, "arg": arg}))
         self.assertEqual(cr.drain_inbox(os.getuid()), 0)
         nid = cr.register_notification(None, title="t", kind="owner")
         (cr.SPOOL / "inbox" / f"{time.time_ns()}-{os.urandom(4).hex()}.json").write_text(json.dumps({"cmd": "feedback", "arg": f"up:{nid}"}))
+        before = len(outbox())
         self.assertEqual(cr.drain_inbox(os.getuid()), 1)
-        self.assertEqual(outbox()[-1]["type"], "ephemeral")
+        self.assertEqual(len(outbox()), before)
 
 
 class GatewayC(unittest.TestCase):
@@ -176,27 +176,19 @@ class GatewayC(unittest.TestCase):
         self.assertEqual(gw.interpret("unsnooze", None), ("inbox", "unsnooze", ""))
         self.assertEqual(gw.interpret("snooze the alerts for a bit please", None)[1], "message")  # free text goes to Marvin
 
-    def test_buttons_and_ephemeral(self):
+    def test_buttons(self):
         for p in (cr.SPOOL / "inbox").iterdir():
             p.unlink()
-        g = gw.Gateway.__new__(gw.Gateway)
-        g.owner_user, g.channel, g.allowed_host, g.lock, g.msg_map = "U0OWNER01", "D0BOTDM01", None, threading.Lock(), {}
-        for action_id, value in (("snooze_morning", "morning"), ("snooze", "99h"), ("feedback_up", "up:beef"), ("feedback_down", "evil"), ("unsnooze", None)):
-            g.on_block_actions({"user": {"id": "U0OWNER01"}, "container": {}, "actions": [{"action_id": action_id, **({"value": value} if value else {})}]})
+        g = fakegram.gateway()
+        for data in ("snooze_morning|morning", "snooze|99h", "feedback_up|up:beef", "feedback_down|evil", "unsnooze"):
+            g.on_update("marvin", {"callback_query": fakegram.tap(data)}, time.time())
         got = [(r["cmd"], r["arg"]) for r in (json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir()))]
         self.assertEqual(got, [("snooze", "morning"), ("snooze", "1h"), ("feedback", "up:beef"), ("unsnooze", "")])
-        calls = []
-        g.slack = type("S", (), {"call": lambda self, m, **p: calls.append((m, p)) or {}})()
-        for p in (cr.SPOOL / "outbox").iterdir():
-            p.unlink()
-        cr.queue_message("Thanks! Noted", item_type="ephemeral")
-        g.flush_outbox()
-        self.assertEqual((calls[0][0], calls[0][1]["user"]), ("chat.postEphemeral", "U0OWNER01"))
 
 
 class CardsC(unittest.TestCase):
     def test_action_ids_unique_in_every_card_and_view(self):
-        """Slack rejects a block (and a Home view) with duplicate action_ids: that broke the Home tab once."""
+        """Every button must map to exactly one command: duplicate action_ids in one card would be ambiguous."""
         built = [cards.report_card("RESOLVED", "x", "ok", "none", "a7f3", "alert", running=True)[1],
                  cards.report_card("UNRESOLVED", "x", "bad", "do y", "a7f3", "alert", steps=[{"label": "s", "state": "ok"}])[1],
                  cards.reply_blocks("hi", "a7f3", [{"label": "s", "state": "ok"}])[1],

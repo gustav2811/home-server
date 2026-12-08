@@ -136,9 +136,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send(400, json.dumps({"message": "bad request"}), "application/json")
         relay(kind, token, body if isinstance(body, dict) else {}, login)
-        msg = {"approve": "Sent. The server is verifying your passkey; the result appears in Slack.",
+        msg = {"approve": "Sent. The server is verifying your passkey; the result appears in Telegram.",
                "deny": "Denied. The agent will report without root.",
-               "enrol": "Sent. The server is registering your passkey; the result appears in Slack."}[kind]
+               "enrol": "Sent. The server is registering your passkey; the result appears in Telegram."}[kind]
         self.send(200, json.dumps({"message": msg}), "application/json")
 
 
