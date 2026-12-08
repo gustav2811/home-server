@@ -46,7 +46,9 @@ INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
-            "snooze", "unsnooze", "feedback", "keep_note", "discard_note"}
+            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator"}
+CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert):[0-9]{1,9}$")
+CURATOR_WORDS = ("curator", "curate")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
 MAX_MESSAGE = 2000
@@ -280,7 +282,11 @@ def cmd_forget(_: str) -> str:
 
 
 def enqueue_message(text: str, thread: str | None, notif: str | None) -> str | None:
-    """Queue an owner message for the agent; the worker answers it. Reply only if it must wait."""
+    """Queue an owner message for the agent; the worker answers it. Reply only if it must wait.
+    Replies in a curator card's thread, and messages that start with "curator", go to the curator instead."""
+    if (notif and load_index().get(notif, {}).get("kind") == "curator") or text.strip().lower().startswith(CURATOR_WORDS):
+        import curator  # lazy: curator imports this module
+        return curator.record_feedback(text)
     devops_events.enqueue("owner", {"text": text, "thread": thread, "notif": notif})
     busy = session_running()
     run("systemctl", "start", "--no-block", WORKER_UNIT)
@@ -356,6 +362,20 @@ def cmd_discard_note(arg: str) -> str:
     return decide_note(arg, False)
 
 
+def cmd_curator(arg: str):
+    """A curator button: delete or keep a series, request or skip a film, revert a cover. Only the owner's tap gets here."""
+    import curator
+    action, number = arg.split(":")
+    try:
+        note, card = curator.decide(action, int(number))
+    except (curator.Refused, OSError) as exc:
+        return f"Nothing changed: {exc}."
+    if card and action != "revert":
+        queue_message(card[0], blocks=card[1], update_key=f"cur-{number}")  # the card becomes its outcome
+        return None
+    return note
+
+
 def cmd_revoke(_: str) -> str:
     grants, killed = elevation.revoke_all()
     return f"Root access revoked: {grants} grant(s) ended, {killed} running command(s) stopped, pending requests denied."
@@ -364,7 +384,7 @@ def cmd_revoke(_: str) -> str:
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
             "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home,
             "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback,
-            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note}
+            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note, "curator": cmd_curator}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:
@@ -400,6 +420,9 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
             return None
     elif req["cmd"] == "feedback":
         if not FEEDBACK.fullmatch(arg):
+            return None
+    elif req["cmd"] == "curator":
+        if not CURATOR_ARG.fullmatch(arg):
             return None
     elif req["cmd"] in ("keep_note", "discard_note"):
         if not re.fullmatch(r"[0-9]{1,9}", arg):

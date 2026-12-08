@@ -48,6 +48,7 @@ ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause
            "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
 SOCKET_PING_SECONDS = 30
 NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
+CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert)_([0-9]{1,9})$")
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
 SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze"}
 SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
@@ -389,6 +390,12 @@ class Gateway:
                 with self.lock:
                     notif = self.msg_map.get(thread) if thread else None
                 write_inbox(f"{note.group(1)}_note", note.group(2), thread, notif)
+                continue
+            cur = CURATOR_ACTION.fullmatch(str(act.get("action_id") or ""))
+            if cur:
+                with self.lock:
+                    notif = self.msg_map.get(thread) if thread else None
+                write_inbox("curator", f"{cur.group(1)}:{cur.group(2)}", thread, notif)
                 continue
             cmd = ACTIONS.get(act.get("action_id"))
             if cmd is None:

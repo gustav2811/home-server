@@ -1,0 +1,15 @@
+[Unit]
+Description=Curator: tonight's Jellyfin programme (artwork, shelves, Popular Now, playlists, suggestions)
+After=network-online.target docker.service jellyfin.service media-arr.service
+Wants=network-online.target
+# The curator writes covers beside the media: never with the WD missing.
+RequiresMountsFor=/srv/home-storage
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/curator.py run
+TimeoutStartSec=50min
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes
+ProtectHome=yes

@@ -1,0 +1,5 @@
+# The curator agent may run exactly one program as root: the curate tool, which validates
+# every argument and caps every write (see curator.py). No shell, no other commands.
+Defaults:home-server-curator env_reset, use_pty, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+Defaults:home-server-curator timestamp_timeout=0
+home-server-curator ALL=(root) NOPASSWD: /opt/home-server-devops/bin/curate, /opt/home-server-devops/bin/curate *

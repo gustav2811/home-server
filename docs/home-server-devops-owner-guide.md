@@ -30,6 +30,9 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
 | 📝 `May I remember this?` | It verified a fact about the house and wants to keep it | **Keep** if the fact and basis are right, else **Discard** |
 | ☀️ `Morning!` / 🔔 `While you were snoozed` | What happened while it was being quiet | Read; reply for details |
 | 🗓️ `Weekly check` / tidy-up | Sunday review and memory tidy-up (both read-only) | Nothing, unless it proposes notes |
+| 🧹 `Clear out <series>?` | The curator suggests deleting a series nobody watches | **Delete files** (permanent, asks you to confirm) or **Keep** |
+| 🎟️ `Popular now: <film>` | A trending film you don't have | **Request** (Radarr searches) or **Skip** |
+| 🎬 `Tonight's programme` | What the curator changed overnight (sent at 07:35) | **Revert** any cover you don't like; reply in the thread to ask for changes. See `docs/home-server-curator.md` |
 | `[Marvin] FAILED: <kind> event` | The worker itself broke | Check over SSH when you can |
 
 ## Talking to it

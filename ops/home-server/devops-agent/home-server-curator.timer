@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly curator programme at 00:30
+
+[Timer]
+OnCalendar=*-*-* 00:30:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

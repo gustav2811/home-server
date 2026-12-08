@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+"""The curator agent's only tool. Runs as root through sudo; every argument is validated in curator.py."""
+import os
+import sys
+
+sys.path.insert(0, "/opt/home-server-devops/bin")
+import curator  # noqa: E402
+
+if os.geteuid() != 0:
+    print("REFUSED: run as sudo -n /opt/home-server-devops/bin/curate <tool>")
+    sys.exit(2)
+sys.exit(curator.tool_main(sys.argv[1:]))
