@@ -1,5 +1,7 @@
 # Marvin: the devops agent as a Slack assistant
 
+> **2026-12-08:** the chat moved from Slack to Telegram (one bot per agent, one long-lived chat each); the Home tab became a pinned dashboard message. Slack-specific parts below are history. Current design: `docs/home-server-devops-chat-plan.md`, "Telegram".
+
 Status: **phases A to D deployed 2026-11-28.** Owner guide updated for Marvin (`docs/home-server-devops-owner-guide.md`). Builds on the deployed chat (phases 1 to 3, `docs/home-server-devops-chat-plan.md`) and the owner guide.
 
 ## Goal

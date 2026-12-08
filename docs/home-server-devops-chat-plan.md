@@ -192,55 +192,73 @@ Code: `elevation.py` (root side), `elevation_hook.py` (PreToolUse hook), `approv
 
 **Kill switches:** send `revoke` (ends grants, kills root commands, denies pending requests) or `pause` (also revokes). On the server: `sudo /usr/bin/python3 /opt/home-server-devops/bin/elevation.py revoke`. To take the page off the tailnet: `sudo tailscale serve --https=8460 off`. To disable elevation entirely, remove the `ops exec` line from the sudoers file. Lost phone: delete its passkey entry from `passkeys.json` (or the file), run `elevation.py totp-enrol --force`, and revoke the Slack token as in phase 1.
 
-## Phase 1 setup
-Code: `ops/home-server/devops-agent/` (`chat_gateway.py`, `chat_root.py`, `install-chat.sh`, `slack-app-manifest.yaml`, the `home-server-devops-chat*` units, `test_chat.py`).
+## Telegram (replaced Slack, 2026-12-08)
+The owner found Slack's threads clumsy for talking to agents and wanted one long-lived chat per agent. Telegram (first choice in November, dropped only because its sign-up SMS never arrived) gives exactly that: **each agent is its own bot**, and a bot is its own private chat. So the phone shows two chats, **Marvin** and **Curator**, each one continuous conversation.
 
-**What runs**
-| Piece | Runs as | Does |
-| --- | --- | --- |
-| `home-server-devops-chat.service` (`chat_gateway.py run`) | `home-server-devops-chat`, heavily sandboxed, token via `LoadCredential` | Polls the owner's DM with the bot every 5 seconds (`conversations.history`, plus `conversations.replies` for threads with new replies). Drops anything not typed by the owner or older than 10 minutes. Checks at start that the token belongs to the configured workspace. Escapes `<`, `>` and `&` in everything it posts, so log text cannot create mentions or links. Answers `help` itself, writes command requests to `/var/spool/home-server-devops-chat/inbox`, sends whatever appears in `outbox`, touches a heartbeat after each successful poll |
-| `home-server-devops-chat-inbox.path` + `.service` (`chat_root.py inbox`) | root | Reads each inbox file only if it is a regular file owned by the gateway user, under 4 KB, with a command from a fixed set; always deletes it; runs the command; queues the reply |
-| `devops_run.py` (changed) | root | Each session notification gets an ID (`#a7f3`), indexed to its incident log. Sent to Slack when `chat.json` exists and the gateway heartbeat is under 3 minutes old; otherwise through ntfy as before |
+**What changed**
+| Piece | Now |
+| --- | --- |
+| `chat_gateway.py` | Telegram gateway: long polls `getUpdates` for each bot (outbound HTTPS to `api.telegram.org` only; no webhook, no port). Accepts only messages and button taps from the owner's numeric user ID in their private chat with that bot, not older than 10 minutes. Inbox requests are tagged with the agent whose chat they came from; outbox items carry the bot that sends them. |
+| Cards | `cards.py` still builds Block Kit-style dicts (one format for every sender); the gateway renders them as Telegram HTML plus an inline keyboard. All text is HTML-escaped first; links survive only to the approval host (`link_host`). Too-long cards (over 4,096 characters) go as plain text. |
+| Buttons | `callback_data` is `action|value` (at most 64 bytes), mapped to the same fixed command set and validated again by `chat_root.py`. Telegram has no confirm dialog, so a destructive button (curator **Delete files**) first posts "Delete for good?" with its own **Delete** / **Cancel** buttons. Every tap is answered (a short toast); 👍/👎 is thanked there, with no extra message. |
+| Home tab | Becomes a **dashboard message pinned** at the top of Marvin's chat, edited in place after every run; `/home` refreshes it. |
+| Threads | A swipe-reply to a notification continues that incident's session, and the answer quotes your message. A plain message continues Marvin's **main chat session** (`/var/lib/home-server-devops/main_session.json`), which Claude Code compacts as it grows. After 7 days or 60 messages a fresh session starts, and its first prompt carries the last six exchanges as a recap (so each message stays cheap on API billing). |
+| Curator chat | Anything typed there is curator feedback (`curator.record_feedback`); only `help` is answered locally. Marvin's commands (`pause`, `stop` and so on) do nothing there, and the root handler refuses any other command tagged `curator`. Its cards (and the morning programme) go there; with no curator token they fall back to Marvin's chat. |
+| Removed | `slack_socket.py`, `slack-app-manifest.yaml`, the Slack tokens. |
 
-Commands are plain words sent on their own, because Slack treats a leading `/` as its own slash command. A reply in a notification's thread is answered in that thread. Free text is answered with the command list; nothing reaches the model in phase 1. `pause` writes stage 1 and disables the dispatch timer; raising the stage again stays an SSH task. Every command is logged to `/var/log/home-server-devops/chat.log`.
+Trust is unchanged: Telegram bot chats are not end-to-end encrypted, as Slack was not. Chat reaches stage 1 and 2 powers only; root always needs the passkey (or a TOTP code).
 
-**One-time setup**
+## Telegram setup
+Code: `ops/home-server/devops-agent/` (`chat_gateway.py`, `chat_root.py`, `install-chat.sh`, the `home-server-devops-chat*` units, `test_chat.py`, `test_marvin.py`).
 
-*A. Slack workspace and app (phone and Mac, about 10 minutes)*
-1. Create a free workspace at [slack.com/get-started](https://slack.com/get-started#/createnew) with your personal email. Use a new personal workspace, not the work one: work admins can see bots and messages there.
-2. Turn on two-factor authentication (profile picture, Profile, the three dots, Account settings, Two-Factor Authentication). Whoever controls this account can talk to the agent.
-3. Install the Slack app on the phone, sign in to the new workspace and allow notifications.
-4. On the Mac, open [api.slack.com/apps](https://api.slack.com/apps) and choose Create New App, From a manifest. Pick the new workspace, choose the YAML tab and paste `ops/home-server/devops-agent/slack-app-manifest.yaml`. Create.
-5. In the app's settings, choose Install App, Install to Workspace, Allow. Copy the **Bot User OAuth Token** (it starts with `xoxb-`). Keep that tab open, and do not paste the token anywhere else.
-6. In Slack, open the app under Apps in the sidebar (Home Server Ops), go to its Messages tab and send `hi`.
+*A. Bots (phone, about 5 minutes)*
+1. In Telegram, set a **two-step verification password** (Settings, Privacy and Security). Whoever controls this account can talk to the agents.
+2. Open **@BotFather**, send `/newbot`, name it `Marvin`, pick a username ending in `bot`. Copy the token it gives you (`123456789:AA...`). Do the same for `Curator`.
+3. Optional, per bot in BotFather: `/setuserpic`, and `/setjoingroups` → Disable (the gateway ignores groups anyway).
+4. Open each new bot and send it `hi` (so `discover` can see your user ID).
 
 *B. Server (Mac terminal)*
-1. Store the token root-only. Paste it in the editor, never on a command line:
+1. Store each token root-only. Paste it in the editor, never on a command line:
    ```bash
-   sudo install -m 0600 -o root -g root /dev/null /etc/home-server-devops/slack-token
+   ssh -t home-server 'sudo install -m 0600 -o root -g root /dev/null /etc/home-server-devops/telegram-marvin-token && sudoedit /etc/home-server-devops/telegram-marvin-token'
    ```
    ```bash
-   sudoedit /etc/home-server-devops/slack-token
+   ssh -t home-server 'sudo install -m 0600 -o root -g root /dev/null /etc/home-server-devops/telegram-curator-token && sudoedit /etc/home-server-devops/telegram-curator-token'
    ```
-2. Copy this directory to the server and run `sudo ./install-chat.sh`. It installs the gateway, the root handler and the updated `devops_run.py`, and enables the inbox path unit. The gateway stays stopped until `chat.json` exists.
-3. Read the workspace ID and your user ID:
+2. Copy this directory to the server. From that staged copy, find your numeric user ID:
    ```bash
-   sudo python3 /opt/home-server-devops/bin/chat_gateway.py discover /etc/home-server-devops/slack-token
+   sudo python3 ./chat_gateway.py discover /etc/home-server-devops/telegram-marvin-token
    ```
-   It prints `team_id=T...` and `owner_user_id candidate: U...` (taken from the `hi` DM). Check the U number against Slack: your profile, the three dots, Copy member ID.
-4. Use `sudoedit` to write `/etc/home-server-devops/chat.json` (root, 0644) containing `{"team_id": "T...", "owner_user_id": "U..."}`. Run `sudo ./install-chat.sh` again. It should print `gateway enabled and (re)started`.
+   It prints `owner_user_id candidate: 123456789 (@you, ...)`.
+3. Replace `/etc/home-server-devops/chat.json` (root, 0644) with `{"owner_user_id": 123456789, "link_host": "<approval host>"}` (keep the `link_host` value from the old file). Do this before installing: the new gateway refuses the old Slack-shaped file.
+4. Run `sudo ./install-chat.sh` from the staged copy. It should print `gateway enabled and (re)started`. Then remove the old Slack tokens: `sudo rm /etc/home-server-devops/slack-token /etc/home-server-devops/slack-app-token`, and delete the Slack app at api.slack.com/apps.
 
 *C. Check*
-1. Send `status` to the app. The summary should arrive within about 10 seconds.
-2. Run `sudo /usr/bin/python3 /opt/home-server-devops/bin/devops_run.py weekly`. The summary should arrive with an ID. Reply `details` in its thread, and the report should arrive in the same thread.
-3. Fallback drill: run `sudo systemctl stop home-server-devops-chat`, wait 3 minutes and run the weekly review again. It should arrive via ntfy. Then run `sudo systemctl start home-server-devops-chat`.
+1. Send `/status` to Marvin: the summary should arrive within a few seconds. Send `/home`: the dashboard should appear and be pinned.
+2. `sudo /usr/bin/python3 /opt/home-server-devops/bin/devops_run.py weekly`: the card arrives with an ID. Swipe-reply `details` to it.
+3. Send Marvin a question, then another an hour later: the second answer should know the first.
+4. Send the curator `less neon please`: it should answer that it is reworking the programme.
+5. Fallback drill: `sudo systemctl stop home-server-devops-chat`, wait 3 minutes, run the weekly review again; it arrives via ntfy. Start the gateway again.
 
-**Lost phone or leaked token:** at api.slack.com/apps, open the app, go to OAuth & Permissions and revoke the token (or uninstall the app). That disconnects the gateway at once. Then run `sudo systemctl disable --now home-server-devops-chat`, and notifications fall back to ntfy automatically. Sign the lost phone out under Sessions in your Slack account settings.
+**Lost phone or leaked token:** terminate the phone's session from another device (Settings, Devices). For a leaked token, `/revoke` in @BotFather, which disconnects the gateway at once, then store the new token and restart the gateway. Notifications fall back to ntfy meanwhile.
+
+## Claude billing: Console API key (2026-12-08)
+The agents now run on the owner's Console API credits (US$120 a month) instead of the Claude Code subscription. `claude_auth.py` picks the credential for every run: `/etc/home-server-devops/anthropic-api-key` (root, 0600, `sk-ant-api...`) when it exists, else the old subscription token. Exactly one credential reaches the agent; the other Anthropic variables are stripped, and a stray one in root's environment still refuses the run. `check-auth.sh` and `test-permissions.sh` go through the same module.
+
+Estimate from the session transcripts (28 Nov to 8 Dec, Sonnet 5.5 at API prices): about US$0.06 per Marvin run and US$0.27 per curator run, so roughly **US$15 to 25 a month**. Set a monthly spend limit in the Console (start at US$60) so a runaway loop cannot use more.
+
+Setup:
+1. In the Console (personal organisation), create an API key named `home-server-agents`.
+2. Store it root-only:
+   ```bash
+   ssh -t home-server 'sudo install -m 0600 -o root -g root /dev/null /etc/home-server-devops/anthropic-api-key && sudoedit /etc/home-server-devops/anthropic-api-key'
+   ```
+3. Check: `sudo ./check-auth.sh` from the staged directory. It prints `credential: Console API key`, the auth status and `AUTH CHECK PASSED` with the call's cost.
 
 ## Decisions (owner, 2026-11-28)
 | Topic | Decision |
 | --- | --- |
-| Messaging app | Slack, a free personal workspace (changed from Telegram the same day, because its sign-up SMS never arrived). ntfy stays as the fallback path. |
+| Messaging app | Slack, a free personal workspace (changed from Telegram the same day, because its sign-up SMS never arrived). ntfy stays as the fallback path. **Changed 2026-12-08 to Telegram, one bot per agent** (see "Telegram" above). |
 | Elevation scope | Full root for 30 minutes through `ops exec`, every command echoed to chat, `revoke` at any time. |
 | Second factor | Passkey on the tailnet approve page; a TOTP code typed in chat is the fallback when Tailscale is down. |
 | Autonomy on alerts | Unchanged: act within stage limits, then report. The owner can reply to steer. |

@@ -3,52 +3,53 @@
 One page for running **Marvin**, the home server's devops agent, from your phone. Design and drill records: `docs/home-server-devops-chat-plan.md` and `docs/home-server-devops-marvin-plan.md`.
 
 ## What it does
-- Watches the server. When a failure lasts 20 minutes, it diagnoses it, fixes what the runbook allows, and tells you in a short Slack card (you can watch it work: the card ticks off steps live).
-- Answers you in Slack: ask questions, give instructions, ask for details.
+- Watches the server. When a failure lasts 20 minutes, it diagnoses it, fixes what the runbook allows, and tells you in a short card in its Telegram chat (you can watch it work: the card ticks off steps live).
+- Answers you in Telegram: ask questions, give instructions, ask for details. The chat is one long conversation, so it remembers what you talked about.
 - Asks you before it does anything as root. You approve one command with Face ID (or an authenticator code), for one run, at most 30 minutes.
 - Keeps quiet at night (22:00 to 07:00): only problems and root requests get through; the rest comes in a 07:30 digest, which is skipped when there is nothing to say.
 - Remembers only house facts you choose to keep, and searches its past incidents before guessing.
-- **Home tab** (open Marvin, tap Home): status, anything waiting for you, open incidents, what it knows about the house, your preferences, and Pause / Snooze / Revoke buttons.
+- **Dashboard** (pinned at the top of Marvin's chat, or send `/home`): status, anything waiting for you, open incidents, what it knows about the house, your preferences, and Pause / Snooze / Revoke buttons.
+- The **curator** has its own chat: its cards (clear-outs, requests, tonight's programme) arrive there, and anything you type there is feedback for it.
 
 ## Before you leave: phone checklist
-- [ ] **Slack** app signed in to your personal devops workspace (not the work one), with notifications on. Two-factor authentication on for that account.
+- [ ] **Telegram** signed in, with notifications on for the **Marvin** and **Curator** chats. Two-step verification (a Telegram password) on: whoever controls this account can talk to the agents.
 - [ ] **Tailscale** app signed in and connected. The approval page only opens on the tailnet.
 - [ ] **Passkey** registered (done 2026-11-28, "iPhone"). Test: any root request link should offer Face ID.
 - [ ] **Authenticator** entry `home-server-devops` added. Test: the code changes every 30 seconds.
-- [ ] **ntfy** app still subscribed. It is the fallback when Slack or the gateway is down.
+- [ ] **ntfy** app still subscribed. It is the fallback when Telegram or the gateway is down.
 
 ## Messages you will get
 Cards with buttons. **Details** shows the full report, **Snooze 1h** silences progress messages, and 👍/👎 tells Marvin how it did (it uses this in its weekly tidy-up).
 | Card | Means | Do |
 | --- | --- | --- |
 | 👀 `Looking into <alert>` | Working on it now (steps tick off) | Nothing; it turns into the result |
-| ✅ `Fixed: <alert>` | It fixed something | Nothing. Reply in the thread if curious |
-| ⚠️ `Needs you: <alert>` | It could not fix it, or it is not allowed to | Read "What I need from you". Reply in the thread to ask or steer |
+| ✅ `Fixed: <alert>` | It fixed something | Nothing. Swipe to reply if curious |
+| ⚠️ `Needs you: <alert>` | It could not fix it, or it is not allowed to | Read "What I need from you". Swipe to reply to ask or steer |
 | 👀 `All good` | Looked, nothing to do | Nothing |
 | 🔐 `May I use root?` | It wants to run one command as root | See "Approving root" below |
 | 🔐 `root running…` / `done ✓` | A root command you approved (one message, updated) | Watch. **Revoke root** stops it |
 | 📝 `May I remember this?` | It verified a fact about the house and wants to keep it | **Keep** if the fact and basis are right, else **Discard** |
 | ☀️ `Morning!` / 🔔 `While you were snoozed` | What happened while it was being quiet | Read; reply for details |
 | 🗓️ `Weekly check` / tidy-up | Sunday review and memory tidy-up (both read-only) | Nothing, unless it proposes notes |
-| 🧹 `Clear out <series>?` | The curator suggests deleting a series nobody watches | **Delete files** (permanent, asks you to confirm) or **Keep** |
-| 🎟️ `Popular now: <film>` | A trending film you don't have | **Request** (Radarr searches) or **Skip** |
-| 🎬 `Tonight's programme` | What the curator changed overnight (sent at 07:35) | **Revert** any cover you don't like; reply in the thread to ask for changes. See `docs/home-server-curator.md` |
+| 🧹 `Clear out <series>?` | The curator suggests deleting a series nobody watches | **Delete files** (permanent: a second message asks you to confirm) or **Keep**. Arrives in the curator's chat |
+| 🎟️ `Popular now: <film>` | A trending film you don't have | **Request** (Radarr searches) or **Skip**. Curator's chat |
+| 🎬 `Tonight's programme` | What the curator changed overnight (sent at 07:35) | **Revert** any cover you don't like; write in the curator's chat to ask for changes. See `docs/home-server-curator.md` |
 | `[Marvin] FAILED: <kind> event` | The worker itself broke | Check over SSH when you can |
 
 ## Talking to it
 - **Any text** goes to the agent. It answers in a few lines.
-- **Reply in a notification's thread** to continue that incident with full context.
-- **A new message** continues your last chat if it was under 30 minutes ago; otherwise it starts fresh.
+- **One long conversation:** a plain message continues your ongoing chat with Marvin, however long ago it was. After 7 days (or 60 messages) it quietly starts a fresh session with a short recap of your last exchanges, so each message stays cheap.
+- **Swipe to reply to a notification** to continue that incident with its own context instead.
 - It **searches past incidents** before guessing, and proposes **house notes** (facts it verified) that you keep or discard; it never remembers a house fact without your tap.
 - Ask it to **remember** a preference ("don't restart Home Assistant after 18:00"). You will see `Noted:` under its reply, and it follows the note on every later run.
-- It can schedule its own **follow-ups** (for example "check again in 30 minutes"). The result comes back in the same thread.
+- It can schedule its own **follow-ups** (for example "check again in 30 minutes"). The result comes back as a reply to the original notification.
 - It can do what the runbook allows (restarts, logs, disk prune, compose override fixes at stage 2) when you ask. It cannot widen its own powers. Anything more goes through a root request.
 
-## Commands (send the word on its own, or `/marvin <word>`)
+## Commands (send the word on its own, with or without `/`; the menu button lists them)
 | Command | Effect |
 | --- | --- |
 | `status` | Five-line server summary (answered without the agent) |
-| `details` / `details a7f3` | Full report for a notification (or reply `details` in its thread) |
+| `details` / `details a7f3` | Full report for a notification (or swipe-reply `details` to it) |
 | `stop` | Kill the running agent session |
 | `pause` | **Kill switch:** stage 1, alert dispatch off, queued work cancelled, root revoked |
 | `resume` | Alert dispatch back on (the stage stays 1 until you raise it over SSH) |
@@ -62,7 +63,7 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
 
 ## Approving root
 1. Open the `ROOT REQUESTED` message. Read the **Command** and **Why** lines. They are exactly what will run.
-2. **Approve only if** the command matches the reason, you understand it, and it does not read secrets, delete data, touch the collector spool, change sudoers, SSH, Tailscale or the firewall, install packages or reboot. When unsure: `deny`, then ask it in the thread what it is trying to do.
+2. **Approve only if** the command matches the reason, you understand it, and it does not read secrets, delete data, touch the collector spool, change sudoers, SSH, Tailscale or the firewall, install packages or reboot. When unsure: `deny`, then swipe-reply to ask what it is trying to do.
 3. Tap **Approve with Face ID** (needs Tailscale on). If the page will not open, reply `approve <code>` from your authenticator app instead.
 4. Watch the `root:` messages. Send `revoke` at any time. Root ends by itself when that run finishes, or after 30 minutes.
 5. If you do nothing, the request expires after 15 minutes and counts as denied.
@@ -70,13 +71,13 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
 ## When something is down
 | Down | What still works |
 | --- | --- |
-| Slack or the gateway | Notifications arrive in **ntfy** instead (after about 3 minutes). Commands need SSH |
-| Tailscale on the phone | Approve root with `approve <code>` in Slack |
-| Claude (rate limit or auth) | Self-heal and watchdogs keep running; you get `UNRESOLVED` or nothing. `status` and `details` still work |
+| Telegram or the gateway | Notifications arrive in **ntfy** instead (after about 3 minutes). Commands need SSH |
+| Tailscale on the phone | Approve root with `approve <code>` in Marvin's chat |
+| Claude (credits used up, spend limit hit, or auth) | Self-heal and watchdogs keep running; you get `UNRESOLVED` or nothing. `status` and `details` still work |
 | The server | Nothing here helps. Healthchecks alerts tell you it is offline |
 
 ## Kill switches
-- **Slack:** `revoke` (root only) or `pause` (everything automatic).
+- **Telegram:** `revoke` (root only) or `pause` (everything automatic), in Marvin's chat.
 - **SSH** (from `~` on the Mac; away from home add `-o HostName=home-server.tail26188d.ts.net -o HostKeyAlias=192.168.10.78`):
   ```bash
   ssh home-server 'sudo /usr/bin/python3 /opt/home-server-devops/bin/elevation.py revoke'
@@ -94,7 +95,7 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
   ```
 
 ## Lost phone or leaked access
-1. **Slack:** at api.slack.com/apps, open Home Server Ops, go to OAuth & Permissions, and revoke the token. In Slack account settings, sign the phone out. Notifications fall back to ntfy.
+1. **Telegram:** from another device, Settings, Devices, terminate the lost phone's session. If a bot token may have leaked, message @BotFather, `/revoke` and pick the bot (Marvin, Curator), then put the new token on the server (see the chat plan, "Telegram setup"). Notifications fall back to ntfy meanwhile.
 2. **Root approval:** from the Mac, `ssh -t home-server 'sudo /usr/bin/python3 /opt/home-server-devops/bin/elevation.py revoke'`, then remove the passkey with `ssh -t home-server 'sudoedit /etc/home-server-devops/passkeys.json'` (delete the entry, or replace the contents with `[]`).
 3. **Authenticator:** create a new secret and scan it on the new phone. Unlock sudo first with `ssh -tt home-server 'sudo -v'`, because the pipe below cannot prompt:
    ```bash
@@ -106,7 +107,7 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
 ## Limits worth knowing
 - Alert sessions: at most 4 a day, 30 minutes apart, 20 minutes each; the same failure set is handled at most once per 3 hours.
 - Chat: 40 agent runs a day. Root: one run, 30 minutes; requests expire after 15 minutes; five wrong codes lock code approval for 15 minutes.
-- The agent's Claude token expires about **2027-11-27**. Renew it before then (`claude setup-token`, then `check-auth.sh`; see the agent plan, phase 3).
+- Claude runs bill to your **Console API credits** (key in `/etc/home-server-devops/anthropic-api-key`). Keep a monthly spend limit set in the Console; when it is reached, runs fail until next month or until you raise it. Estimated use is about US$15 to 25 a month. If the key file is removed, the agents fall back to the old subscription token (expires about 2027-11-27). Check either with `sudo ./check-auth.sh`.
 
 ## Where things are on the server
 - Incident and chat logs: `/var/log/home-server-devops/incidents/` (one file per run). Commands: `ops.log`. Chat commands: `chat.log`.

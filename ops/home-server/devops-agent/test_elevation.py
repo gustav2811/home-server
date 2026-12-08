@@ -34,7 +34,7 @@ EXEC_CMD = "sudo -n /opt/home-server-devops/bin/ops exec 'systemctl restart dock
 
 
 def reset():
-    for p in (ev.DB, Path(f"{ev.DB}-wal"), Path(f"{ev.DB}-shm"), ev.CURRENT_RUN, ev.NOTES, cr.VAR / "notifications.json",
+    for p in (ev.DB, Path(f"{ev.DB}-wal"), Path(f"{ev.DB}-shm"), ev.CURRENT_RUN, ev.NOTES, cr.VAR / "notifications.json", cr.VAR / "main_session.json",
               ev.VAR / "totp-state.json", el.PASSKEYS, el.TOTP_SECRET, ev.VAR / "passkey-enrol.json"):
         p.unlink(missing_ok=True)
     for folder in (el.GRANTS, el.SPOOL / "pending", el.SPOOL / "decisions", cr.SPOOL / "outbox"):

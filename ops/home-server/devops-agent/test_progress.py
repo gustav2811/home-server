@@ -18,7 +18,7 @@ CFG = {"rp_id": "h.example", "origin": "https://h.example:8460", "base_url": "ht
 
 
 def reset():
-    for p in (ev.DB, ev.CURRENT_RUN, cr.VAR / "notifications.json", ev.NOTES):
+    for p in (ev.DB, ev.CURRENT_RUN, cr.VAR / "notifications.json", cr.VAR / "main_session.json", ev.NOTES):
         p.unlink(missing_ok=True)
     for folder in ((cr.SPOOL / "outbox"), el.GRANTS):
         folder.mkdir(parents=True, exist_ok=True)

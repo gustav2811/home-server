@@ -10,7 +10,7 @@
 Flow: the agent calls `ops exec '<command>'` alone in a turn. The root-owned PreToolUse hook
 (elevation_hook.py) defers it, the worker records an approval request here and alerts the owner.
 The owner approves with a passkey on the tailnet page (verified HERE, not by the web process)
-or with a TOTP code in Slack. That writes a grant for that one session, valid 30 minutes or until
+or with a TOTP code in chat. That writes a grant for that one session, valid 30 minutes or until
 the run ends, and the session resumes. `ops exec` re-checks the grant before running anything.
 """
 import base64

@@ -24,7 +24,7 @@ d.LOCK = ev.VAR / "session.lock"
 
 
 def reset():
-    for path in (ev.DB, ev.CURRENT_RUN, ev.NOTES, cr.VAR / "notifications.json", Path(str(ev.DB) + "-wal"), Path(str(ev.DB) + "-shm")):
+    for path in (ev.DB, ev.CURRENT_RUN, ev.NOTES, cr.VAR / "notifications.json", cr.VAR / "main_session.json", Path(str(ev.DB) + "-wal"), Path(str(ev.DB) + "-shm")):
         path.unlink(missing_ok=True)
     for p in (SPOOL / "outbox").iterdir():
         p.unlink()
@@ -207,7 +207,7 @@ class Worker(unittest.TestCase):
         self.assertEqual((reply["text"], reply["update_key"]), ("It kept crashing on start.", first["key"]))  # becomes the answer
         self.assertEqual(reply["blocks"][0], {"type": "markdown", "text": "It kept crashing on start."})
 
-    def test_top_level_message_continues_recent_chat_only(self):
+    def test_the_chat_is_one_long_conversation(self):
         ev.enqueue("owner", {"text": "hi", "thread": None, "notif": None})
         fake = FakeClaude([("hello", False, 1), ("still here", False, 1)])
         self.run_work(fake)
@@ -215,14 +215,41 @@ class Worker(unittest.TestCase):
         self.run_work(fake)
         self.assertFalse(fake.calls[0]["resume"])
         self.assertEqual((fake.calls[1]["session"], fake.calls[1]["resume"]), (fake.calls[0]["session"], True))
-        idx = cr.load_index()
-        for e in idx.values():
-            e["ts"] -= d.OWNER_CONTINUE_SECONDS + 5
-        cr.save_index(idx)
-        ev.enqueue("owner", {"text": "much later", "thread": None, "notif": None})
-        fake.replies = [("new chat", False, 1)]
+        m = json.loads(d.MAIN_SESSION.read_text())
+        m["last"] -= 3 * 3600  # hours later is still the same conversation (the old rule cut it after 30 minutes)
+        d.MAIN_SESSION.write_text(json.dumps(m))
+        ev.enqueue("owner", {"text": "back again", "thread": None, "notif": None})
+        fake.replies = [("welcome back", False, 1)]
         self.run_work(fake)
-        self.assertFalse(fake.calls[2]["resume"])
+        self.assertEqual((fake.calls[2]["session"], fake.calls[2]["resume"]), (fake.calls[0]["session"], True))
+        self.assertEqual(json.loads(d.MAIN_SESSION.read_text())["messages"], 3)
+
+    def test_weekly_fresh_start_carries_a_recap(self):
+        ev.enqueue("owner", {"text": "is jellyfin ok?", "thread": None, "notif": None})
+        fake = FakeClaude([("Jellyfin is fine.", False, 1)])
+        self.run_work(fake)
+        m = json.loads(d.MAIN_SESSION.read_text())
+        m["started"] -= d.MAIN_MAX_AGE + 5
+        d.MAIN_SESSION.write_text(json.dumps(m))
+        ev.enqueue("owner", {"text": "and immich?", "thread": None, "notif": None})
+        fake.replies = [("Immich too.", False, 1)]
+        self.run_work(fake)
+        self.assertFalse(fake.calls[1]["resume"])
+        self.assertNotEqual(fake.calls[1]["session"], fake.calls[0]["session"])
+        prompt = fake.calls[1]["prompt"]
+        self.assertIn("EARLIER IN THIS CHAT", prompt)
+        self.assertIn("owner: is jellyfin ok?", prompt)
+        self.assertIn("you: Jellyfin is fine.", prompt)
+        self.assertNotIn("EARLIER IN THIS CHAT", fake.calls[0]["prompt"].replace("is jellyfin", ""))  # nothing to recap the first time
+        self.assertEqual(json.loads(d.MAIN_SESSION.read_text())["session"], fake.calls[1]["session"])
+
+    def test_reply_to_an_incident_leaves_the_chat_session_alone(self):
+        nid = cr.register_notification("x.md", session="incident-1", kind="report")
+        ev.enqueue("owner", {"text": "why?", "thread": "12", "notif": nid})
+        fake = FakeClaude([("because", False, 1)])
+        self.run_work(fake)
+        self.assertEqual((fake.calls[0]["session"], fake.calls[0]["resume"]), ("incident-1", True))
+        self.assertFalse(d.MAIN_SESSION.exists())
 
     def test_note_changes_are_shown_to_owner(self):
         ev.enqueue("owner", {"text": "remember: no HA restarts after 18:00", "thread": None, "notif": None})
@@ -310,7 +337,7 @@ class Launch(unittest.TestCase):
                 pass
         clean = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
         with patch.dict(os.environ, clean, clear=True), patch.object(d.subprocess, "Popen", FakePopen), \
-                patch.object(d.Path, "read_text", return_value="tok"):
+                patch.object(d.claude_auth, "credential", return_value=("ANTHROPIC_API_KEY", "sk-ant-api03-test")):
             d.run_claude("p", "sess-9", resume=False)
             d.run_claude("p", "sess-9", resume=True)
         self.assertIn("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", seen[0])
@@ -321,9 +348,50 @@ class Launch(unittest.TestCase):
         self.assertEqual(seen[0][seen[0].index("--output-format") + 1], "stream-json")
         self.assertEqual(seen[0][seen[0].index("--allowedTools") + 1:seen[0].index("--allowedTools") + 3], [d.OPS_RULE, d.PROPOSALS_RULE])
 
-    def test_refuses_when_an_api_key_would_bypass_the_subscription(self):
+    def test_refuses_when_a_stray_key_is_in_the_environment(self):
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test"}), self.assertRaises(SystemExit):
             d.run_claude("p", "s", resume=False)
+
+
+class ClaudeAuth(unittest.TestCase):
+    """Exactly one credential reaches the agent: the Console key when present, else the subscription token."""
+
+    def setUp(self):
+        self.key, self.oauth = d.claude_auth.API_KEY_FILE, d.claude_auth.OAUTH_FILE
+        self.clean = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_") and k != "CLAUDE_CODE_OAUTH_TOKEN"}
+
+    def tearDown(self):
+        self.key.unlink(missing_ok=True)
+        self.oauth.unlink(missing_ok=True)
+
+    def test_api_key_preferred_and_everything_else_stripped(self):
+        self.oauth.write_text("oat-token\n")
+        self.key.write_text(" sk-ant-api03-abc\n")
+        with patch.dict(os.environ, {**self.clean, "CLAUDE_CODE_OAUTH_TOKEN": "inherited"}, clear=True):
+            env, prefix = d.claude_auth.runuser_prefix("agent")
+            self.assertEqual(d.claude_auth.method(), "Console API key")
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-ant-api03-abc")
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        self.assertEqual(prefix[:6], ["runuser", "-w", "ANTHROPIC_API_KEY", "-u", "agent", "--"])
+        stripped = {prefix[i + 1] for i, a in enumerate(prefix) if a == "-u" and i > 5}
+        self.assertEqual(stripped, {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"})
+        self.assertNotIn("sk-ant-api03-abc", " ".join(prefix))  # the secret travels in the environment, never argv
+
+    def test_subscription_token_until_the_key_exists(self):
+        self.oauth.write_text("oat-token")
+        with patch.dict(os.environ, self.clean, clear=True):
+            env, prefix = d.claude_auth.runuser_prefix("agent")
+            self.assertEqual(d.claude_auth.method(), "subscription token")
+        self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "oat-token")
+        self.assertIn("ANTHROPIC_API_KEY", prefix)  # stripped
+
+    def test_refuses_a_wrong_key_or_none(self):
+        with patch.dict(os.environ, self.clean, clear=True):
+            with self.assertRaises(d.claude_auth.Refused):
+                d.claude_auth.credential()
+            self.key.write_text("sk-ant-admin01-nope")
+            with self.assertRaises(d.claude_auth.Refused):
+                d.claude_auth.credential()
 
 
 class RootMessages(unittest.TestCase):

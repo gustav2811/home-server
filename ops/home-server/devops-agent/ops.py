@@ -649,7 +649,7 @@ def cmd_forget_note(number: str) -> int:
 
 def cmd_exec(command: str) -> int:
     """Run one command as root, only while the owner's approval (a grant) is valid for this session.
-    Approval comes from elevation.py (passkey on the tailnet page or TOTP in Slack); every command
+    Approval comes from elevation.py (passkey on the tailnet page or TOTP in chat); every command
     and its exit code is logged and echoed to the owner."""
     import chat_root
     import devops_events

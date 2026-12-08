@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Phone chat, event worker and emergency elevation (phases 1 to 3): Slack gateway, root command handler,
+# Phone chat, event worker and emergency elevation (phases 1 to 3): Telegram gateway, root command handler,
 # event inbox, worker, notification IDs, elevation hook, approval page. Runs install.sh first (ops wrapper, sudoers, state directories).
 # Run as root from a staged copy of this directory. Idempotent. Never changes the stage
-# file, timer enablement or the OAuth token; sudoers comes only from install.sh (visudo-checked). The gateway only starts once both
-# /etc/home-server-devops/slack-token and chat.json exist (setup: docs/home-server-devops-chat-plan.md, "Phase 1 setup").
+# file, timer enablement or the Claude credential; sudoers comes only from install.sh (visudo-checked). The gateway only starts once both
+# /etc/home-server-devops/telegram-marvin-token and chat.json exist (setup: docs/home-server-devops-chat-plan.md, "Telegram setup").
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py attention.py curator.py curate shelf_covers.py
+python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py claude_auth.py attention.py curator.py curate shelf_covers.py
 python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
@@ -23,7 +23,8 @@ systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf /etc/tmpf
 install -m 0644 -o root -g root devops_events.py /opt/home-server-devops/bin/devops_events.py
 install -m 0644 -o root -g root cards.py /opt/home-server-devops/bin/cards.py
 install -m 0644 -o root -g root attention.py /opt/home-server-devops/bin/attention.py
-install -m 0644 -o root -g root slack_socket.py /opt/home-server-devops/bin/slack_socket.py
+install -m 0755 -o root -g root claude_auth.py /opt/home-server-devops/bin/claude_auth.py
+rm -f /opt/home-server-devops/bin/slack_socket.py  # Slack gateway retired 2026-12
 install -m 0644 -o root -g root elevation.py /opt/home-server-devops/bin/elevation.py
 install -m 0755 -o root -g root approve_web.py /opt/home-server-devops/bin/approve_web.py
 install -d -m 0755 -o root -g root /opt/home-server-devops/hooks
@@ -72,17 +73,22 @@ if [[ -f /etc/home-server-devops/elevation.json ]]; then
   systemctl enable home-server-devops-approve.service
   systemctl restart home-server-devops-approve.service
 fi
-if [[ -f /etc/home-server-devops/slack-token && -f /etc/home-server-devops/chat.json ]]; then
-  chmod 0600 /etc/home-server-devops/slack-token
-  chown root:root /etc/home-server-devops/slack-token
-  # Socket Mode token is optional: an empty file keeps the gateway on polling.
-  [[ -f /etc/home-server-devops/slack-app-token ]] || install -m 0600 -o root -g root /dev/null /etc/home-server-devops/slack-app-token
-  chmod 0600 /etc/home-server-devops/slack-app-token
-  chown root:root /etc/home-server-devops/slack-app-token
+# Claude credential: the Console API key, when present, replaces the subscription token (claude_auth.py).
+if [[ -f /etc/home-server-devops/anthropic-api-key ]]; then
+  chmod 0600 /etc/home-server-devops/anthropic-api-key
+  chown root:root /etc/home-server-devops/anthropic-api-key
+fi
+if [[ -f /etc/home-server-devops/telegram-marvin-token && -f /etc/home-server-devops/chat.json ]]; then
+  # The curator's bot is optional: an empty file sends its cards to Marvin's chat.
+  [[ -f /etc/home-server-devops/telegram-curator-token ]] || install -m 0600 -o root -g root /dev/null /etc/home-server-devops/telegram-curator-token
+  for f in telegram-marvin-token telegram-curator-token; do
+    chmod 0600 "/etc/home-server-devops/$f"
+    chown root:root "/etc/home-server-devops/$f"
+  done
   chmod 0644 /etc/home-server-devops/chat.json
   systemctl enable home-server-devops-chat.service
   systemctl restart home-server-devops-chat.service
   echo "gateway enabled and (re)started"
 else
-  echo "gateway installed but not started: create slack-token and chat.json first"
+  echo "gateway installed but not started: create telegram-marvin-token and chat.json first"
 fi

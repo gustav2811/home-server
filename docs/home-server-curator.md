@@ -12,16 +12,16 @@ Every night at 00:30 the curator programmes the Jellyfin library like a repertor
 | **Franchise shelves**: TMDB film franchises as seeds; the curator can rename, merge, add series, or create its own (Game of Thrones and A Knight of the Seven Kingdoms make "Westeros") | Jellyfin collections, with Mediux collection art when built from a TMDB franchise | Curator |
 | **Popular Now**: this week's TMDB trending films that are already on disk | Jellyfin collection | Automatic |
 | **Picked for You**: 8 to 15 unwatched films per viewer, from their history and favourites | A private playlist per Jellyfin user | Curator |
-| **Clear-out**: series nobody has opened in 120 days (or ever, once 60 days old), largest first, at most 3 a day | Slack card: **Delete files** / **Keep** | **You.** Delete is permanent, after Slack's "Delete for good?" confirm |
-| **Requests**: trending films not on disk, at most 2 a day | Slack card: **Request** / **Skip** | **You.** Request adds the film to Radarr and starts a search |
+| **Clear-out**: series nobody has opened in 120 days (or ever, once 60 days old), largest first, at most 3 a day | Card in the curator's Telegram chat: **Delete files** / **Keep** | **You.** Delete is permanent, after a "Delete for good?" message with its own **Delete** button |
+| **Requests**: trending films not on disk, at most 2 a day | Card in the curator's chat: **Request** / **Skip** | **You.** Request adds the film to Radarr and starts a search |
 
-The Slack cards from the night run are held until **07:35** (Marvin's quiet hours). Only you see Slack; viewers only see Jellyfin.
+The cards from the night run are held until **07:35** (Marvin's quiet hours). They arrive in the curator's own Telegram chat (a separate bot from Marvin). Only you see it; viewers only see Jellyfin.
 
 ## The feedback loop
 The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` and gives it to the editor every night:
 - **Revert** on a cover in the programme card restores what was there before and counts against that Mediux creator.
 - **Replacing a cover yourself** (a new `poster.*` file, or a new image in Jellyfin) is noticed the next night: the curator marks it as yours, never touches it again, and counts it against that creator.
-- **Your words**: reply in the thread of any curator card, or start a message to Marvin with `curator` ("curator: less neon, more noir"). It is saved and the programme is reworked straight away (at most 3 extra runs a day; after that, at the next nightly run).
+- **Your words**: write anything in the curator's chat ("less neon, more noir"), or start a message to Marvin with `curator`. It is saved and the programme is reworked straight away (at most 3 extra runs a day; after that, at the next nightly run).
 - **Keep / Delete / Request / Skip** taps are remembered. A kept series is not suggested again for 6 months.
 - The editor writes short taste notes each night from all of the above.
 
@@ -45,7 +45,7 @@ The curator is an **agent loop**, built like Marvin. Rules are enforced in the t
   - `taste-notes`, `note`.
 
   Outside a run, every write is refused. In a dry run, every write is refused and recorded as "would".
-- **Deletion and requests happen only on your tap.** A Slack button goes gateway → inbox → `chat_root.py` → `curator.decide()`, the same owner-checked path as Marvin's other buttons. Before deleting, it re-reads the series from Sonarr and refuses if its ID or path changed. Proposals expire after 14 days, and a second tap does nothing. Deletion is `DELETE /api/v3/series/{id}?deleteFiles=true&addImportListExclusion=true`.
+- **Deletion and requests happen only on your tap.** A button tap goes gateway → inbox → `chat_root.py` → `curator.decide()`, the same owner-checked path as Marvin's other buttons. Before deleting, it re-reads the series from Sonarr and refuses if its ID or path changed. Proposals expire after 14 days, and a second tap does nothing. Deletion is `DELETE /api/v3/series/{id}?deleteFiles=true&addImportListExclusion=true`.
 - Covers are written atomically, owned by the media owner, and only inside `/srv/home-storage/household/{movies,series}/Library`. An older file of the same name is moved to `/var/lib/home-server-curator/art-backups/` first, so **Revert** can restore it.
 - The Arr API keys are read from their own `config.xml` at run time; nothing is copied. Mediux etiquette: ETag revalidation, no polling, back off on 429/503, the creator named on every card.
 

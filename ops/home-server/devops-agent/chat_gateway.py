@@ -1,15 +1,22 @@
 #!/usr/bin/python3
-"""Slack gateway for the devops agent (runs as the unprivileged user home-server-devops-chat).
+"""Telegram gateway for Marvin and the curator (runs as the unprivileged user home-server-devops-chat).
 
   chat_gateway.py run                 long-running service (systemd)
-  chat_gateway.py discover TOKENFILE  print the workspace ID and who has messaged the bot, for chat.json
+  chat_gateway.py discover TOKENFILE  print the bot's name and the user IDs that have messaged it, for chat.json
 
-This process holds the bot token and nothing else: no sudo, no docker, no OAuth token.
-It only makes outbound HTTPS calls to slack.com (polling the owner's DM with the bot; no
-Socket Mode, no public webhook), accepts messages only from the owner, and never runs commands
-itself. Requests go to the root handler (chat_root.py) through the inbox spool; replies and
-notifications come back through the outbox spool.
+Each agent is its own Telegram bot, so the owner has one long-lived private chat per agent
+("Marvin", "Curator"). This process holds the bot tokens and nothing else: no sudo, no docker, no
+Claude credential. It only makes outbound HTTPS calls to api.telegram.org (long polling; no
+webhook, no listening port), accepts messages and button taps only from the owner's private chat,
+and never runs commands itself. Requests go to the root handler (chat_root.py) through the inbox
+spool, tagged with the agent whose chat they came from; replies and notifications come back
+through the outbox spool, each tagged with the bot that should send it.
+
+Cards are built as Block Kit-style dicts by cards.py (one format for all senders); this gateway
+renders them to Telegram HTML plus an inline keyboard. Every piece of text is HTML-escaped first,
+so model or log text can never become markup, and links survive only to our own approval host.
 """
+import html
 import json
 import os
 import re
@@ -17,79 +24,94 @@ import secrets
 import sys
 import threading
 import time
-from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SPOOL = Path(os.environ.get("CHAT_SPOOL", "/var/spool/home-server-devops-chat"))
 STATE = Path(os.environ.get("CHAT_STATE", "/var/lib/home-server-devops-chat"))
 CONFIG = Path(os.environ.get("CHAT_CONFIG", "/etc/home-server-devops/chat.json"))
-API = "https://slack.com/api"
+API = "https://api.telegram.org"
 
-POLL_SECONDS = 5               # conversations.history is Tier 3 (~50/min) for internal apps
-HISTORY_WINDOW = 24 * 3600     # threads older than this are no longer watched for replies
+AGENTS = ("marvin", "curator")
+LONG_POLL = 50                 # seconds getUpdates waits for news
 MAX_MESSAGE_AGE = 600          # ignore owner messages older than 10 minutes (e.g. sent while down)
 INBOUND_PER_MINUTE = 20
 OUTBOX_MAX_AGE = 24 * 3600     # drop undeliverable notifications after a day
-MAX_TEXT = 3900
-MSG_MAP_KEEP = 500
+MAX_TEXT = 4096                # Telegram's limit for one message
+MAP_KEEP = 500
 OUTBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
-TS = re.compile(r"^[0-9]{10}\.[0-9]{6}$")
-SLACK_ID = re.compile(r"^[A-Z0-9]{8,12}$")
-TOKEN = re.compile(r"^xoxb-[0-9]+-[0-9]+-[A-Za-z0-9]{20,40}$")
-APP_TOKEN = re.compile(r"^xapp-[0-9]+-[A-Z0-9]+-[0-9]+-[a-f0-9]{32,80}$")
+MSG_ID = re.compile(r"^[0-9]{1,12}$")
+TOKEN = re.compile(r"^[0-9]{6,12}:[A-Za-z0-9_-]{30,50}$")
 MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
 # Buttons: action_id -> inbox command. Values are re-validated here and again by the root handler.
 ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause", "resume": "resume",
            "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "snooze_morning": "snooze",
            "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
-SOCKET_PING_SECONDS = 30
 NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
 CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert)_([0-9]{1,9})$")
+CALLBACK = re.compile(r"^(\??)([a-z_0-9]{1,40})(?:\|([a-z0-9:]{1,20}))?$")  # "?" = ask to confirm first
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home"}
 SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
+TOASTS = {"feedback_up": "Thanks! Noted 👍", "feedback_down": "Thanks for telling me. I'll take that into account 👎"}
 
-# Slack's message box treats a leading "/" as a slash command, so commands are plain words.
-# A message must be exactly the command, so free text such as "stop restarting immich" is
-# never mistaken for "stop".
-HELP = ("Hi, I'm Marvin, your house steward. Anything you write comes to me. Reply in a notification's thread to continue that incident; "
-        "a new message continues your last chat for 30 minutes.\n"
-        "Commands (send the word on its own, or /marvin <word>; answered straight away):\n"
-        "status  short server status\n"
-        "details [id]  full report for a notification (or reply 'details' in its thread)\n"
-        "stop  kill a running agent session\n"
-        "pause  kill switch: stage 1, alert dispatch off, queued events cancelled\n"
-        "resume  alert dispatch back on (stage stays as is)\n"
-        "forget  clear all owner notes the agent keeps\n"
-        "snooze [2h|morning]  only problems and root requests for a while (default 1h); unsnooze to undo\n"
+# A message must be exactly the command (a leading "/" is fine), so free text such as
+# "stop restarting immich" is never mistaken for "stop".
+HELP = ("Hi, I'm Marvin, your house steward. This chat is our one long conversation: anything you write comes to me and "
+        "I remember it. Swipe to reply to one of my notifications to ask about that incident.\n\n"
+        "Commands (answered straight away, no AI involved):\n"
+        "/status  short server status\n"
+        "/home  the dashboard (pinned at the top)\n"
+        "/details [id]  full report for a notification (or reply 'details' to it)\n"
+        "/stop  kill a running agent session\n"
+        "/pause  kill switch: stage 1, alert dispatch off, queued events cancelled\n"
+        "/resume  alert dispatch back on (stage stays as is)\n"
+        "/forget  clear all owner notes I keep\n"
+        "/snooze [2h|morning]  only problems and root requests for a while (default 1h); /unsnooze to undo\n"
         "approve 123456  approve the pending root request with your authenticator code\n"
-        "deny  refuse the pending root request\n"
-        "revoke  end root access now and stop running root commands\n"
-        "help  this list")
+        "/deny  refuse the pending root request\n"
+        "/revoke  end root access now and stop running root commands\n"
+        "/help  this list")
+CURATOR_HELP = ("Hi, I'm the curator. I programme the Jellyfin shelves every night and post what I changed here. "
+                "Tell me in plain words what you'd like different (\"less neon, more film noir\", \"no kids films in Ron's picks\") "
+                "and I'll rework tonight's programme. Use the buttons on my cards to delete, keep, request or revert.")
+COMMANDS = {
+    "marvin": [("status", "short server status"), ("home", "dashboard"), ("details", "last notification in full"),
+               ("snooze", "only problems for 1h"), ("unsnooze", "back to normal"), ("stop", "kill the running session"),
+               ("pause", "kill switch"), ("resume", "alerts back on"), ("deny", "refuse the root request"),
+               ("revoke", "end root access now"), ("forget", "clear owner notes"), ("help", "what I can do")],
+    "curator": [("help", "what the curator does")],
+}
 
 
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
-def interpret(text: str, reply_notif: str | None) -> tuple[str, str, str]:
+def interpret(text: str, reply_notif: str | None, agent: str = "marvin") -> tuple[str, str, str]:
     """Map an owner message to ("inbox", cmd, arg) for the root handler or ("reply", text, "")."""
     words = text.strip().lower().split()
+    if words and words[0].startswith("/"):
+        words[0] = words[0].split("@", 1)[0]  # /status@marvin_home_bot
+    head = words[0].lstrip("/!") if words else ""
+    if agent == "curator":
+        if not words or (len(words) == 1 and head in ("help", "start", "commands")):
+            return ("reply", CURATOR_HELP, "")
+        return ("inbox", "message", text.strip()[:2000])
     if not words:
         return ("reply", HELP, "")
-    head = words[0].lstrip("/!")
     if len(words) == 1 and head in SIMPLE:
         return ("inbox", head, "")
+    if len(words) == 1 and head == "dashboard":
+        return ("inbox", "home", "")
     if head == "snooze" and len(words) <= 2:
         arg = words[1] if len(words) == 2 else "1h"
         if SNOOZE_ARG.fullmatch(arg):
             return ("inbox", "snooze", "morning" if arg == "tomorrow" else arg)
-        return ("reply", "Snooze for 1h to 12h, or until morning: `snooze 2h`, `snooze morning`.", "")
+        return ("reply", "Snooze for 1h to 12h, or until morning: snooze 2h, snooze morning.", "")
     if head == "approve" and len(words) <= 2:
         if len(words) == 2 and re.fullmatch(r"[0-9]{6}", words[1]):
             return ("inbox", "approve", words[1])
@@ -99,17 +121,18 @@ def interpret(text: str, reply_notif: str | None) -> tuple[str, str, str]:
         if nid and not NOTIF_ID.fullmatch(nid):
             return ("reply", "Notification IDs look like a7f3.", "")
         return ("inbox", "details", nid)
-    if len(words) == 1 and head in ("help", "commands"):
+    if len(words) == 1 and head in ("help", "commands", "start"):
         return ("reply", HELP, "")
     return ("inbox", "message", text.strip()[:2000])
 
 
-def owner_text(msg: dict, owner_user: str, now: float) -> str | None:
-    """Text of a fresh plain message typed by the owner, else None (bots, edits, joins, files...)."""
-    if msg.get("type") != "message" or msg.get("subtype") or msg.get("bot_id") or msg.get("user") != owner_user:
+def owner_text(msg: dict, owner: int, now: float) -> str | None:
+    """Text of a fresh plain message the owner typed in their private chat with the bot, else None."""
+    sender, chat = msg.get("from") or {}, msg.get("chat") or {}
+    if sender.get("id") != owner or sender.get("is_bot") or chat.get("type") != "private" or chat.get("id") != owner:
         return None
-    ts = msg.get("ts")
-    if not isinstance(ts, str) or not TS.fullmatch(ts) or now - float(ts) > MAX_MESSAGE_AGE:
+    date = msg.get("date")
+    if not isinstance(date, int) or now - date > MAX_MESSAGE_AGE:
         return None
     text = msg.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 2000:
@@ -117,36 +140,129 @@ def owner_text(msg: dict, owner_user: str, now: float) -> str | None:
     return text
 
 
-def escape(text: str) -> str:
-    """Slack treats <...> as links and mentions (<!channel>); never let log text create them."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+# ---------- rendering cards to Telegram HTML ----------
+
+def esc(text: str) -> str:
+    return html.escape(str(text or ""), quote=False)
 
 
-def safe_markdown(text: str, allowed_host: str | None) -> str:
-    """Model output in a markdown block: keep links only to our own tailnet host, else show them as text."""
-    def repl(m):
-        label, url = m.group(1), m.group(2)
-        return m.group(0) if allowed_host and url.startswith(f"https://{allowed_host}") else f"{label} ({url})"
-    return MD_LINK.sub(repl, text)
+def _outside_code(text: str, fn) -> str:
+    """Apply fn to the parts of already-escaped text that are not <pre>/<code> spans."""
+    parts = re.split(r"(<pre>.*?</pre>|<code>.*?</code>)", text, flags=re.S)
+    return "".join(p if p.startswith(("<pre>", "<code>")) else fn(p) for p in parts)
 
 
-def escape_blocks(node, allowed_host: str | None = None):
-    """Escape every mrkdwn text object and defang links in markdown blocks, wherever they sit in a card."""
-    if isinstance(node, list):
-        return [escape_blocks(n, allowed_host) for n in node]
-    if not isinstance(node, dict):
-        return node
-    out = {k: escape_blocks(v, allowed_host) for k, v in node.items()}
-    if out.get("type") == "mrkdwn" and isinstance(out.get("text"), str):
-        out["text"] = escape(out["text"])
-    if out.get("type") == "markdown" and isinstance(out.get("text"), str):
-        out["text"] = safe_markdown(out["text"], allowed_host)
+def mrkdwn(text: str) -> str:
+    """Slack-style mrkdwn written by cards.py (*bold*, _italic_, `code`, ```pre```) -> Telegram HTML."""
+    t = esc(text)
+    t = re.sub(r"```(.*?)```", lambda m: f"<pre>{m.group(1).strip(chr(10))}</pre>", t, flags=re.S)
+    t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+
+    def inline(s: str) -> str:
+        s = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"<b>\1</b>", s)
+        return re.sub(r"(?<![\w])_([^_\n]+)_(?![\w])", r"<i>\1</i>", s)
+    return _outside_code(t, inline)
+
+
+def markdown(text: str, allowed_host: str | None) -> str:
+    """Model output (CommonMark-ish) -> Telegram HTML. Links only to our own host stay links."""
+    t = esc(text)
+    t = re.sub(r"```[a-z]*\n?(.*?)```", lambda m: f"<pre>{m.group(1).rstrip(chr(10))}</pre>", t, flags=re.S)
+    t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+
+    def inline(s: str) -> str:
+        def link(m):
+            label, url = m.group(1), html.unescape(m.group(2))
+            if allowed_host and url.startswith(f"https://{allowed_host}/"):
+                return f'<a href="{html.escape(url)}">{label}</a>'
+            return f"{label} ({m.group(2)})"
+        s = MD_LINK.sub(link, s)
+        s = re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", s, flags=re.M)
+        s = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", s)
+        s = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"<i>\1</i>", s)
+        return re.sub(r"^[ \t]*[-*] +", "• ", s, flags=re.M)
+    return _outside_code(t, inline)
+
+
+def plain_of(html_text: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", html_text))
+
+
+class Rendered:
+    def __init__(self):
+        self.lines: list[str] = []
+        self.rows: list[list[dict]] = []
+        self.confirms: dict[str, str] = {}
+
+
+def text_of(obj) -> str:
+    if not isinstance(obj, dict) or not isinstance(obj.get("text"), str):
+        return ""
+    return mrkdwn(obj["text"]) if obj.get("type") == "mrkdwn" else esc(obj["text"])
+
+
+def button(b: dict, out: Rendered) -> dict | None:
+    label = (b.get("text") or {}).get("text") or "?"
+    url = b.get("url")
+    if isinstance(url, str):
+        return {"text": label[:64], "url": url} if url.startswith("https://") else None
+    action = str(b.get("action_id") or "")
+    value = str(b.get("value") or "")
+    data = f"{action}|{value}" if value else action
+    if not CALLBACK.fullmatch(data):
+        return None
+    if isinstance(b.get("confirm"), dict):  # Telegram has no confirm dialog: the tap asks first
+        c = b["confirm"]
+        out.confirms[data] = plain_of(text_of(c.get("text")) or "Are you sure?")[:500] + "|" + \
+            ((c.get("confirm") or {}).get("text") or "Yes")[:30]
+        data = "?" + data
+    return {"text": label[:64], "callback_data": data}
+
+
+def render(blocks: list | None, fallback: str, allowed_host: str | None) -> Rendered:
+    out = Rendered()
+    if not blocks:
+        out.lines.append(esc(fallback))
+        return out
+    for b in blocks[:50]:
+        kind = b.get("type")
+        if kind == "header":
+            out.lines.append(f"<b>{esc((b.get('text') or {}).get('text'))}</b>")
+        elif kind == "section":
+            parts = [text_of(b.get("text"))] + [text_of(f) for f in b.get("fields") or []]
+            out.lines.append("\n".join(p for p in parts if p))
+            acc = b.get("accessory")
+            if isinstance(acc, dict) and acc.get("type") == "button":
+                btn = button(acc, out)
+                if btn:
+                    out.rows.append([btn])
+        elif kind == "markdown":
+            out.lines.append(markdown(b.get("text") or "", allowed_host))
+        elif kind == "context":
+            parts = [plain_of(text_of(e)) for e in b.get("elements") or []]
+            joined = " · ".join(p for p in parts if p.strip())
+            if joined.strip(" ·"):
+                out.lines.append(f"<i>{esc(joined)}</i>")
+        elif kind == "actions":
+            row = [x for x in (button(e, out) for e in b.get("elements") or [] if e.get("type") == "button") if x]
+            words = [x for x in row if len(x["text"]) > 2]
+            for i in range(0, len(words), 3):
+                out.rows.append(words[i:i + 3])
+            if len(words) < len(row):  # emoji-only buttons (👍 👎) share a row of their own
+                out.rows.append([x for x in row if len(x["text"]) <= 2])
     return out
 
 
-def newer(a: str, b: str) -> bool:
-    return Decimal(a) > Decimal(b)
+def body(r: Rendered) -> tuple[str, str | None]:
+    """(text, parse_mode). HTML if it fits; else plain text, trimmed (cutting HTML could break a tag)."""
+    text = "\n\n".join(line for line in r.lines if line.strip()) or " "
+    if len(text) <= MAX_TEXT:
+        return text, "HTML"
+    flat = plain_of(text)
+    return (flat[:MAX_TEXT - 2] + " …") if len(flat) > MAX_TEXT else flat, None
 
+
+# ---------- Telegram API ----------
 
 class RateLimit:
     def __init__(self, per_minute: int):
@@ -160,59 +276,67 @@ class RateLimit:
         return True
 
 
-class Slack:
-    def __init__(self, token: str, app: bool = False):
-        if not (APP_TOKEN if app else TOKEN).fullmatch(token):
-            raise SystemExit("slack app-level token must look like xapp-..." if app else "slack token must be a bot token (xoxb-...)")
-        self._token = token
+class TelegramError(RuntimeError):
+    def __init__(self, method: str, desc: str):
+        super().__init__(f"telegram {method}: {desc[:120]}")
+        self.desc = desc
+
+
+class Telegram:
+    def __init__(self, token: str):
+        if not TOKEN.fullmatch(token):
+            raise SystemExit("telegram bot token must look like 123456789:AA... (from @BotFather)")
+        self._base = f"{API}/bot{token}"
 
         class NoRedirect(HTTPRedirectHandler):
             def redirect_request(self, *a, **k):
                 return None
         self._opener = build_opener(NoRedirect)
 
-    def call(self, method: str, **params) -> dict:
-        body = urlencode({k: (json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in params.items()}).encode()
-        req = Request(f"{API}/{method}", data=body, headers={
-            "Authorization": f"Bearer {self._token}", "Content-Type": "application/x-www-form-urlencoded"})
+    def call(self, method: str, http_timeout: float = 20, **params):
+        req = Request(f"{self._base}/{method}", data=json.dumps(params).encode(), headers={"Content-Type": "application/json"})
         try:
-            with self._opener.open(req, timeout=20) as resp:
-                data = json.loads(resp.read(2_000_000))
-        except HTTPError as exc:  # never include headers: they contain the token
-            if exc.code == 429:
-                time.sleep(min(int(exc.headers.get("Retry-After", "30") or 30), 120))
-            raise RuntimeError(f"slack {method} HTTP {exc.code}") from None
+            with self._opener.open(req, timeout=http_timeout) as resp:
+                data = json.loads(resp.read(4_000_000))
+        except HTTPError as exc:  # never include the URL: it contains the token
+            try:
+                data = json.loads(exc.read(100_000))
+            except Exception:
+                raise TelegramError(method, f"HTTP {exc.code}") from None
         except Exception as exc:
-            raise RuntimeError(f"slack {method} {type(exc).__name__}") from None
+            raise TelegramError(method, type(exc).__name__) from None
         if not data.get("ok"):
-            raise RuntimeError(f"slack {method} error: {str(data.get('error'))[:80]}")
-        return data
+            retry = (data.get("parameters") or {}).get("retry_after")
+            if isinstance(retry, int):
+                time.sleep(min(retry, 120))
+            raise TelegramError(method, str(data.get("description") or data.get("error_code")))
+        return data.get("result")
 
 
-def write_inbox(cmd: str, arg: str, thread: str | None, notif: str | None = None) -> None:
+def write_inbox(cmd: str, arg: str, thread: str | None, notif: str | None = None, agent: str = "marvin") -> None:
     name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
     tmp = SPOOL / "tmp" / name
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as fh:
-        json.dump({"v": 1, "cmd": cmd, "arg": arg, "thread": thread, "notif": notif, "ts": int(time.time())}, fh)
+        json.dump({"v": 3, "cmd": cmd, "arg": arg, "thread": thread, "notif": notif, "agent": agent, "ts": int(time.time())}, fh)
     os.replace(tmp, SPOOL / "inbox" / name)  # same filesystem: the root handler never sees a partial file
 
 
 class Gateway:
-    def __init__(self, slack: Slack, team_id: str, owner_user: str, app: Slack | None = None, allowed_host: str | None = None):
-        self.slack, self.owner_user, self.app, self.allowed_host = slack, owner_user, app, allowed_host
-        auth = slack.call("auth.test")
-        if auth.get("team_id") != team_id:
-            raise SystemExit("bot token belongs to a different Slack workspace than chat.json says")
-        self.channel = slack.call("conversations.open", users=owner_user)["channel"]["id"]
+    def __init__(self, bots: dict[str, Telegram], owner: int, allowed_host: str | None = None):
+        self.bots, self.owner, self.allowed_host = bots, owner, allowed_host
         self.lock = threading.Lock()
-        self.msg_map = self._load("msg_map.json", {})        # notification message ts -> notification id
-        self.key_map = self._load("key_map.json", {})        # message key -> ts, for in-place updates
-        self.seen_events: list[str] = []
-        state = self._load("poll.json", {})
-        self.last_top = state.get("last_top") or f"{time.time():.6f}"   # first start: nothing old is processed
-        self.seen_replies = state.get("seen_replies", {})            # thread parent ts -> newest handled reply ts
+        self.msg_map = self._load("msg_map.json", {})      # "agent:message_id" -> notification id
+        self.key_map = self._load("key_map.json", {})      # message key -> "agent:message_id", for edits in place
+        self.confirms = self._load("confirms.json", {})    # callback data -> "question|confirm label"
+        self.offsets = self._load("offsets.json", {})      # agent -> next update_id
+        self.prompts: list[str] = []                       # "agent:message_id" of open "Are you sure?" questions
         self.rate = RateLimit(INBOUND_PER_MINUTE)
+
+    def bot(self, agent: str) -> tuple[str, Telegram]:
+        """The bot for an agent; the curator falls back to Marvin's bot if it has none."""
+        agent = agent if agent in self.bots else "marvin"
+        return agent, self.bots[agent]
 
     def _load(self, name: str, default):
         try:
@@ -225,90 +349,84 @@ class Gateway:
         tmp.write_text(json.dumps(data))
         tmp.replace(STATE / name)
 
-    def send(self, text: str, thread: str | None = None, notif: str | None = None, blocks: list | None = None,
-             key: str | None = None, update_key: str | None = None) -> None:
-        params = {"channel": self.channel, "text": escape(text[:MAX_TEXT]), "unfurl_links": "false", "unfurl_media": "false"}
-        if blocks:
-            params["blocks"] = json.dumps(escape_blocks(blocks[:50], self.allowed_host))
+    def _remember(self, table: dict, name: str, key: str, value: str) -> None:
+        with self.lock:
+            table[key] = value
+            while len(table) > MAP_KEEP:
+                table.pop(next(iter(table)))
+            self._save(name, table)
+
+    # ---------- sending ----------
+
+    def send(self, agent: str, text: str, thread: str | None = None, notif: str | None = None, blocks: list | None = None,
+             key: str | None = None, update_key: str | None = None, silent: bool = False) -> int | None:
+        agent, bot = self.bot(agent)
+        r = render(blocks, text, self.allowed_host)
+        for data, question in r.confirms.items():
+            self._remember(self.confirms, "confirms.json", data, question)
+        content, mode = body(r)
+        markup = {"inline_keyboard": r.rows}
         with self.lock:
             target = self.key_map.get(update_key) if update_key else None
-        if target:
-            self.slack.call("chat.update", **{k: v for k, v in params.items() if k in ("channel", "text", "blocks")}, ts=target)
-            if notif:  # a progress card that became a notification: replies in its thread continue that session
-                with self.lock:
-                    self.msg_map[target] = notif
-                    self._save("msg_map.json", self.msg_map)
-            return
-        if thread and TS.fullmatch(thread):
-            params["thread_ts"] = thread
-        res = self.slack.call("chat.postMessage", **params)
-        if key and isinstance(res.get("ts"), str):
-            with self.lock:
-                self.key_map[key] = res["ts"]
-                while len(self.key_map) > MSG_MAP_KEEP:
-                    self.key_map.pop(next(iter(self.key_map)))
-                self._save("key_map.json", self.key_map)
-        if notif and isinstance(res.get("ts"), str):
-            with self.lock:
-                self.msg_map[res["ts"]] = notif
-                while len(self.msg_map) > MSG_MAP_KEEP:
-                    self.msg_map.pop(next(iter(self.msg_map)))
-                self._save("msg_map.json", self.msg_map)
-
-    def handle(self, text: str, thread: str | None, now: float) -> None:
-        if not self.rate.allow(now):
-            log("inbound rate limit hit; message dropped")
-            return
-        with self.lock:
-            reply_notif = self.msg_map.get(thread) if thread else None
-        kind, a, b = interpret(text, reply_notif)
-        if kind == "inbox":
-            write_inbox(a, b, thread, reply_notif)
-        else:
-            self.send(a, thread=thread)
-
-    def poll_once(self, now: float) -> None:
-        oldest = f"{now - HISTORY_WINDOW:.6f}"
-        history = self.slack.call("conversations.history", channel=self.channel, oldest=oldest, limit=200).get("messages", [])
-        for msg in sorted(history, key=lambda m: Decimal(m.get("ts", "0"))):
-            ts = msg.get("ts", "")
-            if not TS.fullmatch(ts):
-                continue
-            if newer(ts, self.last_top):
-                self.last_top = ts
-                text = owner_text(msg, self.owner_user, now)
-                if text is not None:
-                    self.handle(text, None, now)
-            latest = msg.get("latest_reply")
-            if isinstance(latest, str) and TS.fullmatch(latest) and newer(latest, self.seen_replies.get(ts, ts)):
-                self.poll_thread(ts, now)
-        cutoff = Decimal(oldest)
-        self.seen_replies = {k: v for k, v in self.seen_replies.items() if Decimal(k) >= cutoff}
-        self._save("poll.json", {"last_top": self.last_top, "seen_replies": self.seen_replies})
-
-    def poll_thread(self, parent: str, now: float) -> None:
-        seen = self.seen_replies.get(parent, parent)
-        replies = self.slack.call("conversations.replies", channel=self.channel, ts=parent, oldest=seen, limit=100).get("messages", [])
-        for r in sorted(replies, key=lambda m: Decimal(m.get("ts", "0"))):
-            ts = r.get("ts", "")
-            if not TS.fullmatch(ts) or ts == parent or not newer(ts, seen):
-                continue
-            self.seen_replies[parent] = ts
-            text = owner_text(r, self.owner_user, now)
-            if text is not None:
-                self.handle(text, parent, now)
-
-    def poll_forever(self) -> None:
-        backoff = POLL_SECONDS
-        while True:
+        if target and target.startswith(f"{agent}:"):
+            mid = int(target.split(":", 1)[1])
             try:
-                self.poll_once(time.time())
-                (STATE / "heartbeat").touch()
-                backoff = POLL_SECONDS
-            except Exception as exc:
-                log(f"poll failed: {exc}")
-                backoff = min(backoff * 2, 300)
-            time.sleep(backoff)
+                self._edit(bot, mid, content, mode, markup)
+                if notif:  # a progress card that became a notification: replies to it continue that session
+                    self._remember(self.msg_map, "msg_map.json", target, notif)
+                return mid
+            except TelegramError as exc:
+                log(f"edit failed ({exc}); sending a new message instead")
+        params = {"chat_id": self.owner, "text": content, "link_preview_options": {"is_disabled": True},
+                  "disable_notification": bool(silent), "reply_markup": markup}
+        if mode:
+            params["parse_mode"] = mode
+        if thread and MSG_ID.fullmatch(str(thread)):
+            params["reply_parameters"] = {"message_id": int(thread), "allow_sending_without_reply": True}
+        try:
+            res = bot.call("sendMessage", **params)
+        except TelegramError as exc:
+            if not mode or ("parse" not in exc.desc.lower() and "entit" not in exc.desc.lower()):
+                raise
+            params.pop("parse_mode")  # markup Telegram would not take: send the words plainly
+            params["text"] = plain_of(content)[:MAX_TEXT]
+            res = bot.call("sendMessage", **params)
+        mid = (res or {}).get("message_id")
+        if isinstance(mid, int):
+            if key:
+                self._remember(self.key_map, "key_map.json", key, f"{agent}:{mid}")
+            if notif:
+                self._remember(self.msg_map, "msg_map.json", f"{agent}:{mid}", notif)
+        return mid if isinstance(mid, int) else None
+
+    def _edit(self, bot: Telegram, mid: int, content: str, mode: str | None, markup: dict) -> None:
+        params = {"chat_id": self.owner, "message_id": mid, "text": content, "link_preview_options": {"is_disabled": True},
+                  "reply_markup": markup, **({"parse_mode": mode} if mode else {})}
+        try:
+            bot.call("editMessageText", **params)
+        except TelegramError as exc:
+            if "not modified" not in exc.desc:
+                raise
+
+    def publish_home(self, view: dict) -> None:
+        """Marvin's dashboard: one message pinned at the top of his chat, edited in place."""
+        agent, bot = self.bot("marvin")
+        r = render(view.get("blocks"), "Dashboard", self.allowed_host)
+        content, mode = body(r)
+        with self.lock:
+            target = self.key_map.get("home")
+        if target:
+            try:
+                self._edit(bot, int(target.split(":", 1)[1]), content, mode, {"inline_keyboard": r.rows})
+                return
+            except TelegramError as exc:
+                log(f"dashboard edit failed ({exc}); posting a new one")
+        mid = self.send(agent, "Dashboard", blocks=view.get("blocks"), key="home", silent=True)
+        if mid:
+            try:
+                bot.call("pinChatMessage", chat_id=self.owner, message_id=mid, disable_notification=True)
+            except TelegramError as exc:
+                log(f"dashboard not pinned: {exc}")
 
     def flush_outbox(self) -> None:
         for path in sorted((SPOOL / "outbox").iterdir()):
@@ -323,161 +441,166 @@ class Gateway:
                 log(f"dropping undeliverable outbox item {path.name}")
                 path.unlink(missing_ok=True)
                 continue
-            notif = item.get("notif") if isinstance(item.get("notif"), str) and NOTIF_ID.fullmatch(item["notif"]) else None
-            thread = item.get("thread") if isinstance(item.get("thread"), str) else None
-            reply_to = item.get("reply_to_notif")
-            if thread is None and isinstance(reply_to, str) and NOTIF_ID.fullmatch(reply_to):
-                with self.lock:  # answer in the thread of an earlier notification (follow-ups)
-                    thread = next((ts for ts, n in self.msg_map.items() if n == reply_to), None)
-            if item.get("type") == "ephemeral":  # "only visible to you": acknowledgements that should not buzz
-                try:
-                    self.slack.call("chat.postEphemeral", channel=self.channel, user=self.owner_user, text=escape(str(item.get("text", ""))[:3000]))
-                except Exception as exc:
-                    log(f"ephemeral not sent: {exc}")
-                path.unlink(missing_ok=True)
-                continue
+            agent = self.bot(item.get("agent") if item.get("agent") in AGENTS else "marvin")[0]
             if item.get("type") == "home":  # disposable: a newer one follows; never block messages behind it
                 try:
                     if isinstance(item.get("view"), dict):
-                        self.slack.call("views.publish", user_id=self.owner_user, view=json.dumps(escape_blocks(item["view"], self.allowed_host)))
+                        self.publish_home(item["view"])
                 except Exception as exc:
-                    log(f"home tab not updated: {exc}")
+                    log(f"dashboard not updated: {exc}")
                 path.unlink(missing_ok=True)
                 continue
+            notif = item.get("notif") if isinstance(item.get("notif"), str) and NOTIF_ID.fullmatch(item["notif"]) else None
+            thread = str(item["thread"]) if isinstance(item.get("thread"), (str, int)) and MSG_ID.fullmatch(str(item["thread"])) else None
+            reply_to = item.get("reply_to_notif")
+            if thread is None and isinstance(reply_to, str) and NOTIF_ID.fullmatch(reply_to):
+                with self.lock:  # answer as a reply to an earlier notification (follow-ups)
+                    found = next((k for k, n in reversed(self.msg_map.items()) if n == reply_to and k.startswith(f"{agent}:")), None)
+                thread = found.split(":", 1)[1] if found else None
             blocks = item.get("blocks") if isinstance(item.get("blocks"), list) else None
             key = item.get("key") if isinstance(item.get("key"), str) else None
             update_key = item.get("update_key") if isinstance(item.get("update_key"), str) else None
-            self.send(str(item.get("text", "")), thread=thread, notif=notif, blocks=blocks, key=key, update_key=update_key)  # raises -> retry
+            silent = bool(item.get("silent")) or item.get("type") == "ephemeral"
+            self.send(agent, str(item.get("text", "")), thread=thread, notif=notif, blocks=blocks, key=key,
+                      update_key=update_key, silent=silent)  # raises -> retry
             path.unlink(missing_ok=True)
 
-    # ---------- Socket Mode ----------
+    # ---------- receiving ----------
 
-    def first_time(self, event_id: str | None) -> bool:
-        if not event_id:
+    def handle_text(self, agent: str, msg: dict, now: float) -> None:
+        text = owner_text(msg, self.owner, now)
+        if text is None:
+            return
+        if not self.rate.allow(now):
+            log("inbound rate limit hit; message dropped")
+            return
+        replied = (msg.get("reply_to_message") or {}).get("message_id")
+        with self.lock:
+            reply_notif = self.msg_map.get(f"{agent}:{replied}") if isinstance(replied, int) else None
+        # Only a swipe-reply makes a "thread": the answer then quotes the owner's message.
+        thread = str(msg["message_id"]) if isinstance(replied, int) and isinstance(msg.get("message_id"), int) else None
+        kind, a, b = interpret(text, reply_notif, agent)
+        if kind == "inbox":
+            write_inbox(a, b, thread, reply_notif, agent)
+        else:
+            self.send(agent, a, thread=thread, silent=True)
+
+    def handle_callback(self, agent: str, cq: dict) -> None:
+        if (cq.get("from") or {}).get("id") != self.owner:
+            log("dropped a button tap from someone other than the owner")
+            return
+        _, bot = self.bot(agent)
+        msg = cq.get("message") or {}
+        mid = msg.get("message_id") if (msg.get("chat") or {}).get("id") == self.owner else None
+        m = CALLBACK.fullmatch(str(cq.get("data") or ""))
+        toast = "Got it"
+        try:
+            if not m or not isinstance(mid, int):
+                toast = "That button no longer works."
+            elif m.group(1):  # first tap on a destructive button: ask
+                data = m.group(0)[1:]
+                with self.lock:
+                    question, _, yes = self.confirms.get(data, "Are you sure?|Yes").rpartition("|")
+                prompt = self.send(agent, question or "Are you sure?", thread=str(mid), silent=True,
+                          blocks=[{"type": "section", "text": {"type": "plain_text", "text": question or "Are you sure?"}},
+                                  {"type": "actions", "elements": [
+                                      {"type": "button", "text": {"type": "plain_text", "text": yes or "Yes"}, "action_id": m.group(2),
+                                       **({"value": m.group(3)} if m.group(3) else {})},
+                                      {"type": "button", "text": {"type": "plain_text", "text": "Cancel"}, "action_id": "cancel"}]}])
+                if prompt:
+                    with self.lock:
+                        self.prompts = (self.prompts + [f"{agent}:{prompt}"])[-50:]
+                toast = ""
+            elif m.group(2) == "cancel":
+                self._clear_keyboard(bot, mid, "Cancelled.")
+                toast = "Cancelled"
+            else:
+                with self.lock:
+                    notif = self.msg_map.get(f"{agent}:{mid}")
+                    confirmed = f"{agent}:{mid}" in self.prompts
+                if self.dispatch(agent, m.group(2), m.group(3) or "", str(mid), notif):
+                    toast = TOASTS.get(m.group(2), toast)
+                else:
+                    toast = "That button no longer works."
+                if confirmed:  # the "Are you sure?" message has done its job
+                    self._clear_keyboard(bot, mid, None)
+        finally:
+            try:
+                bot.call("answerCallbackQuery", callback_query_id=str(cq.get("id") or ""), text=toast)
+            except TelegramError as exc:
+                log(f"callback not answered: {exc}")
+
+    def _clear_keyboard(self, bot: Telegram, mid: int, text: str | None) -> None:
+        try:
+            if text:
+                bot.call("editMessageText", chat_id=self.owner, message_id=mid, text=text)
+            else:
+                bot.call("editMessageReplyMarkup", chat_id=self.owner, message_id=mid, reply_markup={"inline_keyboard": []})
+        except TelegramError as exc:
+            log(f"keyboard not cleared: {exc}")
+
+    def dispatch(self, agent: str, action: str, value: str, thread: str | None, notif: str | None) -> bool:
+        """A button tap -> one validated inbox command (the root handler validates again). False if none."""
+        note = NOTE_ACTION.fullmatch(action)
+        if note:
+            write_inbox(f"{note.group(1)}_note", note.group(2), thread, notif, agent)
             return True
-        if event_id in self.seen_events:
+        cur = CURATOR_ACTION.fullmatch(action)
+        if cur:
+            write_inbox("curator", f"{cur.group(1)}:{cur.group(2)}", thread, notif, agent)
+            return True
+        cmd = ACTIONS.get(action)
+        if cmd is None:
             return False
-        self.seen_events = (self.seen_events + [event_id])[-500:]
+        if cmd == "details":
+            arg = value if NOTIF_ID.fullmatch(value) else ""
+        elif cmd == "snooze":
+            arg = value if SNOOZE_ARG.fullmatch(value) and value != "tomorrow" else "1h"
+        elif cmd == "feedback":
+            if not FEEDBACK.fullmatch(value):
+                return False
+            arg = value
+        else:
+            arg = ""
+        write_inbox(cmd, arg, thread, notif, agent)
         return True
 
-    def on_message_event(self, ev: dict, now: float) -> None:
-        if ev.get("channel") != self.channel:
-            return
-        text = owner_text(ev, self.owner_user, now)
-        ts = ev.get("ts", "")
-        parent = ev.get("thread_ts") if ev.get("thread_ts") not in (None, ts) else None
-        if not TS.fullmatch(ts):
-            return
-        with self.lock:  # keep the polling fallback from handling the same message again
-            if parent and TS.fullmatch(parent):
-                if newer(ts, self.seen_replies.get(parent, parent)):
-                    self.seen_replies[parent] = ts
-            elif newer(ts, self.last_top):
-                self.last_top = ts
-        if text is not None:
-            self.handle(text, parent if parent and TS.fullmatch(parent) else None, now)
+    def on_update(self, agent: str, upd: dict, now: float) -> None:
+        if isinstance(upd.get("message"), dict):
+            self.handle_text(agent, upd["message"], now)
+        elif isinstance(upd.get("callback_query"), dict):
+            self.handle_callback(agent, upd["callback_query"])
 
-    def on_block_actions(self, payload: dict) -> None:
-        if (payload.get("user") or {}).get("id") != self.owner_user:
-            log("dropped a button click from someone other than the owner")
-            return
-        container = payload.get("container") or {}
-        msg_ts = container.get("message_ts") if container.get("type") == "message" else None
-        thread = msg_ts if isinstance(msg_ts, str) and TS.fullmatch(msg_ts) else None
-        for act in payload.get("actions", [])[:5]:
-            note = NOTE_ACTION.fullmatch(str(act.get("action_id") or ""))
-            if note:
-                with self.lock:
-                    notif = self.msg_map.get(thread) if thread else None
-                write_inbox(f"{note.group(1)}_note", note.group(2), thread, notif)
+    def poll_once(self, agent: str, timeout: int = LONG_POLL) -> None:
+        bot = self.bots[agent]
+        offset = self.offsets.get(agent)
+        params = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+        if isinstance(offset, int):
+            params["offset"] = offset
+        updates = bot.call("getUpdates", http_timeout=timeout + 20, **params) or []
+        for upd in updates:
+            uid = upd.get("update_id")
+            if not isinstance(uid, int):
                 continue
-            cur = CURATOR_ACTION.fullmatch(str(act.get("action_id") or ""))
-            if cur:
-                with self.lock:
-                    notif = self.msg_map.get(thread) if thread else None
-                write_inbox("curator", f"{cur.group(1)}:{cur.group(2)}", thread, notif)
-                continue
-            cmd = ACTIONS.get(act.get("action_id"))
-            if cmd is None:
-                continue  # link buttons (approve_link) just open the page
-            value = str(act.get("value") or "")
-            if cmd == "details":
-                arg = value if NOTIF_ID.fullmatch(value) else ""
-            elif cmd == "snooze":
-                arg = value if SNOOZE_ARG.fullmatch(value) and value != "tomorrow" else "1h"
-            elif cmd == "feedback":
-                if not FEEDBACK.fullmatch(value):
-                    continue
-                arg = value
-            else:
-                arg = ""
             with self.lock:
-                notif = self.msg_map.get(thread) if thread else None
-            write_inbox(cmd, arg, thread, notif)
+                self.offsets[agent] = uid + 1  # acknowledged before handling: a bad update can never loop
+                self._save("offsets.json", self.offsets)
+            try:
+                self.on_update(agent, upd, time.time())
+            except Exception as exc:
+                log(f"{agent}: handling update failed: {type(exc).__name__}: {str(exc)[:120]}")
+        (STATE / "heartbeat").touch()
 
-    def on_slash(self, payload: dict, now: float) -> None:
-        if payload.get("user_id") != self.owner_user:
-            log("dropped a slash command from someone other than the owner")
-            return
-        self.handle(str(payload.get("text") or "help")[:2000] or "help", None, now)
-
-    def on_envelope(self, env: dict, now: float) -> None:
-        kind, payload = env.get("type"), env.get("payload") or {}
-        if kind == "events_api":
-            if not self.first_time(payload.get("event_id")):
-                return
-            ev = payload.get("event") or {}
-            if ev.get("type") == "message":
-                self.on_message_event(ev, now)
-            elif ev.get("type") == "app_home_opened" and ev.get("user") == self.owner_user and ev.get("tab") == "home":
-                write_inbox("home", "", None)
-        elif kind == "interactive" and payload.get("type") == "block_actions":
-            self.on_block_actions(payload)
-        elif kind == "slash_commands":
-            self.on_slash(payload, now)
-
-    def socket_session(self) -> None:
-        """One Socket Mode connection: acknowledge each envelope at once, then handle it."""
-        from slack_socket import WebSocket
-        url = self.app.call("apps.connections.open")["url"]
-        ws = WebSocket.connect(url)
-        ws.sock.settimeout(SOCKET_PING_SECONDS)
-        try:
-            while True:
-                try:
-                    raw = ws.recv_text()
-                except TimeoutError:
-                    ws.ping()
-                    (STATE / "heartbeat").touch()
-                    continue
-                env = json.loads(raw)
-                if env.get("envelope_id"):
-                    ws.send_text(json.dumps({"envelope_id": env["envelope_id"]}))
-                (STATE / "heartbeat").touch()
-                if env.get("type") == "disconnect":
-                    return  # Slack asks us to reconnect (refresh or warning)
-                try:
-                    self.on_envelope(env, time.time())
-                except Exception as exc:
-                    log(f"handling envelope failed: {exc}")
-        finally:
-            ws.close()
-
-    def socket_forever(self) -> None:
+    def poll_forever(self, agent: str) -> None:
         backoff = 2
         while True:
-            started = time.time()
             try:
-                self.socket_session()
+                self.poll_once(agent)
+                backoff = 2
             except Exception as exc:
-                log(f"socket mode: {type(exc).__name__}: {str(exc)[:120]}; polling meanwhile")
-                try:  # never miss a message while the socket is down
-                    self.poll_once(time.time())
-                    (STATE / "heartbeat").touch()
-                except Exception as exc2:
-                    log(f"poll fallback failed: {exc2}")
-                backoff = 2 if time.time() - started > 300 else min(backoff * 2, 60)
+                log(f"{agent}: poll failed: {exc}")
                 time.sleep(backoff)
+                backoff = min(backoff * 2, 300)
 
     def outbox_forever(self) -> None:
         backoff = 2
@@ -490,53 +613,65 @@ class Gateway:
                 backoff = min(backoff * 2, 120)
             time.sleep(backoff)
 
+    def set_commands(self) -> None:
+        for agent, bot in self.bots.items():
+            try:
+                bot.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS[agent]])
+            except TelegramError as exc:
+                log(f"{agent}: command menu not set: {exc}")
 
-def load_owner() -> tuple[str, str]:
+
+def load_config() -> tuple[int, str | None]:
     cfg = json.loads(CONFIG.read_text())
-    team, user = cfg.get("team_id"), cfg.get("owner_user_id")
-    if not (isinstance(team, str) and SLACK_ID.fullmatch(team) and team.startswith("T")
-            and isinstance(user, str) and SLACK_ID.fullmatch(user) and user[0] in "UW"):
-        raise SystemExit('chat.json needs {"team_id": "T...", "owner_user_id": "U..."}')
-    return team, user
-
-
-def load_allowed_host() -> str | None:
-    """Links in model replies are kept only for our own approval host (from chat.json, optional)."""
-    try:
-        host = json.loads(CONFIG.read_text()).get("link_host")
-    except (OSError, ValueError):
-        return None
-    return host if isinstance(host, str) and re.fullmatch(r"[a-z0-9.-]{3,200}", host) else None
+    owner = cfg.get("owner_user_id")
+    if not (isinstance(owner, int) and 0 < owner < 10 ** 13):
+        raise SystemExit('chat.json needs {"owner_user_id": <your numeric Telegram user ID>} (see `chat_gateway.py discover`)')
+    host = cfg.get("link_host")
+    return owner, host if isinstance(host, str) and re.fullmatch(r"[a-z0-9.:-]{3,200}", host) else None
 
 
 def read_token(path: Path) -> str:
-    return "".join(path.read_text().split())
+    try:
+        return "".join(path.read_text().split())
+    except FileNotFoundError:
+        return ""
 
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["run"]:
         cred = os.environ.get("CREDENTIALS_DIRECTORY")
         if not cred:
-            raise SystemExit("run under systemd with LoadCredential=slack-token")
-        team, user = load_owner()
+            raise SystemExit("run under systemd with LoadCredential=telegram-marvin-token")
+        owner, host = load_config()
         for d in ("inbox", "outbox", "tmp"):
             (SPOOL / d).mkdir(exist_ok=True)
-        app_token = read_token(Path(cred) / "slack-app-token") if (Path(cred) / "slack-app-token").exists() else ""
-        app = Slack(app_token, app=True) if app_token else None
-        gw = Gateway(Slack(read_token(Path(cred) / "slack-token")), team, user, app, load_allowed_host())
+        bots = {}
+        for agent in AGENTS:
+            token = read_token(Path(cred) / f"telegram-{agent}-token")
+            if token:
+                bots[agent] = Telegram(token)
+        if "marvin" not in bots:
+            raise SystemExit("telegram-marvin-token is empty")
+        gw = Gateway(bots, owner, host)
+        gw.set_commands()
         threading.Thread(target=gw.outbox_forever, daemon=True).start()
-        if app:
-            gw.socket_forever()   # Socket Mode: instant messages, buttons, slash command, Home tab
-        else:
-            gw.poll_forever()     # no app-level token yet: poll as before
+        for agent in list(bots)[1:]:
+            threading.Thread(target=gw.poll_forever, args=(agent,), daemon=True).start()
+        gw.poll_forever(next(iter(bots)))
         return 0
     if argv[:1] == ["discover"] and len(argv) == 2:
-        slack = Slack(read_token(Path(argv[1])))
-        auth = slack.call("auth.test")
-        print(f"team_id={auth.get('team_id')} workspace={auth.get('team')!r} bot_user={auth.get('user')!r}")
-        for im in slack.call("conversations.list", types="im", limit=50).get("channels", []):
-            if im.get("user") not in (None, "USLACKBOT", auth.get("user_id")):
-                print(f"owner_user_id candidate: {im.get('user')} (has a DM with the bot)")
+        bot = Telegram(read_token(Path(argv[1])))
+        me = bot.call("getMe")
+        print(f"bot: @{me.get('username')} ({me.get('first_name')!r})")
+        seen = set()
+        for upd in bot.call("getUpdates", timeout=0, allowed_updates=["message"]) or []:
+            m = upd.get("message") or {}
+            sender = m.get("from") or {}
+            if (m.get("chat") or {}).get("type") == "private" and sender.get("id") not in seen:
+                seen.add(sender.get("id"))
+                print(f"owner_user_id candidate: {sender.get('id')} (@{sender.get('username')}, {sender.get('first_name')!r})")
+        if not seen:
+            print("nobody has messaged this bot yet: send it any message from your phone, then run discover again")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

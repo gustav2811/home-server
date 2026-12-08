@@ -2,7 +2,7 @@
 """The curator: Marvin's film-programmer hat for Jellyfin (runs as root).
 
   curator.py run [--dry-run]   launch one curator agent run (timer, 00:30; or the owner's feedback)
-  curator.py post              release Slack cards held overnight (timer, 07:35)
+  curator.py post              release chat cards held overnight (timer, 07:35)
   curator.py status            what the curator manages, as JSON
   curate <tool> [args]         the agent's only tool (installed as /opt/home-server-devops/bin/curate,
                                run through sudo by the unprivileged curator user); `curate help` lists them
@@ -12,7 +12,7 @@ and its taste notes through `curate`, looks at cover previews on its desk, and c
 through guarded write tools. The guards live here, in the tool: IDs must exist, per-run caps, the
 owner's covers are never replaced, the owner's collections can be edited but not deleted, and a
 dry run refuses every write. Deleting files and requesting downloads are only ever proposals,
-executed when the owner taps a Slack button (chat_root.py -> decide()).
+executed when the owner taps a button in the curator's chat (chat_root.py -> decide()).
 """
 import fcntl
 import base64
@@ -753,7 +753,7 @@ def record_feedback(text: str) -> str:
     return "Noted. I'm reworking the programme now; you'll get a card when it's done."
 
 
-# ---------- Slack ----------
+# ---------- the curator's chat ----------
 
 def send(conn, text: str, blocks: list, key: str | None = None, notif: bool = True) -> None:
     import chat_root  # lazy: chat_root imports this module
@@ -763,7 +763,7 @@ def send(conn, text: str, blocks: list, key: str | None = None, notif: bool = Tr
         conn.commit()
         return
     nid = chat_root.register_notification(None, title=text[:100], kind="curator") if notif else None
-    chat_root.queue_message(text, notif=nid, blocks=blocks, key=key)
+    chat_root.queue_message(text, notif=nid, blocks=blocks, key=key, agent="curator")
 
 
 def post_held() -> int:
@@ -773,7 +773,7 @@ def post_held() -> int:
     for row in rows:
         item = json.loads(row["item"])
         nid = chat_root.register_notification(None, title=item["text"][:100], kind="curator") if item.get("notif") else None
-        chat_root.queue_message(item["text"], notif=nid, blocks=item["blocks"], key=item.get("key"))
+        chat_root.queue_message(item["text"], notif=nid, blocks=item["blocks"], key=item.get("key"), agent="curator")
         conn.execute("DELETE FROM held WHERE id=?", (row["id"],))
     conn.commit()
     return len(rows)
@@ -1817,13 +1817,12 @@ def tool_main(argv: list[str]) -> int:
 
 def run_agent(prompt: str) -> str:
     """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo, Read only on its desk."""
-    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
-        if os.environ.get(var):
-            raise Refused(f"{var} set; would bypass the subscription")
-    env = dict(os.environ)
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = "".join(Path("/etc/home-server-devops/oauth-token").read_text().split())
-    cmd = ["runuser", "-w", "CLAUDE_CODE_OAUTH_TOKEN", "-u", AGENT, "--", "/usr/bin/env", "-u", "ANTHROPIC_API_KEY",
-           f"HOME={DESK.parent}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
+    import claude_auth
+    try:
+        env, prefix = claude_auth.runuser_prefix(AGENT)
+    except claude_auth.Refused as exc:
+        raise Refused(str(exc))
+    cmd = [*prefix, f"HOME={DESK.parent}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
            CLAUDE, "-p", prompt, "--session-id", str(uuid.uuid4()), "--model", config().get("model") or MODEL, "--effort", "medium",
            "--output-format", "json", "--max-turns", "150",
