@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS tmdb (tmdb_id INTEGER PRIMARY KEY, collection_id INTE
 CREATE TABLE IF NOT EXISTS http_cache (url TEXT PRIMARY KEY, etag TEXT, body TEXT);
 CREATE TABLE IF NOT EXISTS held (id INTEGER PRIMARY KEY, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, fetched REAL NOT NULL);
 """
 
 
@@ -179,7 +180,22 @@ def db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    if "created" not in {r[1] for r in conn.execute("PRAGMA table_info(shelves)")}:
+        conn.execute("ALTER TABLE shelves ADD COLUMN created REAL")
+        conn.execute("UPDATE shelves SET created = updated")
+        conn.commit()
     return conn
+
+
+def cached(conn, key: str, max_age: float, fetch):
+    """Slow-changing outside facts (TMDB keywords, credits, birthdays, mappings) are kept for max_age seconds."""
+    row = conn.execute("SELECT value, fetched FROM cache WHERE key=?", (key,)).fetchone()
+    if row and time.time() - row["fetched"] < max_age:
+        return json.loads(row["value"])
+    value = fetch()
+    conn.execute("INSERT OR REPLACE INTO cache(key, value, fetched) VALUES(?,?,?)", (key, json.dumps(value), time.time()))
+    conn.commit()
+    return value
 
 
 def kv_get(conn, key: str, default=None):
@@ -223,10 +239,23 @@ class Jellyfin:
         ok(status, f"Jellyfin {method} {path.split('/')[1] if '/' in path else path}")
         return data
 
+    def admin(self) -> str:
+        """GET /Items/{id} answers 400 without a user here; read item DTOs as the first administrator."""
+        if not getattr(self, "_admin", None):
+            users = self.call("GET", "/Users") or []
+            self._admin = next((u["Id"] for u in users if (u.get("Policy") or {}).get("IsAdministrator")), users[0]["Id"] if users else "")
+        return self._admin
+
+    def dto(self, item_id: str) -> dict:
+        return self.call("GET", f"/Items/{item_id}", {"userId": self.admin()})
+
     def items(self, **params) -> list[dict]:
         # Jellyfin hides films that sit in a collection unless told not to: with the owner's 15
         # collections that was 89 of 111 films, and every film the curator shelved vanished too.
         params.setdefault("CollapseBoxSetItems", "false")
+        # Collection members (ParentId of a collection) only come back for a named user; read as the administrator
+        # unless a viewer is given.
+        params.setdefault("userId", self.admin())
         out, start = [], 0
         while True:
             page = self.call("GET", "/Items", {**params, "StartIndex": start, "Limit": 500})
@@ -331,7 +360,7 @@ def inside_roots(cfg: dict, p: Path) -> bool:
     return any(str(p).startswith(r.rstrip("/") + "/") for r in cfg["media_roots"])
 
 
-FIELDS = "Path,ProviderIds,Genres,ProductionYear,DateCreated,CommunityRating,OfficialRating,Studios,Taglines,RunTimeTicks,Overview"
+FIELDS = "Path,ProviderIds,Genres,ProductionYear,PremiereDate,DateCreated,CommunityRating,OfficialRating,Studios,Taglines,RunTimeTicks,Overview"
 
 
 def library(jf: Jellyfin) -> dict:
@@ -584,13 +613,14 @@ def set_collection(conn, jf: Jellyfin, slug: str, name: str, kind: str, items: l
     if drop:
         jf.call("DELETE", f"/Collections/{jf_id}/Items", {"Ids": ",".join(drop)})
     try:
-        dto = jf.call("GET", f"/Items/{jf_id}")
+        dto = jf.dto(jf_id)
         if dto.get("Name") != name or (blurb and dto.get("Overview") != blurb):
             dto.update({"Name": name, "Overview": blurb or dto.get("Overview"), "LockData": True})
             jf.call("POST", f"/Items/{jf_id}", body=dto)
     except (Refused, URLError, OSError):
         pass
-    conn.execute("INSERT OR REPLACE INTO shelves(slug, jf_id, name, kind, updated) VALUES(?,?,?,?,?)", (slug, jf_id, name, kind, now))
+    conn.execute("INSERT INTO shelves(slug, jf_id, name, kind, updated, created) VALUES(?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET "
+                 "jf_id=excluded.jf_id, name=excluded.name, kind=excluded.kind, updated=excluded.updated", (slug, jf_id, name, kind, now, now))
     conn.commit()
     return jf_id
 
@@ -793,6 +823,44 @@ def spend(state: dict, cap: str, what: str) -> None:
 def change(state: dict, line: str) -> None:
     state["changes"].append(line[:200])
     save_run(state)
+
+
+# ---------- calendar helpers ----------
+
+def easter(year: int) -> tuple[int, int]:
+    """Gregorian Easter Sunday (month, day): the anonymous algorithm."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    return (h + l - 7 * m + 114) // 31, ((h + l - 7 * m + 114) % 31) + 1
+
+
+def sa_holidays(year: int) -> list[tuple[str, str]]:
+    """South African public holidays (Public Holidays Act): a holiday on a Sunday moves to the Monday."""
+    fixed = [(1, 1, "New Year's Day"), (3, 21, "Human Rights Day"), (4, 27, "Freedom Day"), (5, 1, "Workers' Day"),
+             (6, 16, "Youth Day"), (8, 9, "National Women's Day"), (9, 24, "Heritage Day"), (12, 16, "Day of Reconciliation"),
+             (12, 25, "Christmas Day"), (12, 26, "Day of Goodwill")]
+    out = []
+    for mon, day, name in fixed:
+        t = time.mktime((year, mon, day, 12, 0, 0, 0, 0, -1))
+        out.append((time.strftime("%Y-%m-%d", time.localtime(t)), name))
+        if time.localtime(t).tm_wday == 6:
+            out.append((time.strftime("%Y-%m-%d", time.localtime(t + DAY)), f"{name} (observed)"))
+    em, ed = easter(year)
+    sunday = time.mktime((year, em, ed, 12, 0, 0, 0, 0, -1))
+    out += [(time.strftime("%Y-%m-%d", time.localtime(sunday - 2 * DAY)), "Good Friday"),
+            (time.strftime("%Y-%m-%d", time.localtime(sunday + DAY)), "Family Day")]
+    return sorted(out)
+
+
+WEATHER = {0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "fog", 51: "light drizzle",
+           53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain", 80: "showers", 81: "showers",
+           82: "violent showers", 95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail"}
 
 
 # ---------- the agent's tool: curate <tool> [args] ----------
@@ -1011,6 +1079,407 @@ class Tools:
                 "playlists": [dict(r) for r in self.conn.execute("SELECT user_id, updated FROM playlists")],
                 "this_run": (self.state or {}).get("changes", []), "limits_left": (self.state or {}).get("left")}
 
+    # ----- impact: does the programme get watched? -----
+    def played_by_viewer(self) -> dict[str, dict[str, dict]]:
+        """viewer id -> item id (series for episodes) -> {played, last, pos}"""
+        out = {}
+        for u in self.lib()["users"]:
+            rows = {}
+            for i in self.jf.items(userId=u["Id"], Recursive="true", IncludeItemTypes="Movie,Episode", Filters="IsPlayed"):
+                key, ud = i.get("SeriesId") or i["Id"], i.get("UserData") or {}
+                last = parse_ts(ud.get("LastPlayedDate"))
+                rows[key] = {"played": True, "last": max(last, rows.get(key, {}).get("last", 0))}
+            for i in self.jf.items(userId=u["Id"], Recursive="true", IncludeItemTypes="Movie,Episode", Filters="IsResumable"):
+                key, ud = i.get("SeriesId") or i["Id"], i.get("UserData") or {}
+                rows.setdefault(key, {"played": False, "last": parse_ts(ud.get("LastPlayedDate")),
+                                      "pos": ud.get("PlayedPercentage"), "title": i.get("SeriesName") or i.get("Name")})
+            out[u["Id"]] = rows
+        return out
+
+    def t_shelf_stats(self):
+        """shelf-stats: per shelf (yours and the owner's), how many of its titles were watched since it went up, and by how many viewers"""
+        plays = self.played_by_viewer()
+        names = {u["Id"]: u.get("Name") for u in self.lib()["users"]}
+        mine = {r["jf_id"]: dict(r) for r in self.conn.execute("SELECT * FROM shelves")}
+        out = []
+        for b in self.jf.items(Recursive="true", IncludeItemTypes="BoxSet"):
+            items = {i["Id"] for i in self.jf.items(ParentId=b["Id"])}
+            since = (mine.get(b["Id"]) or {}).get("created") or 0
+            watched = [(uid, iid) for uid, rows in plays.items() for iid, r in rows.items() if iid in items and r["last"] >= since]
+            out.append({"collection": b.get("Name"), "by": "curator" if b["Id"] in mine else "owner",
+                        "up_since": time.strftime("%Y-%m-%d", time.localtime(since)) if since else None, "titles": len(items),
+                        "watched_since": len({i for _, i in watched}), "viewers": sorted({names.get(u) for u, _ in watched})})
+        return sorted(out, key=lambda x: -x["watched_since"])
+
+    def t_pick_stats(self, user_id: str = ""):
+        """pick-stats [userId]: for each viewer's Picked for You, which picks they started, finished or ignored since it was set"""
+        plays = self.played_by_viewer()
+        out = []
+        for row in self.conn.execute("SELECT * FROM playlists"):
+            if user_id and row["user_id"] != user_id:
+                continue
+            try:
+                items = self.jf.call("GET", f"/Playlists/{row['jf_id']}/Items", {"userId": row["user_id"]}).get("Items") or []
+            except Refused:
+                continue
+            mine = plays.get(row["user_id"], {})
+            picks = []
+            for i in items:
+                r = mine.get(i["Id"]) or {}
+                state = "finished" if r.get("played") and r["last"] >= row["updated"] else \
+                        "started" if r.get("last", 0) >= row["updated"] else "not yet"
+                picks.append({"title": i.get("Name"), "state": state})
+            name = next((u.get("Name") for u in self.lib()["users"] if u["Id"] == row["user_id"]), row["user_id"])
+            out.append({"viewer": name, "set_on": time.strftime("%Y-%m-%d", time.localtime(row["updated"])), "picks": picks})
+        return out
+
+    def t_abandoned(self, days: str = "21"):
+        """abandoned [days]: titles each viewer started and left untouched for this many days (default 21)"""
+        cutoff = time.time() - need_int(days, "days") * DAY
+        out = []
+        for u in self.lib()["users"]:
+            for i in self.jf.items(userId=u["Id"], Recursive="true", IncludeItemTypes="Movie,Episode", Filters="IsResumable"):
+                ud = i.get("UserData") or {}
+                if parse_ts(ud.get("LastPlayedDate")) < cutoff:
+                    out.append({"viewer": u.get("Name"), "id": i.get("SeriesId") or i["Id"], "title": i.get("SeriesName") or i.get("Name"),
+                                "watched_pct": round(ud.get("PlayedPercentage") or 0), "last": (ud.get("LastPlayedDate") or "")[:10]})
+        return out
+
+    # ----- themes: keywords, people, similar -----
+    def tmdb_ref(self, item: dict) -> tuple[str, int] | None:
+        tid = (item.get("ProviderIds") or {}).get("Tmdb")
+        if not tid or not str(tid).isdigit():
+            return None
+        return ("tv" if item.get("Type") == "Series" else "movie"), int(tid)
+
+    def tmdb_cached(self, path: str, max_age: float = 30 * DAY):
+        token = self.svc.get("tmdb")
+        if not token:
+            raise Refused("no TMDB token configured")
+        return cached(self.conn, f"tmdb:{path}", max_age, lambda: tmdb_get(token, path))
+
+    def keywords_of(self, item: dict) -> list[str]:
+        ref = self.tmdb_ref(item)
+        if not ref:
+            return []
+        d = self.tmdb_cached(f"/{ref[0]}/{ref[1]}/keywords")
+        return [k["name"] for k in (d.get("keywords") or d.get("results") or [])]
+
+    def t_keywords(self, item_id: str):
+        """keywords <id>: TMDB plot keywords for a title (heist, time loop, based on a true story...)"""
+        return self.keywords_of(self.item(need_id(item_id)))
+
+    def t_keyword_search(self, *words: str):
+        """keyword-search <word> [word...]: titles we own whose TMDB keywords contain any of these words"""
+        wanted = [w.lower() for w in words if re.fullmatch(r"[\w' -]{2,40}", w or "")]
+        if not wanted:
+            raise Refused("give one or more words")
+        out = []
+        for i in self.lib()["movies"] + self.lib()["series"]:
+            hits = [k for k in self.keywords_of(i) if any(w in k.lower() for w in wanted)]
+            if hits:
+                out.append({"id": i["Id"], "title": i.get("Name"), "year": i.get("ProductionYear"), "matched": hits[:6]})
+        return out
+
+    def t_people(self, item_id: str):
+        """people <id>: director, writers, composer and top cast of a title, with their person IDs for `filmography`"""
+        i = self.dto_of(need_id(item_id))
+        return [{"person_id": p["Id"], "name": p.get("Name"), "role": p.get("Type"), "as": p.get("Role")}
+                for p in (i.get("People") or []) if p.get("Type") != "Actor" or (i.get("People") or []).index(p) < 12]
+
+    def dto_of(self, item_id: str) -> dict:
+        self.item(item_id)
+        return self.jf.dto(item_id)
+
+    def t_filmography(self, person_id: str):
+        """filmography <personId>: what we own with this person, and their best-known work we don't have (TMDB)"""
+        person = self.jf.dto(need_id(person_id, "person"))
+        owned = self.jf.items(Recursive="true", IncludeItemTypes="Movie,Series", PersonIds=person_id)
+        out = {"name": person.get("Name"), "born": (person.get("PremiereDate") or "")[:10] or None,
+               "owned": [{"id": i["Id"], "title": i.get("Name"), "year": i.get("ProductionYear")} for i in owned], "missing": []}
+        tid = (person.get("ProviderIds") or {}).get("Tmdb")
+        if tid and str(tid).isdigit() and self.svc.get("tmdb"):
+            credits = self.tmdb_cached(f"/person/{int(tid)}/movie_credits")
+            have = {str((i.get("ProviderIds") or {}).get("Tmdb")) for i in owned}
+            seen = {}
+            for c in (credits.get("cast") or []) + (credits.get("crew") or []):
+                if str(c.get("id")) in have or c.get("id") in seen or (c.get("vote_count") or 0) < 200:
+                    continue
+                seen[c["id"]] = {"tmdb_id": c["id"], "title": c.get("title"), "year": (c.get("release_date") or "")[:4],
+                                 "as": c.get("job") or c.get("character"), "votes": c.get("vote_count")}
+            out["missing"] = sorted(seen.values(), key=lambda c: -c["votes"])[:12]
+        return out
+
+    def t_similar(self, item_id: str):
+        """similar <id>: titles like this one: Jellyfin's matches from our shelves, and TMDB recommendations (owned or not)"""
+        item = self.item(need_id(item_id))
+        ours = self.jf.call("GET", f"/Items/{item['Id']}/Similar", {"Limit": 12}).get("Items") or []
+        out = {"owned": [{"id": i["Id"], "title": i.get("Name"), "year": i.get("ProductionYear")} for i in ours], "tmdb": []}
+        ref = self.tmdb_ref(item)
+        if ref and self.svc.get("tmdb"):
+            owned = {str((m.get("ProviderIds") or {}).get("Tmdb")): m["Id"] for m in self.lib()["movies"] + self.lib()["series"]}
+            recs = self.tmdb_cached(f"/{ref[0]}/{ref[1]}/recommendations", 7 * DAY).get("results") or []
+            out["tmdb"] = [{"tmdb_id": r.get("id"), "title": r.get("title") or r.get("name"),
+                            "year": (r.get("release_date") or r.get("first_air_date") or "")[:4],
+                            "owned_item_id": owned.get(str(r.get("id")))} for r in recs[:12]]
+        return out
+
+    # ----- timing: calendar, weather, upcoming -----
+    def t_calendar(self, days: str = "14"):
+        """calendar [days]: today, the season here, SA public holidays ahead, film anniversaries and birthdays of people in our films"""
+        n = min(need_int(days, "days"), 60)
+        today = time.localtime()
+        ahead = [time.localtime(time.time() + d * DAY) for d in range(n + 1)]
+        window = {(t.tm_mon, t.tm_mday): time.strftime("%Y-%m-%d", t) for t in ahead}
+        season = {12: "summer", 1: "summer", 2: "summer", 3: "autumn", 4: "autumn", 5: "autumn",
+                  6: "winter", 7: "winter", 8: "winter"}.get(today.tm_mon, "spring")
+        holidays = [{"date": d, "holiday": name} for d, name in sa_holidays(today.tm_year) + sa_holidays(today.tm_year + 1)
+                    if time.strftime("%Y-%m-%d") <= d <= time.strftime("%Y-%m-%d", ahead[-1])]
+        anniversaries = []
+        for i in self.lib()["movies"] + self.lib()["series"]:
+            pd = i.get("PremiereDate") or ""
+            if len(pd) >= 10 and (int(pd[5:7]), int(pd[8:10])) in window:
+                age = int(window[(int(pd[5:7]), int(pd[8:10]))][:4]) - int(pd[:4])
+                if age >= 5 and age % 5 == 0:
+                    anniversaries.append({"date": window[(int(pd[5:7]), int(pd[8:10]))], "title": i.get("Name"), "id": i["Id"], "years": age})
+        return {"today": time.strftime("%A %d %B %Y"), "season": f"{season} (southern hemisphere)", "holidays": holidays,
+                "anniversaries": anniversaries, "birthdays": self.birthdays(window)}
+
+    def birthdays(self, window: dict) -> list[dict]:
+        """Directors and lead actors of our films whose birthday falls in the window (people cached for 90 days)."""
+        def gather():
+            people = {}
+            for i in self.jf.items(Recursive="true", IncludeItemTypes="Movie,Series", Fields="People"):
+                for n, p in enumerate(i.get("People") or []):
+                    if p.get("Type") == "Director" or (p.get("Type") == "Actor" and n < 3):
+                        people.setdefault(p["Id"], {"name": p.get("Name"), "titles": []})["titles"].append(i.get("Name"))
+            for pid, entry in people.items():
+                try:
+                    entry["born"] = (self.jf.dto(pid).get("PremiereDate") or "")[:10]
+                except Refused:
+                    entry["born"] = ""
+            return people
+        people = cached(self.conn, "jellyfin:people-birthdays", 90 * DAY, gather)
+        out = []
+        for entry in people.values():
+            b = entry.get("born") or ""
+            if len(b) == 10 and (int(b[5:7]), int(b[8:10])) in window:
+                date = window[(int(b[5:7]), int(b[8:10]))]
+                out.append({"date": date, "name": entry["name"], "turns": int(date[:4]) - int(b[:4]), "in": entry["titles"][:5]})
+        return sorted(out, key=lambda x: x["date"])
+
+    def t_weather(self):
+        """weather: the next three days at home (Open-Meteo): a rainy weekend or a heatwave is a programming cue"""
+        loc = self.cfg.get("location") or {}
+        if not isinstance(loc.get("lat"), (int, float)) or not isinstance(loc.get("lon"), (int, float)):
+            raise Refused('no location in curator.json ("location": {"name": ..., "lat": ..., "lon": ...})')
+        url = ("https://api.open-meteo.com/v1/forecast?" + urlencode({"latitude": loc["lat"], "longitude": loc["lon"],
+               "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum", "timezone": "Africa/Johannesburg",
+               "forecast_days": 3}))
+        d = cached(self.conn, f"weather:{time.strftime('%Y-%m-%d-%H')}", 3 * 3600, lambda: http("GET", url)[2])
+        daily = (d or {}).get("daily") or {}
+        return [{"date": day, "sky": WEATHER.get(code, f"code {code}"), "max_c": hi, "min_c": lo, "rain_mm": rain}
+                for day, code, hi, lo, rain in zip(daily.get("time", []), daily.get("weather_code", []), daily.get("temperature_2m_max", []),
+                                                   daily.get("temperature_2m_min", []), daily.get("precipitation_sum", []))]
+
+    def t_upcoming(self, days: str = "30"):
+        """upcoming [days]: new episodes of our series (Sonarr) and films we're waiting for (Radarr)"""
+        n = min(need_int(days, "days"), 90)
+        start, end = time.strftime("%Y-%m-%d"), time.strftime("%Y-%m-%d", time.localtime(time.time() + n * DAY))
+        out = {"episodes": [], "films": []}
+        if self.svc.get("sonarr"):
+            seen = {}
+            for e in self.svc["sonarr"].call("GET", "/calendar", {"start": start, "end": end, "includeSeries": "true"}):
+                key = ((e.get("series") or {}).get("title"), e.get("seasonNumber"))
+                seen.setdefault(key, {"series": key[0], "season": key[1], "first": (e.get("airDateUtc") or "")[:10], "episodes": 0})["episodes"] += 1
+            out["episodes"] = list(seen.values())
+        if self.svc.get("radarr"):
+            out["films"] = [{"title": e.get("title"), "year": e.get("year"), "digital": (e.get("digitalRelease") or "")[:10] or None,
+                             "downloaded": e.get("hasFile")} for e in self.svc["radarr"].call("GET", "/calendar", {"start": start, "end": end})]
+        return out
+
+    # ----- the library's shape -----
+    def t_gaps(self):
+        """gaps: missing parts of franchises we own (released films only) and series with missing aired episodes"""
+        out = {"franchises": [], "series": []}
+        if self.svc.get("tmdb"):
+            have = {str((m.get("ProviderIds") or {}).get("Tmdb")) for m in self.lib()["movies"]}
+            cols = {}
+            for m in self.lib()["movies"]:
+                ref = self.tmdb_ref(m)
+                if ref:
+                    col = self.tmdb_cached(f"/movie/{ref[1]}", 90 * DAY).get("belongs_to_collection")
+                    if col:
+                        cols[col["id"]] = col.get("name")
+            today = time.strftime("%Y-%m-%d")
+            for cid, name in cols.items():
+                parts = self.tmdb_cached(f"/collection/{cid}", 7 * DAY).get("parts") or []
+                missing = [{"tmdb_id": x["id"], "title": x.get("title"), "year": (x.get("release_date") or "")[:4]}
+                           for x in parts if str(x.get("id")) not in have and x.get("release_date") and x["release_date"] <= today]
+                if missing:
+                    out["franchises"].append({"franchise": name, "owned": sum(1 for x in parts if str(x.get("id")) in have), "missing": missing})
+        if self.svc.get("sonarr"):
+            for sr in self.svc["sonarr"].call("GET", "/series"):
+                st = sr.get("statistics") or {}
+                if (st.get("episodeCount") or 0) > (st.get("episodeFileCount") or 0):
+                    out["series"].append({"series": sr.get("title"), "have": st.get("episodeFileCount"), "aired": st.get("episodeCount"),
+                                          "monitored": sr.get("monitored")})
+        return out
+
+    def t_media(self, item_id: str = ""):
+        """media [id]: one title's video, HDR, audio and subtitle languages and size; without an id, a library summary (4K/HDR, short films, missing English subtitles)"""
+        def facts(i):
+            streams = i.get("MediaStreams") or []
+            video = next((x for x in streams if x.get("Type") == "Video"), {})
+            return {"id": i["Id"], "title": i.get("Name"), "height": video.get("Height"), "hdr": video.get("VideoRange") not in (None, "SDR", "Unknown"),
+                    "video": video.get("DisplayTitle"), "audio": sorted({x.get("Language") or "und" for x in streams if x.get("Type") == "Audio"}),
+                    "subtitles": sorted({x.get("Language") or "und" for x in streams if x.get("Type") == "Subtitle"}),
+                    "minutes": round((i.get("RunTimeTicks") or 0) / 6e8)}
+        movies = self.jf.items(Recursive="true", IncludeItemTypes="Movie", Fields="MediaStreams")
+        if item_id:
+            hit = next((m for m in movies if m["Id"] == need_id(item_id)), None)
+            if not hit:
+                raise Refused("media works for films; for a series use `item`")
+            return facts(hit)
+        rows = [facts(m) for m in movies]
+        return {"uhd_or_hdr": [{"id": r["id"], "title": r["title"], "height": r["height"], "hdr": r["hdr"]} for r in rows if (r["height"] or 0) >= 2000 or r["hdr"]],
+                "under_95_min": [{"id": r["id"], "title": r["title"], "minutes": r["minutes"]} for r in rows if 0 < r["minutes"] < 95],
+                "no_english_subtitles": [{"id": r["id"], "title": r["title"]} for r in rows if "eng" not in r["subtitles"]],
+                "not_english_audio": [{"id": r["id"], "title": r["title"], "audio": r["audio"]} for r in rows if r["audio"] and "eng" not in r["audio"]]}
+
+    def t_disk(self):
+        """disk: free space on the media drive and its trend, and the titles that cost most space per play"""
+        roots = self.cfg["media_roots"]
+        usage = shutil.disk_usage(Path(roots[0]).parent.parent)
+        trend = kv_get(self.conn, "disk_trend", [])
+        today = time.strftime("%Y-%m-%d")
+        if not trend or trend[-1][0] != today:
+            trend = (trend + [[today, round(usage.free / 1e9)]])[-60:]
+            kv_set(self.conn, "disk_trend", trend)
+        plays = self.played_by_viewer()
+        counts = {}
+        for rows in plays.values():
+            for iid, r in rows.items():
+                counts[iid] = counts.get(iid, 0) + (1 if r.get("played") else 0)
+        sizes = []
+        by_tmdb = {str((m.get("ProviderIds") or {}).get("Tmdb")): m for m in self.lib()["movies"]}
+        by_tvdb = {str((s.get("ProviderIds") or {}).get("Tvdb")): s for s in self.lib()["series"]}
+        if self.svc.get("radarr"):
+            for m in self.svc["radarr"].call("GET", "/movie"):
+                item = by_tmdb.get(str(m.get("tmdbId")))
+                if item and m.get("sizeOnDisk"):
+                    sizes.append((item, m["sizeOnDisk"]))
+        if self.svc.get("sonarr"):
+            for sr in self.svc["sonarr"].call("GET", "/series"):
+                item = by_tvdb.get(str(sr.get("tvdbId")))
+                size = (sr.get("statistics") or {}).get("sizeOnDisk")
+                if item and size:
+                    sizes.append((item, size))
+        heavy = sorted(({"id": i["Id"], "title": i.get("Name"), "gb": round(b / 1e9, 1), "viewers_finished": counts.get(i["Id"], 0)}
+                        for i, b in sizes), key=lambda r: -r["gb"] / (1 + r["viewers_finished"]))
+        return {"free_gb": round(usage.free / 1e9), "total_gb": round(usage.total / 1e9), "used_pct": round(100 * usage.used / usage.total),
+                "free_gb_by_day": trend[-14:], "costliest_per_play": heavy[:12]}
+
+    # ----- the household -----
+    def seerr(self) -> list[dict]:
+        try:
+            key = json.loads(Path(self.cfg.get("seerr_settings", "/var/lib/seerr/settings.json")).read_text())["main"]["apiKey"]
+        except (OSError, ValueError, KeyError):
+            raise Refused("Seerr is not reachable")
+        out, skip = [], 0
+        while skip < 500:
+            st, _, page = http("GET", f"{self.cfg.get('seerr_url', 'http://127.0.0.1:5055')}/api/v1/request?" +
+                               urlencode({"take": 100, "skip": skip, "sort": "added"}), {"X-Api-Key": key})
+            ok(st, "Seerr")
+            rows = page.get("results") or []
+            out += rows
+            skip += len(rows)
+            if len(rows) < 100:
+                return out
+        return out
+
+    def t_requests(self, user_id: str = ""):
+        """requests [userId]: what each viewer asked for in Seerr, whether it arrived, and whether they watched it"""
+        owned = {str((i.get("ProviderIds") or {}).get("Tmdb")): i for i in self.lib()["movies"] + self.lib()["series"]}
+        plays = self.played_by_viewer()
+        out = []
+        for r in self.seerr():
+            by = r.get("requestedBy") or {}
+            uid = by.get("jellyfinUserId")
+            if user_id and uid != user_id:
+                continue
+            item = owned.get(str((r.get("media") or {}).get("tmdbId")))
+            seen = (plays.get(uid) or {}).get(item["Id"]) if item else None
+            out.append({"viewer": by.get("jellyfinUsername") or by.get("displayName"), "viewer_id": uid,
+                        "title": item.get("Name") if item else f"tmdb {(r.get('media') or {}).get('tmdbId')}",
+                        "id": item["Id"] if item else None, "asked": (r.get("createdAt") or "")[:10],
+                        "arrived": bool(item), "watched_by_them": "finished" if seen and seen.get("played") else "started" if seen else "no"})
+        return out
+
+    def t_recently_added(self, days: str = "14"):
+        """recently-added [days]: what arrived lately and who asked for it"""
+        cutoff = time.time() - min(need_int(days, "days"), 90) * DAY
+        asked = {}
+        try:
+            for r in self.seerr():
+                asked.setdefault(str((r.get("media") or {}).get("tmdbId")), (r.get("requestedBy") or {}).get("jellyfinUsername"))
+        except (Refused, OSError):
+            pass
+        rows = [i for i in self.lib()["movies"] + self.lib()["series"] if parse_ts(i.get("DateCreated")) >= cutoff]
+        return [{"id": i["Id"], "title": i.get("Name"), "type": i.get("Type"), "added": (i.get("DateCreated") or "")[:10],
+                 "asked_by": asked.get(str((i.get("ProviderIds") or {}).get("Tmdb"))), "art": self.art_state(i)}
+                for i in sorted(rows, key=lambda i: i.get("DateCreated") or "", reverse=True)]
+
+    # ----- MediUX: creators and new work -----
+    def mediux_index(self) -> dict[str, str]:
+        """'movies/603' -> our item id, for every title MediUX knows (lookups cached)."""
+        out = {}
+        for i in self.lib()["movies"] + self.lib()["series"]:
+            family, mid = self.mediux_id(i)
+            if mid:
+                out[f"{family}/{mid}"] = i["Id"]
+        return out
+
+    def t_creator(self, username: str):
+        """creator <username>: a MediUX creator's profile and their sets for titles we own"""
+        if not re.fullmatch(r"[a-z0-9_.-]{2,40}", (username or "").lower()):
+            raise Refused("give a MediUX username")
+        u = username.lower()
+        prof = mediux(self.conn, f"/users/{u}")
+        if not prof:
+            raise Refused("no such creator")
+        index = self.mediux_index()
+        mine = []
+        for kind, family in (("movie-sets", "movies"), ("show-sets", "shows")):
+            for page in range(1, 6):
+                rows = mediux(self.conn, f"/users/{u}/sets/{kind}/pages/{page}")
+                if not rows:
+                    break
+                for s in rows:
+                    ent = s.get("entity") or {}
+                    iid = index.get(f"{family}/{ent.get('id')}")
+                    if iid:
+                        mine.append({"item_id": iid, "title": ent.get("title"), "set_id": s["id"], "downloads": s.get("downloadCount")})
+        return {"creator": prof.get("username"), "downloads": prof.get("downloadCount"), "sets": (prof.get("content") or {}).get("sets"),
+                "your_score": taste_profile(self.conn)["creators"].get(prof.get("username"), 0), "sets_for_our_titles": mine}
+
+    def t_new_sets(self, days: str = "3"):
+        """new-sets [days]: MediUX sets published or updated in the last days (max 13) for titles we own"""
+        n = min(need_int(days, "days"), 13)
+        index = self.mediux_index()
+        scores = taste_profile(self.conn)["creators"]
+        out = []
+        for d in range(n + 1):
+            day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - d * DAY))
+            for s in mediux(self.conn, f"/feeds/media-sets/{day}") or []:
+                ent = s.get("entity") or {}
+                family = {"movie": "movies", "show": "shows"}.get(ent.get("kind"))
+                iid = index.get(f"{family}/{ent.get('id')}") if family else None
+                if iid:
+                    out.append({"item_id": iid, "title": ent.get("title"), "set_id": s["id"], "creator": s["creator"]["username"],
+                                "your_score": scores.get(s["creator"]["username"], 0), "day": day})
+        return out
+
     # ----- write tools -----
     def t_shelf(self, slug: str, name: str, blurb: str, ids: str, tmdb_collection: str = ""):
         """shelf <slug> <name> <blurb> <id,id,...> [tmdbCollectionId]: create or update one of YOUR shelves (exact membership)"""
@@ -1063,7 +1532,7 @@ class Tools:
         if drop:
             self.jf.call("DELETE", f"/Collections/{coll_id}/Items", {"Ids": ",".join(drop)})
         if name:
-            dto = self.jf.call("GET", f"/Items/{coll_id}")
+            dto = self.jf.dto(coll_id)
             dto.update({"Name": name, "LockData": True})
             self.jf.call("POST", f"/Items/{coll_id}", body=dto)
         bits = ([f"+{len(add)}"] if add else []) + ([f"-{len(drop)}"] if drop else []) + ([f"renamed to {name}"] if name else [])

@@ -8,7 +8,7 @@ RequiresMountsFor=/srv/home-storage
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/curator.py run
-TimeoutStartSec=40min
+TimeoutStartSec=50min
 Nice=10
 IOSchedulingClass=idle
 PrivateTmp=yes

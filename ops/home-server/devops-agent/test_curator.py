@@ -34,7 +34,7 @@ class FakeNet:
 
     def __call__(self, method, url, headers=None, body=None, raw=False, timeout=30):
         self.calls.append((method, url, body))
-        for (m, prefix), answer in self.routes.items():
+        for (m, prefix), answer in sorted(self.routes.items(), key=lambda kv: -len(kv[0][1])):  # most specific route wins
             if m == method and url.startswith(prefix):
                 return answer(url, body) if callable(answer) else answer
         return 404, {}, b""
@@ -85,9 +85,9 @@ OWNER_COLL = {"Id": "f" * 32, "Name": "Middle-earth", "ChildCount": 2}
 
 def fake_jellyfin(net):
     def items(url, body):
-        if "IncludeItemTypes=Movie&" in url and "userId" not in url:
+        if "IncludeItemTypes=Movie&" in url and "Filters=" not in url:
             return 200, {}, {"Items": MOVIES, "TotalRecordCount": len(MOVIES)}
-        if "IncludeItemTypes=Series&" in url and "userId" not in url:
+        if "IncludeItemTypes=Series&" in url and "Filters=" not in url:
             return 200, {}, {"Items": SERIES, "TotalRecordCount": len(SERIES)}
         if "IncludeItemTypes=BoxSet" in url:
             rows = [OWNER_COLL] + [{"Id": r[0], "Name": r[1]} for r in c.db().execute("SELECT jf_id, name FROM shelves")]
@@ -139,6 +139,9 @@ class ToolGuards(unittest.TestCase):
         curate("library")
         queries = [u for m, u, _ in self.net.calls if m == "GET" and "/Items?" in u]
         self.assertTrue(queries and all("CollapseBoxSetItems=false" in u for u in queries), queries)
+        curate("collection", "f" * 32)
+        member_query = [u for m, u, _ in self.net.calls if m == "GET" and f"ParentId={'f' * 32}" in u]
+        self.assertTrue(member_query and "userId=" in member_query[-1])  # members only come back for a named user
 
     def test_reads_work_and_writes_need_a_run(self):
         rc, out = curate("collections")
@@ -193,6 +196,84 @@ class ToolGuards(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.net.called("DELETE", "http://127.0.0.1:8989"), [])  # asking deletes nothing
         self.assertIn("not a clear-out candidate", curate("propose-clear-out", "5" * 32, "again")[1])
+
+
+class ReadTools(unittest.TestCase):
+    """The tools that let the curator see what lands, real themes, timing, the library's shape and the household."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        (c.SECRETS / "tmdb.token").write_text("tmdb-test")
+
+    def tearDown(self):
+        self.patch.stop()
+        (c.SECRETS / "tmdb.token").unlink(missing_ok=True)
+
+    def read(self, *args):
+        rc, out = curate(*args)
+        self.assertEqual(rc, 0, out)
+        return json.loads(out.splitlines()[1])
+
+    def test_sa_holidays(self):
+        days = dict(c.sa_holidays(2027))
+        self.assertEqual(days["2027-03-26"], "Good Friday")
+        self.assertEqual(days["2027-03-29"], "Family Day")
+        self.assertEqual(days["2027-03-22"], "Human Rights Day (observed)")  # 21 March 2027 is a Sunday
+        self.assertEqual(c.easter(2026), (4, 5))
+
+    def test_weather_needs_a_location_then_reads_open_meteo(self):
+        self.assertIn("no location", curate("weather")[1])
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "location": {"name": "Home", "lat": -25.7, "lon": 28.2}}))
+        self.net.routes[("GET", "https://api.open-meteo.com/")] = (200, {}, {"daily": {"time": ["2026-12-09"], "weather_code": [63],
+                                                                                    "temperature_2m_max": [24], "temperature_2m_min": [15], "precipitation_sum": [12]}})
+        self.assertEqual(self.read("weather"), [{"date": "2026-12-09", "sky": "rain", "max_c": 24, "min_c": 15, "rain_mm": 12}])
+
+    def test_keyword_search_is_cached(self):
+        self.net.routes[("GET", f"{c.TMDB}/movie/600/keywords")] = (200, {}, {"keywords": [{"name": "heist"}, {"name": "vault"}]})
+        self.net.routes[("GET", f"{c.TMDB}/movie/")] = (200, {}, {"keywords": [{"name": "romance"}]})
+        self.assertEqual([r["matched"] for r in self.read("keyword-search", "heist")], [["heist"]])
+        before = len(self.net.calls)
+        self.read("keyword-search", "vault")
+        self.assertEqual([u for m, u, _ in self.net.calls[before:] if c.TMDB in u], [])  # keywords come from the cache now
+
+    def test_item_reads_use_a_user(self):
+        self.net.routes[("GET", f"{JF}/Users")] = (200, {}, [{"Id": "7" * 32, "Name": "Ron", "Policy": {"IsAdministrator": True}}])
+        self.net.routes[("GET", f"{JF}/Items/{'a' * 32}?")] = (200, {}, {"People": [{"Id": "1" * 32, "Name": "Sam Mendes", "Type": "Director"}]})
+        self.assertEqual(self.read("people", "a" * 32)[0]["name"], "Sam Mendes")
+        self.assertTrue(self.net.called("GET", f"{JF}/Items/{'a' * 32}?userId={'7' * 32}"))
+
+    def test_gaps_names_missing_released_parts(self):
+        self.net.routes[("GET", f"{c.TMDB}/movie/")] = (200, {}, {"belongs_to_collection": {"id": 9, "name": "Matrix"}})
+        self.net.routes[("GET", f"{c.TMDB}/collection/9")] = (200, {}, {"parts": [
+            {"id": 600, "title": "Film a", "release_date": "1999-03-31"}, {"id": 604, "title": "Reloaded", "release_date": "2003-05-15"},
+            {"id": 999, "title": "Future", "release_date": "2099-01-01"}]})
+        gaps = self.read("gaps")
+        self.assertEqual([m["title"] for m in gaps["franchises"][0]["missing"]], ["Reloaded"])
+
+    def test_requests_map_to_viewers_and_watching(self):
+        seerr = testenv.ROOT / "seerr.json"
+        seerr.write_text(json.dumps({"main": {"apiKey": "k"}}))
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "seerr_settings": str(seerr)}))
+        self.net.routes[("GET", "http://127.0.0.1:5055/api/v1/request")] = (200, {}, {"results": [
+            {"media": {"tmdbId": 600}, "requestedBy": {"jellyfinUserId": "7" * 32, "jellyfinUsername": "ron"}, "createdAt": "2026-11-01T00:00:00Z"},
+            {"media": {"tmdbId": 12}, "requestedBy": {"jellyfinUserId": "7" * 32, "jellyfinUsername": "ron"}, "createdAt": "2026-11-02T00:00:00Z"}]})
+        rows = self.read("requests")
+        self.assertEqual([(r["title"], r["arrived"], r["watched_by_them"]) for r in rows], [("Film a", True, "no"), ("tmdb 12", False, "no")])
+
+    def test_new_sets_only_for_our_titles(self):
+        c.kv_set(c.db(), "lookup:movies/tmdb/600", 600)
+        for x in (601, 602, 603):
+            c.kv_set(c.db(), f"lookup:movies/tmdb/{x}", 0)
+        c.kv_set(c.db(), "lookup:shows/tvdb/121361", 0)
+        feed = [{"id": 5, "creator": {"username": "willtong93"}, "entity": {"kind": "movie", "id": 600, "title": "Film a"}},
+                {"id": 6, "creator": {"username": "x"}, "entity": {"kind": "movie", "id": 77, "title": "Not ours"}}]
+        self.net.routes[("GET", f"{c.MEDIUX}/feeds/media-sets/")] = (200, {}, {"data": feed})
+        self.assertEqual([(r["title"], r["set_id"]) for r in self.read("new-sets", "0")], [("Film a", 5)])
 
 
 class Decisions(unittest.TestCase):

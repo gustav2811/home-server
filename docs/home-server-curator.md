@@ -1,6 +1,6 @@
 # The curator: Jellyfin programming by Marvin
 
-Status: **built 2026-12-08, not yet deployed.** Code in `ops/home-server/devops-agent/` (`curator.py`, `curate`, `CURATOR.md`, `91-home-server-curator`, `home-server-curator*.{service,timer}`), tests in `test_curator.py`.
+Status: **deployed 2026-12-08** on the Lenovo; nightly timers on (00:30 run, 07:35 cards). Code in `ops/home-server/devops-agent/` (`curator.py`, `curate`, `CURATOR.md`, `91-home-server-curator`, `home-server-curator*.{service,timer}`), tests in `test_curator.py`.
 
 ## What it does
 Every night at 00:30 the curator programmes the Jellyfin library like a repertory cinema and a film magazine:
@@ -29,7 +29,13 @@ The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` a
 The curator is an **agent loop**, built like Marvin. Rules are enforced in the tool, not by limiting what the agent is shown.
 - `curator.py run` (root, timer or your feedback) opens a run: it records the run's limits in `run.json`, clears a desk folder, and starts Claude (Opus) as the unprivileged `home-server-curator` user with `CURATOR.md` as its runbook.
 - The agent has two tools: **Bash**, limited to `sudo -n /opt/home-server-devops/bin/curate <tool>` (sudoers `91-home-server-curator`), and **Read**, limited to its desk, where `curate preview` puts Mediux posters and backdrops for it to look at.
-- **Read tools**: `library`, `item`, `collections` (yours and its own), `collection`, `viewers`, `history`, `trending`, `franchise` (TMDB parts and which we own), `sets`, `preview`, `taste`, `clear-out-candidates`, `shelves`. Their output is marked untrusted.
+- **Read tools** (output marked untrusted):
+  - The basics: `library`, `item`, `collections` (yours and its own), `collection`, `viewers`, `history`, `trending`, `franchise`, `sets`, `preview`, `taste`, `clear-out-candidates`, `shelves`.
+  - Whether its work lands: `shelf-stats` (titles watched on each shelf since it went up), `pick-stats` (Picked for You finished, started or ignored), `abandoned`.
+  - Real themes: `keywords`, `keyword-search` (TMDB plot keywords), `people`, `filmography` (director retrospectives), `similar`.
+  - Timing: `calendar` (SA public holidays, the southern-hemisphere season, round-number film anniversaries, birthdays of directors and stars in our films), `weather` (Open-Meteo; needs `location` in `curator.json`), `upcoming` (Sonarr/Radarr calendars).
+  - The library and household: `gaps` (missing franchise parts and episodes), `media` (HDR, runtime, audio and subtitle languages), `disk` (free space trend, GB per viewer who finished), `requests` and `recently-added` (Seerr requests per viewer, and whether they watched them), `creator` and `new-sets` (MediUX creator pages and the daily feed for our titles).
+  - TMDB facts are cached 7 to 90 days in `curator.db`; people's birthdays are cached 90 days.
 - **Write tools**, each validated and capped per run in `curate`:
   - `shelf` / `retire`: its own shelves only.
   - `collection-add` / `collection-remove` / `rename`: any collection, yours included, at most 10 edits a run. Each one is reported in the morning card, and it can never delete yours.
@@ -68,7 +74,16 @@ The curator is an **agent loop**, built like Marvin. Rules are enforced in the t
 
 Removing the curator leaves your library intact: delete its collections and the "Picked for You" playlists in Jellyfin, and revert covers from the backups folder if you want the old ones back.
 
-## Not verified yet (check on deploy)
-- Jellyfin 12.4 endpoints used: `POST /Collections`, `POST /Playlists` (private, per user), `GET /Items/{id}/Images` (`Path`), `POST /Items/{id}/Refresh`, collection image upload.
-- The `home-server-curator` user can run `/opt/home-server-devops/claude/claude`.
-- Slack renders the Delete confirm dialog and in-place card updates for curator cards.
+## Deployment record (2026-12-08)
+- Installed with `install-chat.sh`. Marvin's previous files are in `/var/backups/home-server-devops/pre-curator.Uknmot`. The 180-plus devops tests pass on the server.
+- Verified live:
+  - The curator user can run `curate` through sudo, and nothing else (`sudo ls` is refused).
+  - Dry run: every write was refused and recorded. A shell variable in a command was blocked by Claude Code's permissions.
+  - Two real runs: 8 shelves (Westeros, Bond After the Classic Years, Class of 2002, ...), Picked for You for 6 viewers, 10 covers, 2 request cards in Slack.
+  - Jellyfin uses the curator's cover files in place, so override detection holds.
+- Found and fixed on the live server:
+  - Jellyfin hides films that are in a collection unless asked not to (`CollapseBoxSetItems=false`): 22 of 111 films were visible.
+  - `GET /Items/{id}` and collection members need a named user; reads go as the first administrator.
+  - The installed Claude Code (2.1.218) refuses Opus 5.5, so the curator runs on Sonnet 5.5 (`model` in `curator.json`).
+  - An API error had passed as an empty programme; it now fails the run.
+- Not yet seen: a clear-out card and its Delete confirm dialog in Slack (there are no candidates yet), and `weather` (no location set).
