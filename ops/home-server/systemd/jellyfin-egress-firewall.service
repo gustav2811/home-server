@@ -1,0 +1,15 @@
+[Unit]
+Description=Block Jellyfin container access to LAN, tailnet and private ranges
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/jellyfin-egress.nft
+ExecStop=/usr/sbin/nft delete table inet jellyfin_egress
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
