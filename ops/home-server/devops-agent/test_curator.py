@@ -276,6 +276,68 @@ class ReadTools(unittest.TestCase):
         self.assertEqual([(r["title"], r["set_id"]) for r in self.read("new-sets", "0")], [("Film a", 5)])
 
 
+class Covers(unittest.TestCase):
+    """Shelf covers (Pillow) and the Playback Reporting tools."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        buf = io.BytesIO()
+        from PIL import Image
+        Image.new("RGB", (400, 600), (180, 40, 40)).save(buf, "JPEG")
+        self.net.routes[("GET", f"{JF}/Items/a")] = (200, {}, buf.getvalue())  # member images
+        self.net.routes[("GET", f"{JF}/Items/b")] = (200, {}, buf.getvalue())
+        self.net.routes[("GET", f"{JF}/Items/{'c' * 32}?")] = lambda url, body: (200, {}, {"Overview": "Party like it.",
+                                                                                          "ImageTags": {"Primary": self.cover}})
+        self.cover = None
+
+    def tearDown(self):
+        self.patch.stop()
+        c.RUN.unlink(missing_ok=True)
+
+    def test_templates_render_posters(self):
+        import shelf_covers
+        from PIL import Image
+        for template in shelf_covers.TEMPLATES:
+            data = shelf_covers.render(template, "Class of 2002", "The year everything went widescreen.",
+                                       posters=[c.http("GET", f"{JF}/Items/a")[2]] * 4, backdrop=c.http("GET", f"{JF}/Items/a")[2],
+                                       programme=["Film a  (2002)", "Film b  (2002)"], accent="oxblood")
+            img = Image.open(io.BytesIO(data))
+            self.assertEqual((img.format, img.size), ("JPEG", (1000, 1500)), template)
+
+    def test_draft_then_cover_only_on_own_shelves(self):
+        start_run()
+        curate("shelf", "class-of-2002", "Class of 2002", "Party like it.", ",".join(["a" * 32, "b" * 32]))
+        self.assertIn("only for your own shelves", curate("cover-draft", "middle-earth", "mosaic", "noir", "a" * 32)[1])
+        self.assertIn("accent is one of", curate("cover-draft", "class-of-2002", "mosaic", "hotpink", "a" * 32)[1])
+        rc, out = curate("cover-draft", "class-of-2002", "mosaic", "oxblood", ",".join(["a" * 32, "b" * 32]))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((c.DESK / "cover-class-of-2002-mosaic-oxblood.jpg").exists())
+        self.assertEqual(self.net.called("POST", f"{JF}/Items/{'c' * 32}/Images"), [])  # a draft changes nothing
+        self.net.routes[("POST", f"{JF}/Items/{'c' * 32}/Images/Primary")] = lambda url, body: (setattr(self, "cover", "tag-ours") or (204, {}, b""))
+        rc, out = curate("shelf-cover", "class-of-2002", "type", "cream", ",".join(["a" * 32, "b" * 32]))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.net.called("POST", f"{JF}/Items/{'c' * 32}/Images/Primary"))
+        rc, out = curate("shelf-cover", "class-of-2002", "mosaic", "noir", "a" * 32)  # redrawing its own cover is fine
+        self.assertEqual(rc, 0, out)
+        self.cover = "tag-owner"  # the owner put their own image on the shelf
+        self.assertIn("own cover", curate("shelf-cover", "class-of-2002", "mosaic", "noir", "a" * 32)[1])
+
+    def test_watch_log_queries_are_fixed_and_safe(self):
+        sent = []
+        self.net.routes[("POST", f"{JF}/user_usage_stats/submit_custom_query")] = lambda url, body: (
+            sent.append(body["CustomQueryString"]) or (200, {}, {"results": [["Ron", "Movie", "Film a", "2", "5400", "2026-12-08 20:15:00", "TV"]]}))
+        rows = json.loads(curate("watch-log", "7")[1].splitlines()[1])
+        self.assertEqual(rows[0], {"viewer": "Ron", "type": "Movie", "title": "Film a", "plays": 2, "minutes": 90,
+                                   "last": "2026-12-08 20:15", "devices": "TV"})
+        self.assertIn("REFUSED", curate("watch-log", "7", "x' OR '1'='1")[1])  # nothing but a hex user ID reaches the SQL
+        self.assertIn("-7 days", sent[0])
+
+
 class Decisions(unittest.TestCase):
     def setUp(self):
         reset()
