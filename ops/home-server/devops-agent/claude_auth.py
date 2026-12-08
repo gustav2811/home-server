@@ -33,8 +33,9 @@ def credential() -> tuple[str, str]:
             raise Refused(f"{var} set in the environment; refusing to let it reach the agent")
     key = _read(API_KEY_FILE)
     if key:
-        if not key.startswith("sk-ant-api"):
-            raise Refused(f"{API_KEY_FILE} does not hold a Console API key (sk-ant-api...)")
+        # Console keys come as sk-ant-api... or sk-ant-usr...; refuse the two that are not API keys.
+        if not key.startswith("sk-ant-") or key.startswith(("sk-ant-oat", "sk-ant-admin")):
+            raise Refused(f"{API_KEY_FILE} does not hold a Console API key (sk-ant-api... or sk-ant-usr...)")
         return "ANTHROPIC_API_KEY", key
     token = _read(OAUTH_FILE)
     if not token:

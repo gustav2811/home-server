@@ -243,7 +243,7 @@ Code: `ops/home-server/devops-agent/` (`chat_gateway.py`, `chat_root.py`, `insta
 **Lost phone or leaked token:** terminate the phone's session from another device (Settings, Devices). For a leaked token, `/revoke` in @BotFather, which disconnects the gateway at once, then store the new token and restart the gateway. Notifications fall back to ntfy meanwhile.
 
 ## Claude billing: Console API key (2026-12-08)
-The agents now run on the owner's Console API credits (US$120 a month) instead of the Claude Code subscription. `claude_auth.py` picks the credential for every run: `/etc/home-server-devops/anthropic-api-key` (root, 0600, `sk-ant-api...`) when it exists, else the old subscription token. Exactly one credential reaches the agent; the other Anthropic variables are stripped, and a stray one in root's environment still refuses the run. `check-auth.sh` and `test-permissions.sh` go through the same module.
+The agents now run on the owner's Console API credits (US$120 a month) instead of the Claude Code subscription. `claude_auth.py` picks the credential for every run: `/etc/home-server-devops/anthropic-api-key` (root, 0600, `sk-ant-api...` or `sk-ant-usr...`; an OAuth or admin key is refused) when it exists, else the old subscription token. Exactly one credential reaches the agent; the other Anthropic variables are stripped, and a stray one in root's environment still refuses the run. `check-auth.sh` and `test-permissions.sh` go through the same module.
 
 Estimate from the session transcripts (28 Nov to 8 Dec, Sonnet 5.5 at API prices): about US$0.06 per Marvin run and US$0.27 per curator run, so roughly **US$15 to 25 a month**. Set a monthly spend limit in the Console (start at US$60) so a runaway loop cannot use more.
 

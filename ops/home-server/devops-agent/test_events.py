@@ -377,6 +377,16 @@ class ClaudeAuth(unittest.TestCase):
         self.assertEqual(stripped, {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"})
         self.assertNotIn("sk-ant-api03-abc", " ".join(prefix))  # the secret travels in the environment, never argv
 
+    def test_key_prefixes(self):
+        with patch.dict(os.environ, self.clean, clear=True):
+            for good in ("sk-ant-api03-abc", "sk-ant-usr-abc"):
+                self.key.write_text(good)
+                self.assertEqual(d.claude_auth.credential(), ("ANTHROPIC_API_KEY", good))
+            for bad in ("sk-ant-oat01-abc", "sk-ant-admin01-abc", "hello"):
+                self.key.write_text(bad)
+                with self.assertRaises(d.claude_auth.Refused):
+                    d.claude_auth.credential()
+
     def test_subscription_token_until_the_key_exists(self):
         self.oauth.write_text("oat-token")
         with patch.dict(os.environ, self.clean, clear=True):
