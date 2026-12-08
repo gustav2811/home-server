@@ -749,6 +749,17 @@ CAPS = {"art": "art_per_night", "clear_out": "clear_out_per_day", "requests": "r
         "owner_edits": "owner_edits_per_run", "shelf_writes": "shelf_writes_per_run", "playlists": "playlists_per_run"}
 
 
+def give_to_agent(path: Path) -> None:
+    """The desk belongs to the curator user, so its Read tool can open what we put there (root only)."""
+    if os.geteuid() != 0:
+        return
+    try:
+        agent = pwd.getpwnam(AGENT)
+    except KeyError:
+        return
+    os.chown(path, agent.pw_uid, agent.pw_gid)
+
+
 def active_run() -> dict | None:
     try:
         state = json.loads(RUN.read_text())
@@ -967,11 +978,7 @@ class Tools:
             if status == 200 and data[:3] == b"\xff\xd8\xff":
                 path = DESK / f"{item['Id'][:8]}-{sid}-{slot}.jpg"
                 path.write_bytes(data)
-                try:
-                    agent = pwd.getpwnam(AGENT)
-                    os.chown(path, agent.pw_uid, agent.pw_gid)
-                except KeyError:
-                    pass
+                give_to_agent(path)
                 files[slot] = str(path)
         seasons = ent.get("seasons") or []
         return {"set_id": sid, "creator": full["creator"]["username"], "files": files,
@@ -1263,11 +1270,7 @@ def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     if DESK.exists():
         shutil.rmtree(DESK)
     DESK.mkdir(parents=True, mode=0o700)
-    try:
-        agent_user = pwd.getpwnam(AGENT)
-        os.chown(DESK, agent_user.pw_uid, agent_user.pw_gid)
-    except KeyError:
-        pass
+    give_to_agent(DESK)
     mode = "DRY RUN: every write tool refuses and notes what you would have done" if dry_run else (
         "the owner asked for changes (see below)" if words else "the nightly programme")
     prompt = (f"{time.strftime('%A %d %B %Y, %H:%M', time.localtime(now))}. Mode: {mode}.\n"
