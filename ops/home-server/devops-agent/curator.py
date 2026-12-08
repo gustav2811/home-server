@@ -224,6 +224,9 @@ class Jellyfin:
         return data
 
     def items(self, **params) -> list[dict]:
+        # Jellyfin hides films that sit in a collection unless told not to: with the owner's 15
+        # collections that was 89 of 111 films, and every film the curator shelved vanished too.
+        params.setdefault("CollapseBoxSetItems", "false")
         out, start = [], 0
         while True:
             page = self.call("GET", "/Items", {**params, "StartIndex": start, "Limit": 500})

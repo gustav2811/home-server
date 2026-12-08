@@ -135,6 +135,11 @@ class ToolGuards(unittest.TestCase):
         self.patch.stop()
         c.RUN.unlink(missing_ok=True)
 
+    def test_films_in_collections_stay_visible(self):
+        curate("library")
+        queries = [u for m, u, _ in self.net.calls if m == "GET" and "/Items?" in u]
+        self.assertTrue(queries and all("CollapseBoxSetItems=false" in u for u in queries), queries)
+
     def test_reads_work_and_writes_need_a_run(self):
         rc, out = curate("collections")
         self.assertEqual(rc, 0)
