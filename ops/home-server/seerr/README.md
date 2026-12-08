@@ -104,3 +104,12 @@ The movie details endpoint returned HTTP 500 for The Two Towers (TMDB
 121). The Fellowship of the Ring and Big Buck Bunny returned HTTP 200.
 The underlying cause was unconfirmed at closeout. See the
 [similar upstream report](https://github.com/seerr-team/seerr/issues/3183).
+
+## Jellyfin link (2026-12-08)
+
+Seerr also joins `jellyfin_seerr`, an internal Docker network created by the
+Jellyfin project (no gateway). Jellyfin Enhanced reaches Seerr there at
+`http://seerr:5055` so family can request from inside Jellyfin. Seerr is still
+published on `127.0.0.1:5055` only and stays tailnet-only. Defaults for new
+users: request, auto-approve, view and create issues; quota 10 movies and
+6 seasons per 7 days. See [../jellyfin.md](../jellyfin.md#public-access-tvklingbielorg-2026-12-08).

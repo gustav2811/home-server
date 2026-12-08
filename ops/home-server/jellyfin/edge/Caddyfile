@@ -1,0 +1,58 @@
+# Public edge for Jellyfin at tv.klingbiel.org.
+# Router WAN 443 -> 192.168.10.78:8920 -> this container :8443 -> jellyfin:8096.
+# Only this hostname is served; scans by IP get no certificate and no site.
+{
+	admin off
+	auto_https disable_redirects
+	http_port 8080
+	servers {
+		protocols h1 h2
+	}
+	dynamic_dns {
+		provider cloudflare {env.CF_API_TOKEN}
+		domains {
+			klingbiel.org tv
+		}
+		versions ipv4
+		check_interval 5m
+		ttl 5m
+	}
+}
+
+https://tv.klingbiel.org:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Nobody signs in with a password from the internet: family use SSO and
+	# Quick Connect, the admin uses the LAN or tailnet. Also no setup wizard and
+	# no forgot-password PIN flow. Jellyfin routes are case-insensitive and also
+	# answer under /emby/, so match case-insensitively anywhere in the path.
+	@blocked path_regexp blocked (?i)/(users/(authenticatebyname|[^/]+/authenticate|forgotpassword)|startup)(/|$)
+	handle @blocked {
+		respond "Not available from the internet." 403
+	}
+
+	handle /privacy {
+		root * /srv/www
+		rewrite * /privacy.html
+		file_server
+	}
+
+	handle {
+		reverse_proxy jellyfin:8096
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

@@ -1,0 +1,41 @@
+name: jellyfin-edge
+
+# Public HTTPS edge for tv.klingbiel.org. Joins jellyfin_default, so the
+# Jellyfin egress firewall (172.20.0.0/16 -> private ranges dropped) covers it
+# too: the edge can reach Jellyfin and the internet, nothing on the LAN.
+services:
+  edge:
+    image: home-server/jellyfin-edge:2.11.9-cf0.2.4-ddns67d107a
+    user: "1501:1501"  # dedicated jellyfin-edge user (sysusers file)
+    restart: "no"  # jellyfin-edge.service restarts it
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - /etc/jellyfin-edge/cloudflare.env  # CF_API_TOKEN, root-only 0600, never in git
+    ports:
+      - "192.168.10.78:8920:8443"  # router WAN 443 forwards here; geo filter in nftables
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    volumes:
+      - /etc/jellyfin-edge/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/jellyfin-edge/www:/srv/www:ro
+      - /var/lib/jellyfin-edge/data:/data
+      - /var/lib/jellyfin-edge/config:/config
+    networks:
+      jellyfin:
+        ipv4_address: 172.20.0.10  # pinned: Jellyfin KnownProxies trusts this address
+    mem_limit: 256m
+    cpus: "1.0"
+    logging:
+      driver: local
+      options:
+        max-size: 20m
+        max-file: "5"
+
+networks:
+  jellyfin:
+    name: jellyfin_default
+    external: true

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the South Africa IP list for the Jellyfin edge
+After=network-online.target jellyfin-edge-firewall.service
+Wants=network-online.target
+Requires=jellyfin-edge-firewall.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/jellyfin-edge-geo-update

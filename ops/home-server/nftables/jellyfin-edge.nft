@@ -1,0 +1,33 @@
+# Geo filter for the public Jellyfin edge (tv.klingbiel.org).
+# Router WAN 443 -> 192.168.10.78:8920 (Docker-published edge Caddy).
+# Runs in prerouting before Docker's DNAT (priority -100), so it sees the
+# original destination port. Fails closed: the za_v4 set starts empty and is
+# filled by jellyfin-edge-geo-update (cache on boot, refreshed weekly).
+table inet jellyfin_edge
+delete table inet jellyfin_edge
+table inet jellyfin_edge {
+  set za_v4 {
+    type ipv4_addr
+    flags interval
+    auto-merge
+  }
+
+  # Manual extras outside the ZA list (for example a family member abroad).
+  set allow_v4 {
+    type ipv4_addr
+    flags interval
+    elements = { 192.168.10.0/24 }
+  }
+
+  chain prerouting {
+    type filter hook prerouting priority -150; policy accept;
+    ip daddr 192.168.10.78 tcp dport 8920 jump edge
+    meta nfproto ipv6 tcp dport 8920 counter drop
+  }
+
+  chain edge {
+    ip saddr @allow_v4 counter accept
+    ip saddr @za_v4 counter accept
+    counter drop
+  }
+}

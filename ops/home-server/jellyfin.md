@@ -198,3 +198,79 @@ and 96 C. That is roughly 6 streams at 2.8x each, against 2 at 3x each before. W
   separately from the service state.
 - Verify startup ordering and recovery with the WD media mount after a reboot.
 - Live TV is deferred. Torrent imports are documented in the [media stack runbook](media-arr/README.md).
+
+## Public access: tv.klingbiel.org (2026-12-08)
+
+Family members (no Tailscale) use `https://tv.klingbiel.org`. Design, threat
+model and decisions: [docs/family-media-security-model.md](../../docs/family-media-security-model.md),
+[docs/family-media-sso-design.md](../../docs/family-media-sso-design.md).
+
+```
+Internet (South Africa only) → router TCP 443 → 192.168.10.78:8920
+  → nftables inet jellyfin_edge (geo filter, prerouting, before Docker DNAT)
+  → edge Caddy container 172.20.0.10:8443 (jellyfin_default)
+  → jellyfin:8096
+```
+
+| Piece | Where |
+| --- | --- |
+| Edge Caddy (Caddy 2.11.9 + caddy-dns/cloudflare + caddy-dynamicdns) | [edge/](jellyfin/edge/): `Dockerfile`, `Caddyfile`, `compose.yaml`, `privacy.html`; deployed to `/opt/jellyfin-edge`, `/etc/jellyfin-edge` |
+| Edge service | `jellyfin-edge.service`, user `jellyfin-edge` (1501), read-only, `cap_drop: ALL`, no-new-privileges. Covered by the Jellyfin egress block, so it cannot reach the LAN. |
+| TLS | Let's Encrypt via ACME DNS-01 (Cloudflare). No port 80; the geo filter never blocks validation. |
+| DNS | `tv` A record, DNS only, kept on the home IP by the edge's dynamic DNS (5 min). |
+| Cloudflare token | `/etc/jellyfin-edge/cloudflare.env` (root 0600), zone-scoped to klingbiel.org: DNS Edit, Zone Read. Never in git. |
+| Geo filter | [nftables/jellyfin-edge.nft](nftables/jellyfin-edge.nft), `jellyfin-edge-firewall.service`; ZA list from ipdeny, refreshed weekly by `jellyfin-edge-geo-update.timer`, cached in `/var/lib/jellyfin-edge/`. Fails closed (empty set drops everything except the LAN). Manual extras: `nft add element inet jellyfin_edge allow_v4 { a.b.c.d }` (not persistent). |
+| Router (TP-Link EX511) | NAT Forwarding → Virtual Servers: `jellyfin-edge` TCP 443 → 192.168.10.78:8920. UPnP **off**. |
+
+**Edge rules.** Only `tv.klingbiel.org` is served (scans by IP get no
+certificate). Returns 403 for password login (`/Users/AuthenticateByName`,
+`/Users/{id}/Authenticate`), forgot-password and `/Startup`, case-insensitive and
+under any prefix such as `/emby/`. Serves `/privacy` for the Google OAuth consent
+screen. Jellyfin does **not** trust forwarded headers from the edge (it is not
+in `KnownProxies`), so every request through the edge is remote, even with a
+forged `X-Forwarded-For`. Real client IPs are in the edge log
+(`docker logs jellyfin-edge-edge-1`).
+
+**Jellyfin settings.** `EnableRemoteAccess` true. Only `gustav-admin` is an
+administrator, and it has per-user remote access off: admin works from the LAN
+(`http://192.168.10.78:8096`) or tailnet (`:8444`) only. Everyday and family
+accounts are non-admin, hidden from the login page, libraries Movies, Shows and
+Collections, 20 Mbit/s internet bitrate limit, downloads on. Metadata is not
+saved into the (read-only) media folders.
+
+**SSO.** Cloudflare Access SaaS OIDC app "Klingbiel TV" (Google + one-time PIN,
+policy `Family` = email allowlist). Jellyfin plugin SSO-Auth **K0lin 5.1.1**,
+pinned (auto-update off in its `meta.json`). Provider `cloudflare`: username
+claim `email`, `DoNotLoadProfile` on (Cloudflare's userinfo has no `sub`),
+`SchemeOverride` https, no admin roles, so an SSO login always removes admin.
+`CanonicalLinks` map each allowlisted email to its pre-created account, so
+usernames are first names. The client secret lives only in the plugin config
+(rotate it in Cloudflare and re-post the provider if it leaks). Login button:
+Branding → login disclaimer, a form to `/sso/OID/start/cloudflare`.
+
+**Requests.** Jellyfin Enhanced 12.19 calls Seerr server-side at
+`http://seerr:5055` over `jellyfin_seerr` (internal Docker network, no gateway,
+172.29.0.0/24; only Jellyfin and Seerr are on it). Seerr stays tailnet-only.
+Seerr defaults: request + auto-approve + issues, quota 10 movies and 6 seasons
+per 7 days. Jellyfin Enhanced auto-imports new Jellyfin users into Seerr.
+
+### Runbook
+
+- **Admin API access:** create a temporary key in Dashboard → API Keys, keep
+  it in a root-only file on the server while working, revoke it afterwards
+  (the 8 Dec deploy key was revoked).
+- **Add a person:** add the email to the Access policy `Family`; create the
+  Jellyfin user (random password nobody knows) with the family policy; add a
+  `CanonicalLinks` entry email → user id via `POST /sso/OID/Add/cloudflare`
+  (fetch with `GET /sso/OID/Get` first, change, post back). Without a link, the
+  first SSO login creates a user named after the email.
+- **Clients:** web and the official Jellyfin Android app show "Sign in with
+  Google". Native apps (Wholphin, Swiftfin) use Quick Connect: the new device
+  shows the code, a signed-in phone enters it under Settings → Quick Connect.
+- **Offboard:** remove the email from `Family`, disable the Jellyfin user (this
+  revokes its devices), delete the Seerr user.
+- **Incident switch:** disable the router virtual server, or
+  `sudo systemctl stop jellyfin-edge.service`. Jellyfin is then LAN/tailnet only.
+- **Checks:** from outside, `POST /Users/AuthenticateByName` must return 403;
+  a non-allowlisted Google account must be refused by Cloudflare;
+  `sudo nft list chain inet jellyfin_edge edge` shows accepts and drops.

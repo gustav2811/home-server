@@ -1,0 +1,17 @@
+[Unit]
+Description=Geo filter for the public Jellyfin edge (South Africa only)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service jellyfin-edge.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/jellyfin-edge.nft
+# Fill the set from the cached list; a missing cache leaves it empty (closed).
+ExecStartPost=-/usr/local/libexec/jellyfin-edge-geo-update --cache
+ExecStop=/usr/sbin/nft delete table inet jellyfin_edge
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

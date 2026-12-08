@@ -20,6 +20,7 @@ services:
           create_host_path: false
     networks:
       - arr
+      - jellyfin
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -40,3 +41,8 @@ networks:
   arr:
     external: true
     name: media-arr_default
+  jellyfin:
+    # Internal-only network created by the Jellyfin project; lets Jellyfin
+    # Enhanced call Seerr server-side. See ../jellyfin/compose.yaml.
+    external: true
+    name: jellyfin_seerr
