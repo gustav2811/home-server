@@ -37,10 +37,14 @@ PREFERENCES = {
     "web_ui_host_header_validation_enabled": True,
     "random_port": False,
     "upnp": False,
+    # Seeding must never block a download. On 8 Dec a combined cap of 30 active
+    # torrents, mostly seeders, left new grabs "queued" at 0%. So: no combined
+    # cap (-1), downloads and seeding each get their own limit, and extra
+    # seeders wait instead of downloads.
     "queueing_enabled": True,
-    "max_active_downloads": 5,
-    "max_active_uploads": 25,
-    "max_active_torrents": 30,
+    "max_active_downloads": 8,
+    "max_active_uploads": 10,
+    "max_active_torrents": -1,
     "dont_count_slow_torrents": True,
     # Overnight and evening samples showed Healthchecks connects stretching to
     # 2-5 s and gateway latency rising to 30-140 ms while the downloads ran at
@@ -50,10 +54,12 @@ PREFERENCES = {
     "dl_limit": 15 * 1024 * 1024,
     "up_limit": 5 * 1024 * 1024,
     # Seeding forever uploaded 328 GiB in four days and kept 42 torrents
-    # competing for the upstream link. Stop (not remove) at ratio 2 or 72 hours.
+    # competing for the upstream link. Stop (not remove) at ratio 1 or 72 hours.
+    # Public trackers only, so longer seeding buys nothing, and the upstream
+    # also carries family streams from tv.klingbiel.org.
     # Imports are hardlinks, so a stopped torrent costs no extra disk.
     "max_ratio_enabled": True,
-    "max_ratio": 2.0,
+    "max_ratio": 1.0,
     "max_seeding_time_enabled": True,
     "max_seeding_time": 72 * 60,
     "max_ratio_act": 0,
