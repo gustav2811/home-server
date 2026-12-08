@@ -31,10 +31,22 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    networks:
+      - default
+      - seerr
     logging:
       driver: local
 
 networks:
+  seerr:
+    # Internal-only link to Seerr for Jellyfin Enhanced requests. No gateway,
+    # so Jellyfin reaches Seerr (http://seerr:5055) and nothing else here; the
+    # edge is not on it. Seerr joins as an external network.
+    name: jellyfin_seerr
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
   default:
     ipam:
       config:

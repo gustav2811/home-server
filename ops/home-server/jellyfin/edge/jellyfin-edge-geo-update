@@ -1,0 +1,39 @@
+#!/bin/sh
+# Fill the jellyfin_edge za_v4 set with South African IPv4 ranges.
+#   jellyfin-edge-geo-update          download, validate, cache, load
+#   jellyfin-edge-geo-update --cache  load the cached copy only (boot)
+# On any download or validation failure the current set is left as it is.
+set -eu
+
+URL=https://www.ipdeny.com/ipblocks/data/aggregated/za-aggregated.zone
+CACHE=/var/lib/jellyfin-edge/za-aggregated.zone
+MIN_LINES=500
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if [ "${1:-}" != "--cache" ]; then
+  curl -fsS --retry 3 --max-time 60 -o "$work/zone" "$URL"
+  # Only plain IPv4 CIDRs; anything else rejects the whole download.
+  if grep -Evq '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$' "$work/zone"; then
+    echo "unexpected content in download, keeping current set" >&2
+    exit 1
+  fi
+  lines=$(wc -l < "$work/zone")
+  if [ "$lines" -lt "$MIN_LINES" ]; then
+    echo "only $lines ranges downloaded, keeping current set" >&2
+    exit 1
+  fi
+  install -D -m 0644 "$work/zone" "$CACHE"
+fi
+
+[ -s "$CACHE" ] || { echo "no cached list at $CACHE" >&2; exit 1; }
+
+{
+  echo "flush set inet jellyfin_edge za_v4"
+  printf 'add element inet jellyfin_edge za_v4 { '
+  paste -sd, "$CACHE"
+  echo ' }'
+} > "$work/load.nft"
+nft -f "$work/load.nft"
+echo "loaded $(wc -l < "$CACHE") ZA ranges"

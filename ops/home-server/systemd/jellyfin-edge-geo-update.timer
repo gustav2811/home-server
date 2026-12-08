@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly refresh of the South Africa IP list for the Jellyfin edge
+
+[Timer]
+OnCalendar=Sun 04:30
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

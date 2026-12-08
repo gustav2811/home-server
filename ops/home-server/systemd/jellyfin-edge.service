@@ -1,0 +1,22 @@
+[Unit]
+Description=Public HTTPS edge for Jellyfin (tv.klingbiel.org)
+After=docker.service network-online.target jellyfin.service jellyfin-edge-firewall.service
+Requires=docker.service jellyfin-edge-firewall.service
+Wants=network-online.target jellyfin.service
+PartOf=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# jellyfin_default is created by the Jellyfin project; wait for it.
+ExecStartPre=/bin/sh -ec 'for i in $(seq 60); do /usr/bin/docker network inspect jellyfin_default >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1'
+ExecStartPre=/bin/sh -ec 'test -s /etc/jellyfin-edge/cloudflare.env'
+ExecStart=/usr/bin/docker compose --file /opt/jellyfin-edge/compose.yaml up --pull never --abort-on-container-exit --no-color
+ExecStop=/usr/bin/docker compose --file /opt/jellyfin-edge/compose.yaml stop --timeout 30
+Restart=always
+RestartSec=10s
+TimeoutStartSec=180s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target
