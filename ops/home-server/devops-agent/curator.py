@@ -933,9 +933,12 @@ class Tools:
             raise Refused(f"not in the library: {', '.join(missing[:5])}")
 
     def art_state(self, item: dict) -> str:
+        # Our own records come first: a poster file the curator wrote is not the owner's choice.
+        row = self.conn.execute("SELECT status FROM artwork WHERE item_id=?", (item["Id"],)).fetchone()
+        if row and row["status"] == "applied":
+            return "curator-applied"
         if owner_art(self.cfg, item):
             return "owner"
-        row = self.conn.execute("SELECT status FROM artwork WHERE item_id=?", (item["Id"],)).fetchone()
         return f"curator-{row['status']}" if row else "none"
 
     def managed(self) -> dict[str, dict]:
@@ -1687,10 +1690,10 @@ class Tools:
     def t_art(self, item_id: str, set_id: str, why: str):
         """art <id> <setId> <why>: put a MediUX set on a title (poster, backdrop, logo, season posters, title cards)"""
         item, sid, why = self.item(need_id(item_id)), need_int(set_id, "set"), need_text(why, "why")
-        if owner_art(self.cfg, item):
+        state = self.art_state(item)
+        if state == "owner":
             raise Refused("the owner chose this title's cover; it is never replaced")
-        prev = self.conn.execute("SELECT status FROM artwork WHERE item_id=?", (item["Id"],)).fetchone()
-        if prev and prev["status"] in ("overridden", "reverted"):
+        if state in ("curator-overridden", "curator-reverted"):
             raise Refused("the owner replaced or reverted your cover on this title; leave it")
         full = self.set_for(item, sid)
         st = self.write("art", f"put {full['creator']['username']}'s set {sid} on {item.get('Name')}")
