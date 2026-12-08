@@ -2,6 +2,7 @@
   "jellyfin_url": "http://127.0.0.1:8096",
   "sonarr_url": "http://127.0.0.1:8989",
   "radarr_url": "http://127.0.0.1:7878",
+  "model": "claude-sonnet-5-5",
   "playlist_name": "Picked for You",
   "art_per_night": 6,
   "clear_out_per_day": 3,

@@ -331,6 +331,20 @@ class Artwork(unittest.TestCase):
             c.download({"id": "../../etc", "extension": "jpg"})
 
 
+class Launcher(unittest.TestCase):
+    def test_agent_errors_fail_the_run(self):
+        """An API error comes back as a result too: it must fail the run, not pass as an empty programme."""
+        (c.ETC / "oauth-token").write_text("tok")
+        out = json.dumps({"is_error": True, "result": "API Error: 400 does not support this model"})
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+        with patch.dict(os.environ, clean, clear=True), \
+             patch.object(c, "Path", side_effect=lambda p: Path(str(p).replace("/etc/home-server-devops", str(c.ETC)))), \
+             patch.object(c.subprocess, "run", return_value=c.subprocess.CompletedProcess([], 1, out, "")):
+            with self.assertRaises(c.Refused) as ctx:
+                c.run_agent("hi")
+        self.assertIn("does not support this model", str(ctx.exception))
+
+
 class AgentRun(unittest.TestCase):
     """A whole run: the launcher, a scripted agent calling the real tools, and the morning card."""
 

@@ -47,7 +47,7 @@ BRIEF = "/opt/home-server-devops/CURATOR.md"
 CLAUDE = "/opt/home-server-devops/claude/claude"
 AGENT = "home-server-curator"
 CURATE = "sudo -n /opt/home-server-devops/bin/curate"
-MODEL = os.environ.get("CURATOR_MODEL", "claude-opus-5-5")  # once a night, and taste is the job
+MODEL = "claude-sonnet-5-5"  # what the installed Claude Code supports (as Marvin); curator.json "model" overrides
 MEDIUX = "https://api.mediux.io"
 MEDIUX_IMG = "https://img.mediux.io"
 TMDB = "https://api.themoviedb.org/3"
@@ -1231,7 +1231,7 @@ def run_agent(prompt: str) -> str:
     cmd = ["runuser", "-w", "CLAUDE_CODE_OAUTH_TOKEN", "-u", AGENT, "--", "/usr/bin/env", "-u", "ANTHROPIC_API_KEY",
            f"HOME={DESK.parent}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
-           CLAUDE, "-p", prompt, "--session-id", str(uuid.uuid4()), "--model", MODEL, "--effort", "medium",
+           CLAUDE, "-p", prompt, "--session-id", str(uuid.uuid4()), "--model", config().get("model") or MODEL, "--effort", "medium",
            "--output-format", "json", "--max-turns", "150",
            "--tools", "Bash,Read", "--allowedTools", f"Bash({CURATE}:*)", f"Read(/{DESK}/**)",
            "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
@@ -1239,9 +1239,12 @@ def run_agent(prompt: str) -> str:
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=RUN_MAX_AGE - 5 * 60, cwd=str(DESK), env=env,
                          stdin=subprocess.DEVNULL, errors="replace")
     try:
-        return json.loads(res.stdout).get("result") or ""
+        data = json.loads(res.stdout)
     except ValueError:
         raise Refused(f"the curator agent failed (rc={res.returncode}): {res.stdout[-200:] or res.stderr[-200:]}")
+    if data.get("is_error") or res.returncode != 0:
+        raise Refused(f"the curator agent failed: {str(data.get('result') or data.get('subtype'))[:300]}")
+    return data.get("result") or ""
 
 
 def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
