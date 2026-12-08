@@ -189,6 +189,27 @@ class ToolGuards(unittest.TestCase):
         self.net.routes[("GET", f"{c.MEDIUX}/movie-set/777")] = (200, {}, {"data": SET})  # SET is for MediUX movie 603
         self.assertIn("not for this title", curate("art", "a" * 32, "777", "noir")[1])
 
+    def test_own_covers_are_not_mistaken_for_the_owners(self):
+        """The curator's own poster file must not read as the owner's choice, or it could never upgrade it."""
+        folder = MEDIA / "movies/Library/Fa"
+        folder.mkdir(parents=True, exist_ok=True)
+        for f in folder.iterdir():
+            f.unlink()
+        (folder / "poster.jpg").write_bytes(JPEG)
+        tools = c.Tools(None)
+        item = tools.item("a" * 32)
+        self.assertEqual(tools.art_state(item), "owner")
+        conn = c.db()
+        conn.execute("INSERT INTO artwork(item_id, title, set_id, creator, files, applied) VALUES(?,?,?,?,?,?)",
+                     ("a" * 32, "Film a", 1, "x", json.dumps([{"path": str(folder / "poster.jpg")}]), time.time()))
+        conn.commit()
+        self.assertEqual(tools.art_state(item), "curator-applied")
+        conn.execute("UPDATE artwork SET status='overridden'")
+        conn.commit()
+        self.assertEqual(tools.art_state(item), "owner")  # once the owner replaced it, it is theirs again
+        start_run()
+        self.assertIn("never replaced", curate("art", "a" * 32, "777", "upgrade")[1])
+
     def test_clear_out_only_for_candidates(self):
         start_run()
         self.assertIn("not a clear-out candidate", curate("propose-clear-out", "6" * 32, "too new")[1])
