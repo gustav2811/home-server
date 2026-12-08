@@ -1,0 +1,9 @@
+[Unit]
+Description=Post the curator's overnight cards after quiet hours
+
+[Timer]
+OnCalendar=*-*-* 07:35:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

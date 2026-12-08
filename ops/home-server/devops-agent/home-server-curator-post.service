@@ -1,0 +1,9 @@
+[Unit]
+Description=Curator: post the Slack cards held overnight
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/curator.py post
+TimeoutStartSec=2min
+PrivateTmp=yes
+ProtectHome=yes

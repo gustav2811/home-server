@@ -58,6 +58,8 @@ The batch added a series poster and backdrop, Season 1 and 2 posters
 the 15 episodes present at the time. The S01E07 thumbnail and Specials
 poster can be applied when their matching video and folder exist.
 
+Since December 2026 the [curator](../../docs/home-server-curator.md) also adds MediUX covers to titles that have none, using the same file names. It never replaces covers you installed.
+
 ## Operations
 
 From the Mac, use the repo's existing SSH and non-interactive sudo procedure.

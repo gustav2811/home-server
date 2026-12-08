@@ -25,8 +25,11 @@ def md(text: str, limit: int = 2900) -> dict:
     return {"type": "mrkdwn", "text": (text or " ")[:limit]}
 
 
-def button(text: str, action_id: str, value: str | None = None, style: str | None = None, url: str | None = None) -> dict:
+def button(text: str, action_id: str, value: str | None = None, style: str | None = None, url: str | None = None,
+           confirm: dict | None = None) -> dict:
     b = {"type": "button", "text": plain(text, 75), "action_id": action_id}
+    if confirm:
+        b["confirm"] = confirm
     if value:
         b["value"] = value
     if style:
@@ -227,3 +230,58 @@ def note_proposal_card(row: dict) -> tuple[str, list]:
         note_buttons(row["id"]),
         context(f"proposal #{row['id']}", "I only remember house facts you keep; you can review them on my Home tab"),
     ]
+
+
+# ---------- the curator ----------
+
+def mediux_link(set_kind: str | None, set_id: int | None) -> str:
+    # plain text: the gateway escapes mrkdwn, so a <url|label> link would show literally
+    return f"MediUX set {int(set_id or 0)}"
+
+
+def curator_clear_out_card(pid: int, c: dict) -> tuple[str, list]:
+    title = f"🧹 Clear out {c['title']}?"
+    facts = [f"*{c.get('size_gb', '?')} GB*", "ended" if c.get("ended") else "still running",
+             f"idle {c['idle_days']} days" if c.get("idle_days") is not None else "never watched",
+             f"{c.get('watchers', 0)} viewer(s) ever"]
+    confirm = {"title": plain("Delete for good?"), "confirm": plain("Delete"), "deny": plain("Cancel"), "style": "danger",
+               "text": md(f"This permanently deletes *{c['title']}* from the disk and tells Sonarr not to fetch it again.")}
+    return f"{title} {c.get('reason', '')}"[:200], [
+        {"type": "section", "text": md(f"*{title}*\n{c.get('reason') or ''}")},
+        context(*facts),
+        {"type": "actions", "elements": [button("Delete files", f"cur_delete_{pid}", str(pid), "danger", confirm=confirm),
+                                         button("Keep", f"cur_keep_{pid}", str(pid))]},
+        context(f"suggestion #{pid}", "the curator never deletes without your tap"),
+    ]
+
+
+def curator_request_card(pid: int, r: dict) -> tuple[str, list]:
+    title = f"🎟️ Popular now: {r['title']} ({r.get('year', '')})"
+    rating = f"TMDB {r['rating']:.1f} from {r.get('votes', 0)} votes" if isinstance(r.get("rating"), (int, float)) else ""
+    return f"{title}: {r.get('pitch', '')}"[:200], [
+        {"type": "section", "text": md(f"*{title}*\n{r.get('pitch') or ''}")},
+        context(rating, "trending this week, not on our shelves"),
+        {"type": "actions", "elements": [button("Request", f"cur_request_{pid}", str(pid), "primary"),
+                                         button("Skip", f"cur_skip_{pid}", str(pid))]},
+    ]
+
+
+def curator_decided_card(title: str, status: str, note: str) -> tuple[str, list]:
+    emoji = {"deleted": "🗑️", "kept": "📼", "requested": "🎟️", "skipped": "➖"}.get(status, "✔️")
+    return f"{emoji} {note}"[:200], [{"type": "section", "text": md(f"{emoji} {note}")}, context(clock(), "curator")]
+
+
+def curator_programme_card(note: str, changes: list[str], art: list[dict], overridden: list[str], playlists: int) -> tuple[str, list]:
+    title = "🎬 Tonight's programme"
+    blocks = [{"type": "header", "text": plain(title)}, {"type": "section", "text": md(note or "The shelves are set.")}]
+    if changes:
+        blocks.append({"type": "section", "text": md("*Front of house*\n" + "\n".join(f"• {c}" for c in changes[:10]))})
+    for row in art[:10]:  # one Revert per cover: the quickest way to tell the curator "not that"
+        blocks.append({"type": "section", "text": md(f"🖼️ *{row['title']}*: {mediux_link(row.get('set_kind'), row.get('set_id'))} "
+                                                       f"by {row.get('creator')}. {row.get('why') or ''}"),
+                       "accessory": button("Revert", f"cur_revert_{row['id']}", str(row["id"]))})
+    if overridden:
+        blocks.append({"type": "section", "text": md("*You changed* " + ", ".join(overridden[:8]) + ". Noted; I'll learn from it.")})
+    blocks.append(context(f"{playlists} Picked for You playlist(s) refreshed" if playlists else "",
+                          clock(), "reply in the thread to ask for changes"))
+    return f"{title}: {(note or '')[:150]}", blocks[:50]

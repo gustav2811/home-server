@@ -1,0 +1,367 @@
+"""The curator: plan validation, owner-tap decisions (delete, keep, request, revert), artwork and its feedback loop, Slack wiring."""
+import hashlib
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(__file__))
+import testenv  # noqa: E402,F401  (must come before the modules under test)
+import attention as at  # noqa: E402
+import cards  # noqa: E402
+import chat_gateway as gw  # noqa: E402
+import chat_root as cr  # noqa: E402
+import curator as c  # noqa: E402
+
+MEDIA = testenv.ROOT / "household"
+JPEG = b"\xff\xd8\xff\xe0" + b"curator-test-image" * 10
+SET = {"kind": "movieSet", "id": 777, "creator": {"id": "u", "username": "willtong93"},
+       "movie": {"id": 603, "title": "The Matrix", "poster": {"id": "6d5b60e2-ad28-4e03-8dcf-dddbcbdec4fc", "extension": "jpg"},
+                 "backdrop": {"id": "2eee8044-94aa-49ea-b11e-7fad6e307f68", "extension": "jpg"}, "logo": None}}
+
+
+class FakeNet:
+    """Answers c.http() like the real services, and records every call."""
+
+    def __init__(self):
+        self.calls, self.routes = [], {}
+
+    def __call__(self, method, url, headers=None, body=None, raw=False, timeout=30):
+        self.calls.append((method, url, body))
+        for (m, prefix), answer in self.routes.items():
+            if m == method and url.startswith(prefix):
+                return answer(url, body) if callable(answer) else answer
+        return 404, {}, b""
+
+    def called(self, method, prefix):
+        return [u for m, u, _ in self.calls if m == method and u.startswith(prefix)]
+
+
+def cfg():
+    return {**c.DEFAULTS, "media_map": {"/media/": f"{MEDIA}/"},
+            "media_roots": [f"{MEDIA}/movies/Library", f"{MEDIA}/series/Library"]}
+
+
+def reset():
+    c.DB.unlink(missing_ok=True)
+    for folder in (cr.SPOOL / "outbox", cr.SPOOL / "inbox"):
+        folder.mkdir(parents=True, exist_ok=True)
+        for p in folder.iterdir():
+            p.unlink()
+    cr.CONFIG.write_text("{}")
+    (c.SECRETS).mkdir(parents=True, exist_ok=True)
+    (c.SECRETS / "jellyfin.token").write_text("jf-test-key\n")
+    c.CONFIG.write_text(json.dumps({"media_map": {"/media/": f"{MEDIA}/"},
+                                    "media_roots": [f"{MEDIA}/movies/Library", f"{MEDIA}/series/Library"],
+                                    "sonarr_config": str(testenv.ROOT / "sonarr.xml"), "radarr_config": str(testenv.ROOT / "radarr.xml")}))
+    (testenv.ROOT / "sonarr.xml").write_text("<Config><ApiKey>" + "a" * 32 + "</ApiKey></Config>")
+    (testenv.ROOT / "radarr.xml").write_text("<Config><ApiKey>" + "b" * 32 + "</ApiKey></Config>")
+
+
+def facts():
+    return {"library": {"movies": [{"id": "m" * 32}, {"id": "n" * 32}, {"id": "o" * 32}, {"id": "p" * 32}], "series": [{"id": "s" * 32}]},
+            "users": [{"id": "u" * 32, "watched_ids": ["m" * 32]}],
+            "clear_out_candidates": [{"id": "s" * 32, "sonarr_id": 4, "title": "Containment", "size_gb": 40.0}],
+            "popular_now": {"missing": [{"tmdb_id": 99, "title": "New Film", "year": "2026"}]},
+            "artwork": [{"item_id": "m" * 32, "options": [{"set_id": 777}]}]}
+
+
+class Validate(unittest.TestCase):
+    def test_keeps_only_what_exists(self):
+        plan = {"shelves": [{"slug": "class-of-1999", "name": "Class of 1999", "items": ["m" * 32, "n" * 32, "o" * 32, "bogus"]},
+                            {"slug": "Bad Slug", "name": "x", "items": ["m" * 32] * 3},
+                            {"slug": "two", "name": "Too Few", "items": ["m" * 32, "n" * 32]}],
+                "picks": {"u" * 32: {"items": ["m" * 32, "n" * 32, "o" * 32, "p" * 32, "zz"]}, "intruder": {"items": ["n" * 32] * 3}},
+                "clear_out": [{"id": "s" * 32, "reason": "ended"}, {"id": "m" * 32, "reason": "not a candidate"}],
+                "requests": [{"tmdb_id": 99, "pitch": "yes"}, {"tmdb_id": 1, "pitch": "not trending"}],
+                "artwork": [{"item_id": "m" * 32, "set_id": 777}, {"item_id": "m" * 32, "set_id": 1}],
+                "taste_notes": "likes painterly" * 500}
+        out = c.validate(plan, facts(), cfg())
+        self.assertEqual([s["slug"] for s in out["shelves"]], ["class-of-1999"])
+        self.assertEqual(out["shelves"][0]["items"], ["m" * 32, "n" * 32, "o" * 32])
+        self.assertEqual(out["picks"], {"u" * 32: ["n" * 32, "o" * 32, "p" * 32]})  # watched film and unknown ID dropped
+        self.assertEqual([x["sonarr_id"] for x in out["clear_out"]], [4])
+        self.assertEqual([x["tmdb_id"] for x in out["requests"]], [99])
+        self.assertEqual(out["artwork"], [{"item_id": "m" * 32, "set_id": 777, "why": ""}])
+        self.assertLessEqual(len(out["taste_notes"]), 1500)
+
+    def test_editor_owns_franchise_shelves(self):
+        f = {**facts(), "franchise_seeds": [{"tmdb_collection": 2344, "name": "The Matrix Collection", "items": ["m" * 32, "n" * 32]}]}
+        plan = {"franchises": [{"slug": "westeros", "name": "Westeros", "items": ["s" * 32, "o" * 32]},
+                               {"slug": "franchise-matrix", "name": "The Matrix", "items": ["m" * 32, "n" * 32], "tmdb_collection": 2344},
+                               {"slug": "franchise-fake", "name": "Fake", "items": ["m" * 32, "x"], "tmdb_collection": 1},
+                               {"slug": "franchise-solo", "name": "Solo", "items": ["p" * 32]}]}
+        out = c.validate(plan, f, cfg())["franchises"]
+        self.assertEqual([(x["slug"], x["tmdb_collection"]) for x in out],
+                         [("franchise-westeros", None), ("franchise-matrix", 2344)])  # an unknown seed ID never sticks; one title is no franchise
+
+    def test_host_path_stays_in_media_roots(self):
+        conf = cfg()
+        self.assertEqual(c.host_path(conf, "/media/movies/Library/A/a.mkv"), MEDIA / "movies/Library/A/a.mkv")
+        for bad in ("/media/movies/Library/../../../etc/passwd", "/media/downloads/x.mkv", "/config/x", None, "/media/movies/Library"):
+            self.assertIsNone(c.host_path(conf, bad), bad)
+
+
+class Decisions(unittest.TestCase):
+    def setUp(self):
+        reset()
+        self.net = FakeNet()
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        self.conn = c.db()
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def series_route(self, path="/media/series/Library/Containment"):
+        self.net.routes[("GET", "http://127.0.0.1:8989/api/v3/series/4")] = (200, {}, {"id": 4, "tvdbId": 295767, "path": path})
+        self.net.routes[("DELETE", "http://127.0.0.1:8989/api/v3/series/4")] = (200, {}, b"")
+
+    def test_delete_only_on_tap_and_only_once(self):
+        self.series_route()
+        pid = c.propose(self.conn, "delete_series", "4", "Containment",
+                        {"sonarr_id": 4, "tvdb_id": 295767, "path": "/media/series/Library/Containment", "size_gb": 40.0}, "idle", time.time())
+        self.assertEqual(self.net.called("DELETE", "http://127.0.0.1:8989"), [])  # proposing deletes nothing
+        note, card = c.decide("delete", pid)
+        deleted = self.net.called("DELETE", "http://127.0.0.1:8989")
+        self.assertEqual(len(deleted), 1)
+        self.assertIn("deleteFiles=true", deleted[0])
+        self.assertIn("addImportListExclusion=true", deleted[0])
+        self.assertIn("Deleted Containment", note)
+        self.assertIn("🗑️", card[0])
+        note, card = c.decide("delete", pid)  # a second tap (Slack retry, double tap) does nothing
+        self.assertEqual(len(self.net.called("DELETE", "http://127.0.0.1:8989")), 1)
+        self.assertIn("Already done", note)
+
+    def test_delete_refused_when_series_changed(self):
+        self.series_route(path="/media/series/Library/Something Else")
+        pid = c.propose(self.conn, "delete_series", "4", "Containment",
+                        {"sonarr_id": 4, "tvdb_id": 295767, "path": "/media/series/Library/Containment"}, "idle", time.time())
+        with self.assertRaises(c.Refused):
+            c.decide("delete", pid)
+        self.assertEqual(self.net.called("DELETE", "http://127.0.0.1:8989"), [])
+
+    def test_wrong_button_and_stale_proposal(self):
+        pid = c.propose(self.conn, "request", "99", "New Film (2026)", {"tmdb_id": 99}, "", time.time())
+        with self.assertRaises(c.Refused):
+            c.decide("delete", pid)  # a delete button can never act on a request card
+        old = c.propose(self.conn, "delete_series", "4", "Old", {"sonarr_id": 4}, "", time.time() - 15 * 86400)
+        note, _ = c.decide("delete", old)
+        self.assertIn("lapse", note)
+        self.assertEqual(self.net.called("DELETE", "http://127.0.0.1:8989"), [])
+
+    def test_keep_stops_the_suggestion_coming_back(self):
+        pid = c.propose(self.conn, "delete_series", "4", "Containment", {"sonarr_id": 4}, "", time.time())
+        c.decide("keep", pid)
+        now = time.time()
+        lib = {"series": [{"Id": "s" * 32, "Name": "Containment", "ProviderIds": {"Tvdb": "295767"}, "DateCreated": "2020-01-01T00:00:00"}]}
+        sonarr = [{"id": 4, "tvdbId": 295767, "statistics": {"sizeOnDisk": 4e10}, "status": "ended", "path": "/media/series/Library/Containment"}]
+        self.assertEqual(c.clear_out_candidates(cfg(), lib, {}, sonarr, self.conn, now), [])
+        self.conn.execute("DELETE FROM proposals")
+        self.conn.commit()
+        self.assertEqual([x["sonarr_id"] for x in c.clear_out_candidates(cfg(), lib, {}, sonarr, self.conn, now)], [4])
+        recent = {"s" * 32: {"last": now - 10 * 86400, "users": {"u"}}}  # someone is watching: not a candidate
+        self.assertEqual(c.clear_out_candidates(cfg(), lib, recent, sonarr, self.conn, now), [])
+
+    def test_request_adds_to_radarr_and_searches(self):
+        base = "http://127.0.0.1:7878/api/v3"
+        self.net.routes[("GET", f"{base}/movie?")] = (200, {}, [])
+        self.net.routes[("GET", f"{base}/movie/lookup/tmdb")] = (200, {}, {"tmdbId": 99, "title": "New Film"})
+        self.net.routes[("GET", f"{base}/rootfolder")] = (200, {}, [{"path": "/media/movies/Library"}])
+        self.net.routes[("GET", f"{base}/qualityprofile")] = (200, {}, [{"id": 6, "name": "HD-1080p"}])
+        self.net.routes[("POST", f"{base}/movie")] = (201, {}, {"id": 1})
+        pid = c.propose(self.conn, "request", "99", "New Film (2026)", {"tmdb_id": 99}, "", time.time())
+        note, _ = c.decide("request", pid)
+        body = next(b for m, u, b in self.net.calls if m == "POST")
+        self.assertEqual((body["qualityProfileId"], body["rootFolderPath"], body["addOptions"]), (6, "/media/movies/Library", {"searchForMovie": True}))
+        self.assertIn("Requested", note)
+
+
+class Artwork(unittest.TestCase):
+    def setUp(self):
+        reset()
+        self.net = FakeNet()
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        self.conn = c.db()
+        self.folder = MEDIA / "movies/Library/The Matrix (1999)"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        for p in self.folder.iterdir():
+            p.unlink()
+        (self.folder / "The Matrix.mkv").write_bytes(b"x")
+        self.net.routes[("GET", c.MEDIUX_IMG)] = (200, {}, JPEG)
+        self.net.routes[("POST", "http://127.0.0.1:8096/Items/")] = (204, {}, b"")
+        self.jf = c.Jellyfin("http://127.0.0.1:8096", "k")
+        self.item = {"Id": "m" * 32, "Name": "The Matrix", "Type": "Movie", "Path": "/media/movies/Library/The Matrix (1999)/The Matrix.mkv"}
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def test_apply_learn_and_revert(self):
+        (self.folder / "poster.png").write_bytes(b"\x89PNG\r\n\x1a\nold")  # an older poster moves aside, recoverably
+        row = c.apply_art(self.conn, cfg(), self.jf, {"item": self.item, "full": {777: SET}}, 777, "noir", time.time())
+        self.assertTrue(row)
+        self.assertEqual((self.folder / "poster.jpg").read_bytes(), JPEG)
+        self.assertTrue((self.folder / "backdrop.jpg").exists())
+        self.assertFalse((self.folder / "poster.png").exists())
+        self.assertTrue(self.net.called("POST", f"http://127.0.0.1:8096/Items/{'m' * 32}/Refresh"))
+        self.assertEqual(c.taste_profile(self.conn)["creators"], {"willtong93": 1})
+        note = c.revert_art(self.conn, cfg(), self.jf, row["id"])
+        self.assertIn("Reverted", note)
+        self.assertFalse((self.folder / "poster.jpg").exists())
+        self.assertEqual((self.folder / "poster.png").read_bytes(), b"\x89PNG\r\n\x1a\nold")
+        self.assertEqual(c.taste_profile(self.conn)["creators"], {"willtong93": -2})
+
+    def test_owner_replacing_a_cover_is_learned_not_fought(self):
+        self.net.routes[("GET", "http://127.0.0.1:8096/Items/")] = (200, {}, [{"ImageType": "Primary", "Path": "/media/x/poster.jpg"}])
+        row = c.apply_art(self.conn, cfg(), self.jf, {"item": self.item, "full": {777: SET}}, 777, "", time.time())
+        self.assertEqual(c.detect_overrides(self.conn, self.jf), [])
+        (self.folder / "poster.jpg").write_bytes(b"\xff\xd8\xff the owner's own pick")
+        self.assertEqual(c.detect_overrides(self.conn, self.jf), ["The Matrix"])
+        self.assertEqual(self.conn.execute("SELECT status FROM artwork WHERE id=?", (row["id"],)).fetchone()[0], "overridden")
+        self.assertEqual(c.taste_profile(self.conn)["creators"], {"willtong93": -1})
+        self.assertIn("already overridden", c.revert_art(self.conn, cfg(), self.jf, row["id"]).lower())  # never undoes the owner
+        self.assertEqual(hashlib.sha256((self.folder / "poster.jpg").read_bytes()).hexdigest(),
+                         hashlib.sha256(b"\xff\xd8\xff the owner's own pick").hexdigest())
+
+    def test_owner_art_is_left_alone(self):
+        (self.folder / "poster.png").write_bytes(b"\x89PNG\r\n\x1a\nowner")
+        self.assertTrue(c.owner_art(cfg(), self.item))
+
+    def test_rejects_non_images(self):
+        self.net.routes[("GET", c.MEDIUX_IMG)] = (200, {}, b"<html>not an image</html>")
+        with self.assertRaises(c.Refused):
+            c.download({"id": "6d5b60e2-ad28-4e03-8dcf-dddbcbdec4fc", "extension": "jpg"})
+        with self.assertRaises(c.Refused):
+            c.download({"id": "../../etc", "extension": "jpg"})
+
+
+class NightlyRun(unittest.TestCase):
+    """A whole night against fake Jellyfin and Sonarr, with the editor's answer canned."""
+
+    def setUp(self):
+        reset()
+        self.net = FakeNet()
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        jf = "http://127.0.0.1:8096"
+        movies = [{"Id": x * 32, "Name": f"Film {x}", "Type": "Movie", "ProviderIds": {"Tmdb": str(i)}, "ProductionYear": 1999,
+                   "Path": f"/media/movies/Library/F{x}/f.mkv", "DateCreated": "2026-01-01T00:00:00"} for i, x in enumerate("abcd")]
+        series = [{"Id": "s" * 32, "Name": "Game of Thrones", "Type": "Series", "ProviderIds": {"Tvdb": "121361"},
+                   "Path": "/media/series/Library/GoT", "DateCreated": "2020-01-01T00:00:00"},
+                  {"Id": "k" * 32, "Name": "A Knight of the Seven Kingdoms", "Type": "Series", "ProviderIds": {},
+                   "Path": "/media/series/Library/AKOTSK", "DateCreated": "2026-01-01T00:00:00"}]
+
+        def items(url, body):
+            if "IncludeItemTypes=Movie&" in url and "userId" not in url:
+                return 200, {}, {"Items": movies, "TotalRecordCount": 4}
+            if "IncludeItemTypes=Series&" in url and "userId" not in url:
+                return 200, {}, {"Items": series, "TotalRecordCount": 2}
+            if "ParentId=" in url:
+                return 200, {}, {"Items": [], "TotalRecordCount": 0}
+            return 200, {}, {"Items": [], "TotalRecordCount": 0}
+        self.net.routes[("GET", f"{jf}/Items?")] = items
+        self.net.routes[("GET", f"{jf}/Users")] = (200, {}, [{"Id": "u" * 32, "Name": "Ron", "Policy": {}}])
+        self.net.routes[("POST", f"{jf}/Collections")] = lambda url, body: (200, {}, {"Id": "c" * 32})
+        self.net.routes[("POST", f"{jf}/Playlists")] = (200, {}, {"Id": "e" * 32})
+        self.net.routes[("GET", f"{jf}/Items/")] = (200, {}, {"Name": "x"})
+        self.net.routes[("POST", f"{jf}/Items/")] = (204, {}, b"")
+        self.net.routes[("GET", "http://127.0.0.1:8989/api/v3/series")] = (200, {}, [
+            {"id": 1, "tvdbId": 121361, "path": "/media/series/Library/GoT", "status": "ended", "statistics": {"sizeOnDisk": 2e11}}])
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def test_one_night(self):
+        plan = {"editor_note": "A Westeros night.",
+                "shelves": [{"slug": "class-of-1999", "name": "Class of 1999", "items": ["a" * 32, "b" * 32, "c" * 32]}],
+                "franchises": [{"slug": "westeros", "name": "Westeros", "items": ["s" * 32, "k" * 32]}],
+                "picks": {"u" * 32: {"items": ["a" * 32, "b" * 32, "d" * 32]}},
+                "clear_out": [{"id": "s" * 32, "reason": "Ended, 200 GB, untouched for years."}]}
+        with patch.object(c, "editor", return_value=plan) as ed, patch.object(at, "quiet", return_value=False):
+            result = c.run(now=time.time())
+        prompt = ed.call_args[0][0]
+        self.assertIn("Game of Thrones", prompt)
+        self.assertEqual((result["shelves"], result["playlists"], result["clear_out"]), (2, 1, 1))
+        conn = c.db()
+        self.assertEqual({r["slug"] for r in conn.execute("SELECT slug FROM shelves")}, {"class-of-1999", "franchise-westeros"})
+        self.assertEqual(self.net.called("DELETE", "http://127.0.0.1:8989"), [])  # the run itself never deletes
+        texts = [json.loads(p.read_text())["text"] for p in sorted((cr.SPOOL / "outbox").iterdir())]
+        self.assertTrue(any(t.startswith("🧹 Clear out Game of Thrones?") for t in texts), texts)
+        self.assertTrue(any(t.startswith("🎬 Tonight's programme") for t in texts), texts)
+        playlist = next(b for m, u, b in self.net.calls if m == "POST" and u.endswith("/Playlists"))
+        self.assertEqual((playlist["UserId"], playlist["IsPublic"], playlist["Name"]), ("u" * 32, False, "Picked for You"))
+
+
+class Slack(unittest.TestCase):
+    def setUp(self):
+        reset()
+
+    def test_buttons_route_to_curator(self):
+        g = gw.Gateway.__new__(gw.Gateway)
+        g.owner_user, g.channel, g.allowed_host, g.lock, g.msg_map = "U0OWNER01", "D0BOTDM01", None, threading.Lock(), {}
+        for action_id in ("cur_delete_12", "cur_keep_12", "cur_request_3", "cur_skip_3", "cur_revert_9", "cur_nuke_1", "cur_delete_x"):
+            g.on_block_actions({"user": {"id": "U0OWNER01"}, "container": {}, "actions": [{"action_id": action_id, "value": "1"}]})
+        g.on_block_actions({"user": {"id": "U0STRANGER"}, "container": {}, "actions": [{"action_id": "cur_delete_12"}]})
+        got = [(r["cmd"], r["arg"]) for r in (json.loads(p.read_text()) for p in sorted((cr.SPOOL / "inbox").iterdir()))]
+        self.assertEqual(got, [("curator", "delete:12"), ("curator", "keep:12"), ("curator", "request:3"), ("curator", "skip:3"),
+                               ("curator", "revert:9")])
+        uid = os.getuid()
+        for path in sorted((cr.SPOOL / "inbox").iterdir()):
+            self.assertIsNotNone(cr.read_request(path, uid))
+        bad = cr.SPOOL / "inbox" / f"{time.time_ns()}-deadbeef.json"
+        bad.write_text(json.dumps({"cmd": "curator", "arg": "delete:12; rm -rf /"}))
+        self.assertIsNone(cr.read_request(bad, uid))
+
+    def test_root_handler_updates_the_card(self):
+        with patch.object(c, "decide", return_value=("Deleted X.", ("🗑️ Deleted X.", [{"type": "section"}]))):
+            self.assertIsNone(cr.cmd_curator("delete:12"))
+        item = json.loads(next((cr.SPOOL / "outbox").iterdir()).read_text())
+        self.assertEqual(item["update_key"], "cur-12")
+        with patch.object(c, "decide", side_effect=c.Refused("Sonarr is not reachable")):
+            self.assertIn("Nothing changed", cr.cmd_curator("delete:12"))
+
+    def test_owner_words_reach_the_curator(self):
+        nid = cr.register_notification(None, title="🎬 Tonight's programme", kind="curator")
+        with patch.object(c.subprocess, "run") as run:
+            reply = cr.enqueue_message("less neon please, more film noir", None, nid)
+            self.assertIn("reworking", reply)
+            run.assert_called_once()
+            cr.enqueue_message("curator: no kids films in Ron's picks", None, None)
+        self.assertEqual(c.taste_profile(c.db())["owner_words"][-1], "less neon please, more film noir")
+        with patch.object(cr.devops_events, "enqueue") as enq, patch.object(cr, "run"):
+            cr.enqueue_message("is sonarr ok?", None, None)  # everything else still goes to Marvin
+            enq.assert_called_once()
+
+    def test_cards_are_well_formed(self):
+        built = [cards.curator_clear_out_card(12, {"title": "Containment", "size_gb": 40.0, "ended": True, "idle_days": 300,
+                                                    "watchers": 0, "reason": "ended"})[1],
+                 cards.curator_request_card(3, {"title": "New Film", "year": "2026", "rating": 7.9, "votes": 900, "pitch": "go"})[1],
+                 cards.curator_programme_card("note", ["New shelf: X"], [{"id": 9, "title": "The Matrix", "set_kind": "movieSet",
+                                                                         "set_id": 777, "creator": "w", "why": "noir"}], ["Alien"], 2)[1]]
+        for blocks in built:
+            ids = [e["action_id"] for b in blocks for e in (b.get("elements", []) if b.get("type") == "actions" else [b.get("accessory")] if b.get("accessory") else [])]
+            self.assertEqual(len(ids), len(set(ids)), ids)
+            for i in ids:
+                self.assertTrue(gw.CURATOR_ACTION.fullmatch(i), i)
+        delete = built[0][2]["elements"][0]
+        self.assertEqual(delete["style"], "danger")
+        self.assertIn("permanently", delete["confirm"]["text"]["text"])
+
+    def test_quiet_hours_hold_cards_until_morning(self):
+        conn = c.db()
+        with patch.object(at, "quiet", return_value=True):
+            c.send(conn, "🧹 Clear out X?", [{"type": "section"}], key="cur-1")
+        self.assertEqual(list((cr.SPOOL / "outbox").iterdir()), [])
+        self.assertEqual(c.post_held(), 1)
+        item = json.loads(next((cr.SPOOL / "outbox").iterdir()).read_text())
+        self.assertEqual((item["text"], item["key"]), ("🧹 Clear out X?", "cur-1"))
+        self.assertEqual(cr.load_index()[item["notif"]]["kind"], "curator")
+
+
+if __name__ == "__main__":
+    unittest.main()

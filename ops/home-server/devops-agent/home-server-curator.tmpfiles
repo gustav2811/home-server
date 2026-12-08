@@ -1,0 +1,4 @@
+d /var/lib/home-server-curator 0700 root root -
+d /var/lib/home-server-curator/art-backups 0700 root root -
+d /var/lib/home-server-curator-agent 0700 home-server-curator home-server-curator -
+d /etc/home-server-devops/curator 0700 root root -

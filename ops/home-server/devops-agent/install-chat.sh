@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py attention.py
+python3 -m py_compile chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py slack_socket.py attention.py curator.py
 python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
@@ -15,8 +15,10 @@ install -m 0644 -o root -g root home-server-devops-chat.sysusers /etc/sysusers.d
 install -m 0644 -o root -g root home-server-devops-chat.tmpfiles /etc/tmpfiles.d/home-server-devops-chat.conf
 install -m 0644 -o root -g root home-server-devops-approve.sysusers /etc/sysusers.d/home-server-devops-approve.conf
 install -m 0644 -o root -g root home-server-devops-approve.tmpfiles /etc/tmpfiles.d/home-server-devops-approve.conf
-systemd-sysusers /etc/sysusers.d/home-server-devops-chat.conf /etc/sysusers.d/home-server-devops-approve.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf /etc/tmpfiles.d/home-server-devops-approve.conf
+install -m 0644 -o root -g root home-server-curator.sysusers /etc/sysusers.d/home-server-curator.conf
+install -m 0644 -o root -g root home-server-curator.tmpfiles /etc/tmpfiles.d/home-server-curator.conf
+systemd-sysusers /etc/sysusers.d/home-server-devops-chat.conf /etc/sysusers.d/home-server-devops-approve.conf /etc/sysusers.d/home-server-curator.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/home-server-devops-chat.conf /etc/tmpfiles.d/home-server-devops-approve.conf /etc/tmpfiles.d/home-server-curator.conf
 # Modules first: devops_run.py imports chat_root and devops_events; chat_root imports devops_events.
 install -m 0644 -o root -g root devops_events.py /opt/home-server-devops/bin/devops_events.py
 install -m 0644 -o root -g root cards.py /opt/home-server-devops/bin/cards.py
@@ -27,6 +29,9 @@ install -m 0755 -o root -g root approve_web.py /opt/home-server-devops/bin/appro
 install -d -m 0755 -o root -g root /opt/home-server-devops/hooks
 install -m 0755 -o root -g root elevation_hook.py /opt/home-server-devops/hooks/elevation_hook.py
 install -m 0644 -o root -g root agent-settings.json /opt/home-server-devops/agent-settings.json
+install -m 0755 -o root -g root curator.py /opt/home-server-devops/bin/curator.py
+install -m 0644 -o root -g root CURATOR.md /opt/home-server-devops/CURATOR.md
+[[ -f /etc/home-server-devops/curator.json ]] || install -m 0644 -o root -g root curator.json.example /etc/home-server-devops/curator.json
 install -m 0755 -o root -g root chat_root.py /opt/home-server-devops/bin/chat_root.py
 install -m 0755 -o root -g root chat_gateway.py /opt/home-server-devops/bin/chat_gateway.py
 install -m 0755 -o root -g root devops_run.py /opt/home-server-devops/bin/devops_run.py
@@ -35,7 +40,8 @@ for u in home-server-devops-chat.service home-server-devops-chat-inbox.service h
          home-server-devops-worker.service home-server-devops-dispatch.service home-server-devops-weekly.service \
          home-server-devops-dispatch.timer home-server-devops-weekly.timer \
          home-server-devops-approve.service home-server-devops-approve-decisions.path home-server-devops-approve-decisions.service \
-         home-server-devops-digest.service home-server-devops-digest.timer; do
+         home-server-devops-digest.service home-server-devops-digest.timer \
+         home-server-curator.service home-server-curator.timer home-server-curator-post.service home-server-curator-post.timer; do
   install -m 0644 -o root -g root "$u" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
@@ -44,6 +50,14 @@ systemctl enable --now home-server-devops-chat-inbox.path home-server-devops-app
 if [[ ! -f /var/lib/home-server-devops/digest-timer-enabled-once ]]; then
   systemctl enable --now home-server-devops-digest.timer
   touch /var/lib/home-server-devops/digest-timer-enabled-once
+fi
+# Curator: the timers start only once its Jellyfin key exists (setup: docs/home-server-curator.md).
+if [[ -s /etc/home-server-devops/curator/jellyfin.token ]]; then
+  chmod 0600 /etc/home-server-devops/curator/*.token
+  systemctl enable --now home-server-curator.timer home-server-curator-post.timer
+  echo "curator timers enabled"
+else
+  echo "curator installed but not scheduled: write /etc/home-server-devops/curator/jellyfin.token first"
 fi
 # Approval page: only with a config (elevation.json, from elevation.json.example). Publishing it on the
 # tailnet is a separate, explicit step: tailscale serve --bg --https=8460 http://127.0.0.1:8787
