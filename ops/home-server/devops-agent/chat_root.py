@@ -119,10 +119,11 @@ def set_session(nid: str, session: str) -> None:
 def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None,
                   reply_to_notif: str | None = None, blocks: list | None = None, key: str | None = None,
                   update_key: str | None = None, item_type: str = "message", view: dict | None = None,
-                  agent: str = "marvin") -> None:
+                  agent: str = "marvin", fresh: bool = False) -> None:
     """Hand a message to the gateway. The file is owned by the gateway user so it can delete it.
     blocks: card (text stays the push/fallback text). key: remember this message so a later item with
-    update_key edits it in place. item_type "home" updates Marvin's pinned dashboard with `view`.
+    update_key edits it in place. item_type "home" updates Marvin's pinned dashboard with `view`
+    (fresh: post it anew at the bottom of the chat instead of editing the pinned one).
     agent: whose chat (bot) it goes to."""
     outbox = SPOOL / "outbox"
     name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
@@ -134,7 +135,8 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False, thr
             os.fchown(fd, pw.pw_uid, pw.pw_gid)
         os.write(fd, json.dumps({"v": 2, "type": item_type, "text": text, "notif": notif, "silent": silent, "thread": thread,
                                  "reply_to_notif": reply_to_notif, "blocks": blocks, "key": key, "update_key": update_key,
-                                 "view": view, "agent": agent if agent in AGENTS else "marvin", "ts": int(time.time())}).encode())
+                                 "view": view, "fresh": bool(fresh), "agent": agent if agent in AGENTS else "marvin",
+                                 "ts": int(time.time())}).encode())
     finally:
         os.close(fd)
     os.replace(tmp, outbox / name)
@@ -200,8 +202,8 @@ def cmd_status(_: str):
     return cards.status_blocks(status_lines())
 
 
-def publish_home() -> None:
-    """Refresh Marvin's dashboard (pinned in his chat). Called on /home and after every run."""
+def publish_home(fresh: bool = False) -> None:
+    """Refresh Marvin's dashboard (pinned in his chat). Called after every run, and fresh on /home."""
     if not chat_enabled():
         return
     pending = elevation.latest_pending()
@@ -220,11 +222,11 @@ def publish_home() -> None:
     view = cards.home_view(status_lines(), pend, recent, devops_events.read_notes(), paused,
                            attention.describe(), attention.snoozed_until() is not None, incidents,
                            [dict(r) for r in devops_events.house_notes("kept")], [dict(r) for r in devops_events.house_notes("proposed")])
-    queue_message("Home updated", item_type="home", view=view)
+    queue_message("Home updated", item_type="home", view=view, fresh=fresh)
 
 
 def cmd_home(_: str) -> None:
-    publish_home()
+    publish_home(fresh=True)
     return None
 
 

@@ -11,7 +11,7 @@ import testenv  # noqa: E402,F401  (must come before the modules under test)
 import cards  # noqa: E402
 import chat_gateway as gw  # noqa: E402
 import chat_root as cr  # noqa: E402
-from fakegram import STRANGER, FakeBot, gateway, tap, drain  # noqa: E402
+from fakegram import OWNER, STRANGER, FakeBot, gateway, tap, drain  # noqa: E402
 
 
 def inbox():
@@ -151,6 +151,32 @@ class Sending(unittest.TestCase):
         first = g.bots["marvin"].sent()[0]
         self.assertTrue(first["disable_notification"])
         self.assertIn("House steward", first["text"].replace("house steward", "House steward"))
+
+    def test_home_command_posts_fresh_dashboard_and_deletes_old(self):
+        g = gateway()
+        view = cards.home_view(["stage 2"], None, [], [], False)
+        cr.queue_message("Home updated", item_type="home", view=view)
+        g.flush_outbox()
+        cr.queue_message("Home updated", item_type="home", view=view, fresh=True)
+        g.flush_outbox()
+        bot = g.bots["marvin"]
+        self.assertEqual(bot.methods(), ["sendMessage", "pinChatMessage", "sendMessage", "pinChatMessage", "deleteMessage"])
+        self.assertEqual(bot.calls[-1][1]["message_id"], 101)
+        self.assertEqual(g.key_map["home"], "marvin:102")
+
+    def test_old_dashboard_too_old_to_delete_is_unpinned(self):
+        g = gateway(FakeBot(fail={"deleteMessage": "Bad Request: message can't be deleted"}))
+        g.key_map["home"] = "marvin:5"
+        g.publish_home(cards.home_view(["stage 2"], None, [], [], False), fresh=True)
+        self.assertEqual(g.bots["marvin"].methods()[-2:], ["deleteMessage", "unpinChatMessage"])
+
+    def test_slack_era_state_is_dropped(self):
+        (gw.STATE / "key_map.json").write_text(json.dumps({"cur-1": "1796743806.687369", "home": "marvin:5"}))
+        (gw.STATE / "msg_map.json").write_text(json.dumps({"1795860037.352189": "cafe", "marvin:4": "beef"}))
+        g = gw.Gateway({"marvin": FakeBot()}, OWNER)
+        self.assertEqual(g.key_map, {"home": "marvin:5"})
+        self.assertEqual(g.msg_map, {"marvin:4": "beef"})
+        self.assertEqual(json.loads((gw.STATE / "key_map.json").read_text()), {"home": "marvin:5"})
 
     def test_failed_dashboard_never_blocks_messages(self):
         g = gateway(FakeBot(fail={"sendMessage": ["Bad Request: something"]}))

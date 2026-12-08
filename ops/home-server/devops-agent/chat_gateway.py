@@ -43,6 +43,7 @@ MAP_KEEP = 500
 OUTBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 MSG_ID = re.compile(r"^[0-9]{1,12}$")
+MSG_REF = re.compile(r"^(marvin|curator):[0-9]{1,12}$")
 TOKEN = re.compile(r"^[0-9]{6,12}:[A-Za-z0-9_-]{30,50}$")
 MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
 # Buttons: action_id -> inbox command. Values are re-validated here and again by the root handler.
@@ -330,6 +331,12 @@ class Gateway:
         self.key_map = self._load("key_map.json", {})      # message key -> "agent:message_id", for edits in place
         self.confirms = self._load("confirms.json", {})    # callback data -> "question|confirm label"
         self.offsets = self._load("offsets.json", {})      # agent -> next update_id
+        for table, name, ref in ((self.msg_map, "msg_map.json", lambda k, v: k), (self.key_map, "key_map.json", lambda k, v: v)):
+            stale = [k for k, v in table.items() if not MSG_REF.fullmatch(str(ref(k, v)))]  # Slack-era entries
+            for k in stale:
+                table.pop(k)
+            if stale:
+                self._save(name, table)
         self.prompts: list[str] = []                       # "agent:message_id" of open "Are you sure?" questions
         self.rate = RateLimit(INBOUND_PER_MINUTE)
 
@@ -408,16 +415,18 @@ class Gateway:
             if "not modified" not in exc.desc:
                 raise
 
-    def publish_home(self, view: dict) -> None:
-        """Marvin's dashboard: one message pinned at the top of his chat, edited in place."""
+    def publish_home(self, view: dict, fresh: bool = False) -> None:
+        """Marvin's dashboard: one message pinned at the top of his chat, edited in place after runs.
+        fresh (the owner asked with /home): post it anew at the bottom, pin it, and delete the old one."""
         agent, bot = self.bot("marvin")
         r = render(view.get("blocks"), "Dashboard", self.allowed_host)
         content, mode = body(r)
         with self.lock:
             target = self.key_map.get("home")
-        if target:
+        old = int(target.split(":", 1)[1]) if target and target.startswith("marvin:") else None
+        if old and not fresh:
             try:
-                self._edit(bot, int(target.split(":", 1)[1]), content, mode, {"inline_keyboard": r.rows})
+                self._edit(bot, old, content, mode, {"inline_keyboard": r.rows})
                 return
             except TelegramError as exc:
                 log(f"dashboard edit failed ({exc}); posting a new one")
@@ -427,6 +436,14 @@ class Gateway:
                 bot.call("pinChatMessage", chat_id=self.owner, message_id=mid, disable_notification=True)
             except TelegramError as exc:
                 log(f"dashboard not pinned: {exc}")
+        if mid and old and old != mid:
+            try:
+                bot.call("deleteMessage", chat_id=self.owner, message_id=old)
+            except TelegramError:  # too old to delete (48 h): at least take it off the pin list
+                try:
+                    bot.call("unpinChatMessage", chat_id=self.owner, message_id=old)
+                except TelegramError as exc:
+                    log(f"old dashboard left pinned: {exc}")
 
     def flush_outbox(self) -> None:
         for path in sorted((SPOOL / "outbox").iterdir()):
@@ -445,7 +462,7 @@ class Gateway:
             if item.get("type") == "home":  # disposable: a newer one follows; never block messages behind it
                 try:
                     if isinstance(item.get("view"), dict):
-                        self.publish_home(item["view"])
+                        self.publish_home(item["view"], fresh=item.get("fresh") is True)
                 except Exception as exc:
                     log(f"dashboard not updated: {exc}")
                 path.unlink(missing_ok=True)
