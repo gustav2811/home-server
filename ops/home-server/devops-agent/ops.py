@@ -618,6 +618,7 @@ def cmd_beszel(metric: str, hours: str = "24") -> int:
 # ---------- images and files into the owner's chat ----------
 
 AGENT_HOME = Path(os.environ.get("OPS_AGENT_HOME", "/var/lib/home-server-devops-agent"))
+SCRATCH = Path("/tmp")  # the agent may also hand over files it wrote here
 MEDIA_TYPES = {"image": {b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpg"},
                "file": {b"%PDF-": "pdf"}}
 FILE_TEXT_EXT = {"csv", "txt", "md", "html", "json", "log"}
@@ -631,9 +632,9 @@ def read_agent_file(path: str, limit: int) -> tuple[bytes, str]:
     if not p.is_absolute() or ".." in p.parts:
         raise Refusal("give an absolute path to a file you wrote")
     real = Path(os.path.realpath(p))
-    allowed = [os.path.realpath(AGENT_HOME) + "/", os.path.realpath("/tmp") + "/"]
+    allowed = [os.path.realpath(AGENT_HOME) + "/", os.path.realpath(SCRATCH) + "/"]
     if p.is_symlink() or not any(str(real).startswith(a) for a in allowed):
-        raise Refusal(f"the file must be in {AGENT_HOME} or /tmp, and not a link")
+        raise Refusal(f"the file must be in {AGENT_HOME} or {SCRATCH}, and not a link")
     try:
         fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
