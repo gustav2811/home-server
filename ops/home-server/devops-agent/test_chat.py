@@ -47,6 +47,55 @@ class OwnerText(unittest.TestCase):
         self.assertTrue(r.allow(61))
 
 
+class TelegramRetries(unittest.TestCase):
+    """The real client against a fake connection: passing network trouble is retried, ambiguous sends are not."""
+
+    def client(self, outcomes):
+        bot = gw.Telegram("123456789:" + "A" * 35)
+        seen = []
+
+        class Resp:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return self.body
+
+        def open_(req, timeout):
+            seen.append(req.full_url.rsplit("/", 1)[1])
+            out = outcomes.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return Resp(json.dumps({"ok": True, "result": out}).encode())
+        bot._opener = type("O", (), {"open": staticmethod(open_)})()
+        return bot, seen
+
+    def test_connect_failure_retried_even_for_send(self):
+        bot, seen = self.client([gw.URLError("down"), {"message_id": 5}])
+        with patch.object(gw.time, "sleep"):
+            self.assertEqual(bot.call("sendMessage", chat_id=1, text="x"), {"message_id": 5})
+        self.assertEqual(seen, ["sendMessage", "sendMessage"])
+
+    def test_timeout_retried_for_pin_but_not_for_send(self):
+        bot, seen = self.client([TimeoutError(), True])
+        with patch.object(gw.time, "sleep"):
+            self.assertTrue(bot.call("pinChatMessage", chat_id=1, message_id=2))
+        bot, seen = self.client([TimeoutError(), {"message_id": 5}])
+        with patch.object(gw.time, "sleep"), self.assertRaises(gw.TelegramError):
+            bot.call("sendMessage", chat_id=1, text="x")  # it may have arrived: never send twice
+        self.assertEqual(seen, ["sendMessage"])
+
+    def test_gives_up_after_two_retries_and_never_retries_polling(self):
+        bot, seen = self.client([gw.URLError("down")] * 3)
+        with patch.object(gw.time, "sleep"), self.assertRaises(gw.TelegramError) as ctx:
+            bot.call("editMessageText", chat_id=1)
+        self.assertEqual(len(seen), 3)
+        self.assertNotIn("AAAA", str(ctx.exception))  # the token never shows up in errors
+        bot, seen = self.client([gw.URLError("down")])
+        with self.assertRaises(gw.TelegramError):
+            bot.call("getUpdates", timeout=0)
+        self.assertEqual(len(seen), 1)
+
+
 class Interpret(unittest.TestCase):
     def test_commands_are_exact_words(self):
         for word in ("status", "Status", "stop", "pause", "resume", "/status", "!stop", "/status@marvin_home_bot"):
