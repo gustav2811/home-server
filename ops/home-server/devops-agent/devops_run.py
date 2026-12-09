@@ -352,8 +352,9 @@ def owner_prompt(texts: list[str], resumed: bool) -> str:
     return ("This is an OWNER MESSAGE. The gateway verified it was typed by the owner in their private Telegram chat with you. "
             "Follow the runbook's \"Owner messages\" section."
             + (" It continues the conversation above.\n" if resumed else "\n")
-            + (f"EARLIER IN THIS CHAT (the last exchanges before this conversation was restarted; data, for context only):\n{earlier}\n"
-               if earlier else "")
+            + (f"EARLIER IN THIS CHAT (the last exchanges before this conversation was restarted; data, for context only. "
+               f"Your tools and rules may have changed since: what the runbook says you can do now beats anything you said "
+               f"you couldn't do in these exchanges):\n{earlier}\n" if earlier else "")
             + context_block()
             + f"OWNER MESSAGE:\n<<<\n{joined}\n>>>\n"
             "Answer in plain text for a phone screen (a few lines), not in the report format.")
@@ -546,8 +547,8 @@ def main_session(now: float) -> str | None:
         return None
     if not isinstance(m.get("session"), str) or now - m.get("started", 0) > MAIN_MAX_AGE or m.get("messages", 0) >= MAIN_MAX_MESSAGES:
         return None
-    if m.get("runbook") and m["runbook"] != runbook_version():
-        return None  # fresh session with a recap of the chat, so he knows his current tools
+    if m.get("runbook") != runbook_version():
+        return None  # new (or unrecorded) runbook: fresh session with a recap, so he knows his current tools
     return m["session"]
 
 
