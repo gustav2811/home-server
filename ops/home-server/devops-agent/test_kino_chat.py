@@ -184,7 +184,7 @@ class QuickCommands(unittest.TestCase):
         self.assertEqual(gw.interpret("requests please", None, "curator")[1], "message")  # free text stays a chat
         self.assertEqual(gw.interpret("/requests", None, "marvin")[1], "message")  # not a Marvin command
         self.assertIn("/pick", gw.CURATOR_HELP)
-        self.assertEqual([c for c, _ in gw.COMMANDS["curator"]], ["pick", "requests", "new", "help"])
+        self.assertEqual([c for c, _ in gw.COMMANDS["curator"]], ["pick", "requests", "new", "memory", "help"])
 
     def test_root_accepts_them_only_as_commands(self):
         for cmd in ("kino_requests", "kino_new"):

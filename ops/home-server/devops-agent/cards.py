@@ -282,7 +282,8 @@ def curator_decided_card(title: str, status: str, note: str) -> tuple[str, list]
     return f"{emoji} {note}"[:200], [{"type": "section", "text": md(f"{emoji} {note}")}, context(clock(), "curator")]
 
 
-def curator_programme_card(note: str, changes: list[str], art: list[dict], overridden: list[str], playlists: int) -> tuple[str, list]:
+def curator_programme_card(note: str, changes: list[str], art: list[dict], overridden: list[str], playlists: int,
+                           learned: list[dict] | None = None) -> tuple[str, list]:
     title = "🎬 Tonight's programme"
     blocks = [{"type": "header", "text": plain(title)}, {"type": "section", "text": md(note or "The shelves are set.")}]
     if changes:
@@ -293,6 +294,9 @@ def curator_programme_card(note: str, changes: list[str], art: list[dict], overr
                        "accessory": button("Revert", f"cur_revert_{row['id']}", str(row["id"]))})
     if overridden:
         blocks.append({"type": "section", "text": md("*You changed* " + ", ".join(overridden[:8]) + ". Noted; I'll learn from it.")})
+    for row in (learned or [])[:8]:  # what Kino concluded tonight: the owner sees every new belief and can drop it
+        blocks.append({"type": "section", "text": md(f"🧠 *Learned about {row.get('name') or 'the house'}:* {row['text']}"),
+                       "accessory": button("Forget", f"cur_forget_{row['id']}", str(row["id"]))})
     blocks.append(context(f"{playlists} Picked for You playlist(s) refreshed" if playlists else "",
                           clock(), "reply here to ask for changes"))
     return f"{title}: {(note or '')[:150]}", blocks[:50]
@@ -421,3 +425,19 @@ def faceid_enrol_card(url: str) -> tuple[str, list]:
         {"type": "actions", "elements": [button("Set up Face ID", "enrol_tg", None, "primary", web_app=url)]},
         context("open within 10 minutes", "Tailscale must be on"),
     ]
+
+
+def kino_memory_card(notes: list[dict], total: int) -> tuple[str, list]:
+    """/memory: what Kino keeps. The owner's own notes first, then Kino's observations with their evidence; Forget on each."""
+    if not notes:
+        return "I don't remember anything yet.", [{"type": "section", "text": md(
+            "🧠 I don't remember anything yet. Tell me things like \"no horror for Ron\" and I'll keep them.")}]
+    blocks = [{"type": "header", "text": plain("🧠 What I remember")}]
+    for n in notes:
+        mine = n["source"].startswith("you")
+        line = f"*{n['about']}:* {n['note']}" + (f"\n_{n['evidence']}_ · fades in {n['fades_in_days']}d" if mine and n.get("evidence") else "")
+        blocks.append({"type": "section", "text": md(("👀 " if mine else "📌 ") + line),
+                       "accessory": button("Forget", f"cur_forget_{n['note_id']}", str(n["note_id"]))})
+    blocks.append(context("📌 you told me · 👀 I noticed (fades unless the data keeps showing it)",
+                          f"and {total - len(notes)} more" if total > len(notes) else ""))
+    return f"🧠 {total} thing(s) I remember", blocks[:50]

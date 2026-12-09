@@ -622,6 +622,103 @@ class Agenda(unittest.TestCase):
         self.assertIn('"tool_usage_error"', c.LOG.read_text())
 
 
+class Memory(unittest.TestCase):
+    """Notes about viewers, titles, creators and the house: the owner's (permanent) and Kino's (evidence, fade, Forget)."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        c.RUN.unlink(missing_ok=True)
+
+    def read(self, *args):
+        rc, out = curate(*args)
+        self.assertEqual(rc, 0, out)
+        return json.loads(out.splitlines()[1])
+
+    def test_owner_notes_follow_the_viewer(self):
+        state = start_run(remember=5)
+        state["mode"] = "chat"
+        c.save_run(state)
+        rc, out = curate("remember", "no horror, she's eight", "viewer", "Ron")
+        self.assertEqual(rc, 0, out)
+        c.RUN.unlink()
+        hist = self.read("history", "7" * 32)
+        self.assertEqual([(n["note"], n["source"][:5]) for n in hist["notes"]], [("no horror, she's eight", "owner")])
+        self.assertEqual(self.read("viewers")[0]["owner_notes"], ["no horror, she's eight"])
+        start_run()
+        picks = next(i for i in c.build_agenda(c.Tools(c.active_run()), []) if i["task"] == "refresh picks")
+        self.assertIn("Ron: no horror", picks["facts"])  # the rule rides along with the work it governs
+
+    def test_observations_need_evidence_dedupe_and_fade(self):
+        start_run()
+        self.assertIn("say how you verified", curate("observe", "title", "a" * 32, "no English subtitles", "media")[1])
+        rc, out = curate("observe", "title", "a" * 32, "No English subtitles.", "media a: subtitles [] in curate media")
+        self.assertEqual(rc, 0, out)
+        rc, out = curate("observe", "title", "a" * 32, "no english subtitles", "checked media again tonight")
+        self.assertIn("already known; confirmed", out)  # the same fact twice is one note, confirmed
+        item = self.read("item", "a" * 32)
+        self.assertEqual(len(item["notes"]), 1)
+        self.assertEqual(item["notes"][0]["confirmed"], 1)
+        nid = item["notes"][0]["note_id"]
+        conn = c.db()
+        conn.execute("UPDATE memory SET confirmed=? WHERE id=?", (time.time() - 31 * 86400, nid))
+        conn.commit()
+        self.assertEqual(self.read("item", "a" * 32)["notes"], [])  # faded: no longer surfaced
+        self.assertEqual(conn.execute("SELECT status FROM memory WHERE id=?", (nid,)).fetchone()[0], "faded")
+
+    def test_kino_cannot_unlearn_the_owners_notes_but_the_owner_can_forget_anything(self):
+        conn = c.db()
+        own, _ = c.add_memory(conn, "house", "", "the house", "no horror before 8pm", "owner")
+        mine, _ = c.add_memory(conn, "house", "", "the house", "weekends lean to series", "kino", "habits: 70% episodes on weekends")
+        start_run()
+        self.assertIn("only they can forget", curate("unlearn", str(own), "seems old")[1])
+        self.assertEqual(curate("unlearn", str(mine), "habits changed")[0], 0)
+        note, card = c.decide("forget", own)
+        self.assertIn("Forgotten", note)
+        self.assertEqual(self.read("recall", "house")["notes"], [])
+
+    def test_forgotten_observations_are_flagged_to_kino(self):
+        conn = c.db()
+        nid, _ = c.add_memory(conn, "viewer", "7" * 32, "Ron", "likes musicals", "kino", "history: 3 musicals finished")
+        c.forget_memory(nid)
+        self.assertIn("owner made me forget: likes musicals", self.read("taste")["notes_the_owner_made_you_forget"][0])
+
+    def test_new_observations_reach_the_morning_card_with_forget(self):
+        def agent(prompt, **kw):
+            curate("observe", "viewer", "7" * 32, "watches late, after 22:00", "habits: 9 of 10 plays after 22:00")
+            return "done"
+        with patch.object(at, "quiet", return_value=False):
+            c.run(agent=agent)
+        card = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())][-1]
+        flat = json.dumps(card["blocks"])
+        self.assertIn("Learned about Ron", flat)
+        self.assertRegex(flat, r"cur_forget_[0-9]+")
+
+    def test_memory_card_and_forget_button_routing(self):
+        conn = c.db()
+        c.add_memory(conn, "viewer", "7" * 32, "Ron", "no horror", "owner")
+        text, blocks = c.memory_card()
+        self.assertIn("1 thing", text)
+        ids = [b["accessory"]["action_id"] for b in blocks if b.get("accessory")]
+        self.assertTrue(ids and all(gw.CURATOR_ACTION.fullmatch(i) for i in ids))
+        self.assertTrue(cr.CURATOR_ARG.fullmatch("forget:1"))
+        self.assertEqual(gw.interpret("/memory", None, "curator"), ("inbox", "kino_memory", ""))
+
+    def test_caps_per_subject(self):
+        conn = c.db()
+        for k in range(c.MEMORY_PER_SUBJECT):
+            c.add_memory(conn, "title", "a" * 32, "Film a", f"fact number {k}", "kino", "evidence for it")
+        with self.assertRaises(c.Refused):
+            c.add_memory(conn, "title", "a" * 32, "Film a", "one too many", "kino", "evidence for it")
+
+
 class Chat(unittest.TestCase):
     def setUp(self):
         reset()

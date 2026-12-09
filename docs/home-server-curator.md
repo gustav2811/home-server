@@ -26,6 +26,17 @@ The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` a
 - **Keep / Delete / Request / Skip** taps are remembered. A kept series is not suggested again for 6 months.
 - The editor writes short taste notes each night from all of the above.
 
+## What Kino remembers
+Notes about **viewers**, **titles**, **creators** and **the house**, in `curator.db` (`memory` table):
+- 📌 **Your notes:** what you tell Kino in chat, kept in your words and tied to a viewer or title ("no horror for Ron"). They never fade. Kino follows them wherever they apply, for example in that viewer's picks.
+- 👀 **Kino's observations:** things it verified in the data, each with its evidence ("Cara finishes romcoms within two days", "no English subtitles on this file"). They fade after 30 days unless the data shows them again. Kino can retire its own observations but never yours.
+- **Where notes appear:** at the point of use (a viewer's history, a title's details, a creator's sets), not in every prompt. `curate recall` lists everything.
+- **Your control:**
+  - Every new observation appears on the morning card with a **Forget** button.
+  - `/memory` in Kino's chat lists everything it keeps, each with **Forget**.
+  - Kino is told about anything you make it forget, so it doesn't learn it again.
+- **Not claude-mem:** that is session memory for coding. It records every tool call through an extra model call, has no notion of people or titles, and writes memory from raw tool output with no evidence or owner check.
+
 ## Chatting with Kino
 Kino's Telegram chat is a conversation as well as a card feed.
 - **Instant acknowledgement**: the gateway reacts 👀 to your message the moment it arrives, and shows "typing…" until the answer lands (at most 2 minutes). Marvin's chat works the same way.

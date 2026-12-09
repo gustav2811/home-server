@@ -47,10 +47,10 @@ INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_ID = re.compile(r"^[0-9]{1,12}$")  # a Telegram message ID the answer replies to
 AGENTS = ("marvin", "curator")
-CURATOR_CHAT_COMMANDS = {"message", "curator", "kino_requests", "kino_new"}  # all the curator's chat can ask for
+CURATOR_CHAT_COMMANDS = {"message", "curator", "kino_requests", "kino_new", "kino_memory"}  # all the curator's chat can ask for
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
-            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator", "kino_requests", "kino_new", "notebook", "enrolfaceid"}
-CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert|approve|decline):[0-9]{1,9}$")
+            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator", "kino_requests", "kino_new", "kino_memory", "notebook", "enrolfaceid"}
+CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert|approve|decline|forget):[0-9]{1,9}$")
 CURATOR_WORDS = ("curator", "curate")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
@@ -420,6 +420,12 @@ def cmd_kino_requests(_: str):
         return f"I can't reach Seerr right now ({exc})."
 
 
+def cmd_kino_memory(_: str):
+    """/memory in Kino's chat: what Kino keeps about viewers, titles, creators and the house, each with Forget (no AI)."""
+    import curator
+    return curator.memory_card()
+
+
 def cmd_kino_new(_: str):
     """/new in Kino's chat: what arrived in Jellyfin lately (no AI)."""
     import curator
@@ -463,7 +469,7 @@ HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pau
             "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home,
             "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback,
             "keep_note": cmd_keep_note, "discard_note": cmd_discard_note, "curator": cmd_curator,
-            "kino_requests": cmd_kino_requests, "kino_new": cmd_kino_new, "notebook": cmd_notebook, "enrolfaceid": cmd_enrolfaceid}
+            "kino_requests": cmd_kino_requests, "kino_new": cmd_kino_new, "kino_memory": cmd_kino_memory, "notebook": cmd_notebook, "enrolfaceid": cmd_enrolfaceid}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:

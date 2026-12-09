@@ -71,7 +71,7 @@ DEFAULTS = {
     "art_per_night": 6, "clear_out_per_day": 3, "requests_per_day": 2,
     "idle_days": 120, "min_age_days": 60, "keep_quiet_days": 180,
     "max_collections": 20, "feedback_runs_per_day": 3,
-    "owner_edits_per_run": 10, "shelf_writes_per_run": 30, "playlists_per_run": 12,
+    "owner_edits_per_run": 10, "observations_per_run": 8, "shelf_writes_per_run": 30, "playlists_per_run": 12,
     # Kino's chat: messages a day, Request cards a day from chat, and the public Jellyfin URL for "Open in Jellyfin"
     "chat_per_day": 40, "chat_requests_per_day": 5, "jellyfin_public_url": None,
 }
@@ -178,6 +178,10 @@ CREATE TABLE IF NOT EXISTS http_cache (url TEXT PRIMARY KEY, etag TEXT, body TEX
 CREATE TABLE IF NOT EXISTS held (id INTEGER PRIMARY KEY, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, fetched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS memory (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, name TEXT,
+  text TEXT NOT NULL, source TEXT NOT NULL, evidence TEXT, created REAL NOT NULL, confirmed REAL NOT NULL,
+  confirmations INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', run TEXT);
+CREATE INDEX IF NOT EXISTS memory_subject ON memory(kind, subject, status);
 CREATE TABLE IF NOT EXISTS chat_queue (id INTEGER PRIMARY KEY, ts REAL NOT NULL, text TEXT NOT NULL, thread TEXT, about TEXT);
 CREATE TABLE IF NOT EXISTS chat_log (id INTEGER PRIMARY KEY, ts REAL NOT NULL, owner TEXT NOT NULL, reply TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS seerr_requests (id INTEGER PRIMARY KEY, stage TEXT NOT NULL, card_key TEXT, pid INTEGER, info TEXT, seen REAL NOT NULL);
@@ -238,6 +242,102 @@ def taste_profile(conn) -> dict:
         "SELECT kind, text FROM taste WHERE kind IN ('kept_series', 'deleted_series', 'requested', 'skipped_request') ORDER BY ts DESC LIMIT 20")]
     return {"creators": dict(sorted(creators.items(), key=lambda kv: -kv[1])[:30]), "owner_words": words,
             "decisions": decisions, "notes": kv_get(conn, "taste_notes", "")}
+
+
+# ---------- memory: what Kino knows about viewers, titles, creators and the house ----------
+#
+# Two sources, treated differently (after "Components of agent memory": a wrong note is trusted in every later run):
+#   owner  the owner's own words (chat `remember`), permanent until the owner taps Forget; Kino follows them
+#   kino   Kino's observations from the data, each with its evidence. They fade after OBSERVATION_DAYS unless the data
+#          confirms them again (`confirm`), Kino can retire its own (`unlearn`), and every new one is shown to the owner
+#          on the morning card with a Forget button.
+# Notes are surfaced where they matter (a viewer's history, a title's details, a creator's sets), not in every prompt.
+
+MEMORY_KINDS = ("viewer", "title", "creator", "house")
+OBSERVATION_DAYS = 30
+MEMORY_PER_SUBJECT = 12
+MEMORY_KINO_TOTAL = 300
+
+
+def norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9 ]", "", " ".join(text.lower().split()))
+
+
+def fade_memory(conn, now: float | None = None) -> None:
+    conn.execute("UPDATE memory SET status='faded' WHERE source='kino' AND status='active' AND confirmed < ?",
+                 ((now or time.time()) - OBSERVATION_DAYS * DAY,))
+    conn.commit()
+
+
+def memory_rows(conn, kind: str | None = None, subject: str | None = None) -> list[dict]:
+    fade_memory(conn)
+    sql, args = "SELECT * FROM memory WHERE status='active'", []
+    if kind:
+        sql, args = sql + " AND kind=?", args + [kind]
+    if subject is not None:
+        sql, args = sql + " AND subject=?", args + [subject]
+    rows = [dict(r) for r in conn.execute(sql + " ORDER BY source='kino', confirmed DESC", args)]
+    return rows
+
+
+def note_view(r: dict, now: float | None = None) -> dict:
+    now = now or time.time()
+    out = {"note_id": r["id"], "about": r["name"] or r["kind"], "note": r["text"],
+           "source": "owner (their words: follow them)" if r["source"] == "owner" else "you (observation)"}
+    if r["source"] == "kino":
+        out.update({"evidence": r["evidence"], "confirmed": r["confirmations"],
+                    "fades_in_days": max(0, round((r["confirmed"] + OBSERVATION_DAYS * DAY - now) / DAY))})
+    return out
+
+
+def notes_for(conn, kind: str, subject: str) -> list[dict]:
+    return [note_view(r) for r in memory_rows(conn, kind, subject)]
+
+
+def add_memory(conn, kind: str, subject: str, name: str, text: str, source: str, evidence: str = "", run: str | None = None) -> tuple[int, bool]:
+    """Store a note; an equal note about the same subject is confirmed instead of duplicated. Returns (id, new)."""
+    now = time.time()
+    for r in memory_rows(conn, kind, subject):
+        if norm(r["text"]) == norm(text):
+            if source == "owner" and r["source"] == "kino":
+                conn.execute("UPDATE memory SET source='owner', evidence=NULL, confirmed=? WHERE id=?", (now, r["id"]))
+            else:
+                conn.execute("UPDATE memory SET confirmed=?, confirmations=confirmations+1, evidence=COALESCE(?, evidence) WHERE id=?",
+                             (now, evidence or None, r["id"]))
+            conn.commit()
+            return r["id"], False
+    if source == "kino":
+        if len([r for r in memory_rows(conn, kind, subject) if r["source"] == "kino"]) >= MEMORY_PER_SUBJECT:
+            raise Refused(f"you already keep {MEMORY_PER_SUBJECT} notes about {name or kind}; unlearn one that no longer holds first")
+        if conn.execute("SELECT COUNT(*) FROM memory WHERE source='kino' AND status='active'").fetchone()[0] >= MEMORY_KINO_TOTAL:
+            raise Refused("your memory is full; unlearn notes that no longer hold")
+    cur = conn.execute("INSERT INTO memory(kind, subject, name, text, source, evidence, created, confirmed, run) VALUES(?,?,?,?,?,?,?,?,?)",
+                       (kind, subject, name, text, source, evidence or None, now, now, run))
+    conn.commit()
+    return cur.lastrowid, True
+
+
+def forget_memory(note_id: int) -> str:
+    """The owner's Forget button: any note, theirs or Kino's. Kino is told, so it doesn't learn the same thing back."""
+    conn = db()
+    row = conn.execute("SELECT * FROM memory WHERE id=?", (note_id,)).fetchone()
+    if row is None:
+        raise Refused("no such note")
+    if row["status"] != "active":
+        return f"Already gone: {row['text'][:80]}"
+    conn.execute("UPDATE memory SET status='forgotten' WHERE id=?", (note_id,))
+    conn.commit()
+    if row["source"] == "kino":
+        taste(conn, "forgot_note", row["name"], 0, f"owner made me forget: {row['text']}")
+    log("memory_forgotten", id=note_id, source=row["source"])
+    return f"Forgotten: {row['text'][:120]}"
+
+
+def memory_card() -> tuple[str, list]:
+    """/memory in Kino's chat: what Kino keeps, yours first, each with Forget (no AI)."""
+    conn = db()
+    rows = memory_rows(conn)
+    return cards.kino_memory_card([{**note_view(r), "kind": r["kind"]} for r in rows[:40]], len(rows))
 
 
 # ---------- services ----------
@@ -689,6 +789,8 @@ def decide(action: str, pid: int, now: float | None = None) -> tuple[str, tuple 
     conn = db()
     if action == "revert":
         return revert_art(conn, cfg, services(cfg).get("jf"), pid), None
+    if action == "forget":
+        return forget_memory(pid), None
     row = conn.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
     if row is None:
         raise Refused("no such proposal")
@@ -999,7 +1101,7 @@ def chat_once(conn, rows: list, now: float, agent=None) -> bool:
     used = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='request' AND created > ? AND reason LIKE 'chat:%'",
                         (now - DAY,)).fetchone()[0]
     state = {"id": uuid.uuid4().hex[:8], "mode": "chat", "started": time.time(), "read_only": False, "changes": [], "note": "",
-             "art_ids": [], "left": {"requests": max(0, cfg["chat_requests_per_day"] - used), "suggest": 6, "remember": 5, "rework": 1}}
+             "art_ids": [], "left": {"requests": max(0, cfg["chat_requests_per_day"] - used), "suggest": 6, "remember": 5, "rework": 1, "observe": 3}}
     save_run(state)
     DESK.mkdir(parents=True, mode=0o700, exist_ok=True)
     give_to_agent(DESK)
@@ -1081,7 +1183,7 @@ def seerr_webhook(url: str) -> dict:
 
 RUN = VAR / "run.json"
 RUN_MAX_AGE = 45 * 60
-CAPS = {"art": "art_per_night", "clear_out": "clear_out_per_day", "requests": "requests_per_day",
+CAPS = {"observe": "observations_per_run", "art": "art_per_night", "clear_out": "clear_out_per_day", "requests": "requests_per_day",
         "owner_edits": "owner_edits_per_run", "shelf_writes": "shelf_writes_per_run", "playlists": "playlists_per_run"}
 
 
@@ -1134,7 +1236,7 @@ def change(state: dict, line: str) -> None:
 # ---------- the agenda ----------
 
 AGENDA_TAGS = {"covers": ("art",), "shelf covers": ("shelf_cover",), "rotate a shelf": ("shelf_retire",),
-               "refresh picks": ("playlists",), "suggest a request": ("requests",)}
+               "refresh picks": ("playlists",), "suggest a request": ("requests",), "memory upkeep": ("confirm", "unlearn")}
 ROTATE_DAYS = 7
 PICKS_STALE_DAYS = 7
 
@@ -1168,9 +1270,11 @@ def build_agenda(t: "Tools", did: list[str], now: float | None = None) -> list[d
                   "how": "shelf-stats; retire the weakest; shelf a new idea; cover it"})
     playlists = {r["user_id"]: r["updated"] for r in conn.execute("SELECT user_id, updated FROM playlists")}
     stale = [u.get("Name") for u in lib["users"] if now - playlists.get(u["Id"], 0) >= PICKS_STALE_DAYS * DAY]
+    rules = [f"{r['name']}: {r['text']}" for r in memory_rows(conn, "viewer") if r["source"] == "owner"]
     items.append({"task": "refresh picks", "target": len(stale), "done": count("playlists"),
                   "facts": (f"Picked for You older than {PICKS_STALE_DAYS} days or missing for: {', '.join(stale)}" if stale
-                            else "every viewer's picks are under a week old"),
+                            else "every viewer's picks are under a week old")
+                           + (f". The owner's rules: {'; '.join(rules)[:400]}" if rules else ""),
                   "how": "pick-stats, history, habits, requests; playlist <userId> <ids>"})
     asked = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='request' AND created > ?", (now - 7 * DAY,)).fetchone()[0]
     gaps = 0
@@ -1182,6 +1286,11 @@ def build_agenda(t: "Tools", did: list[str], now: float | None = None) -> list[d
     items.append({"task": "suggest a request", "target": want, "done": count("requests"),
                   "facts": f"{gaps} released franchise parts missing; {asked} request(s) suggested this week",
                   "how": "gaps, filmography, similar; propose-request the one the household would most enjoy"})
+    fading = [r for r in memory_rows(conn) if r["source"] == "kino" and r["confirmed"] < now - (OBSERVATION_DAYS - 5) * DAY]
+    items.append({"task": "memory upkeep", "target": min(5, len(fading)), "done": count("confirm", "unlearn"),
+                  "facts": ("observations fading within 5 days: " + "; ".join(f"#{r['id']} {r['name']}: {r['text'][:60]}" for r in fading[:8])
+                            if fading else "no observation is about to fade"),
+                  "how": "check each against the data; confirm what still holds, unlearn what doesn't. Learn new things with observe"})
     last = kv_get(conn, "last_run", {}) or {}
     words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts", (last.get("ts", 0),))]
     if words:
@@ -1352,7 +1461,8 @@ class Tools:
                 "genres": i.get("Genres"), "studios": [x.get("Name") for x in i.get("Studios") or []],
                 "rating": i.get("CommunityRating"), "cert": i.get("OfficialRating"),
                 "runtime_min": round((i.get("RunTimeTicks") or 0) / 6e8), "provider_ids": i.get("ProviderIds"),
-                "status": i.get("Status"), "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i)}
+                "status": i.get("Status"), "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i),
+                "notes": notes_for(self.conn, "title", i["Id"])}
 
     def t_collections(self):
         """collections: every Jellyfin collection, whose it is (yours or the owner's) and its size"""
@@ -1375,7 +1485,10 @@ class Tools:
         out = []
         for u in self.lib()["users"]:
             h = watch_history(self.jf, u["Id"])
-            out.append({"id": u["Id"], "name": u.get("Name"), "played": len(h["played"]), "favourites": len(h["favourites"]),
+            notes = memory_rows(self.conn, "viewer", u["Id"])
+            out.append({"id": u["Id"], "name": u.get("Name"), "owner_notes": [n["text"] for n in notes if n["source"] == "owner"],
+                        "your_notes": sum(1 for n in notes if n["source"] == "kino"),
+                        "played": len(h["played"]), "favourites": len(h["favourites"]),
                         "in_progress": len(h["resumable"]), "last_played": max([(i.get("UserData") or {}).get("LastPlayedDate") or ""
                                                                                for i in h["played"]] or [""])[:10] or None})
         return out
@@ -1388,7 +1501,8 @@ class Tools:
         h, n = watch_history(self.jf, user_id), min(need_int(n, "n"), 200)
         row = lambda i: {"id": i.get("SeriesId") or i["Id"], "title": i.get("SeriesName") or i.get("Name"), "type": i.get("Type"),
                          "when": ((i.get("UserData") or {}).get("LastPlayedDate") or "")[:10]}
-        return {"played": [row(i) for i in h["played"][:n]], "favourites": [row(i) for i in h["favourites"][:30]],
+        return {"notes": notes_for(self.conn, "viewer", user_id),
+                "played": [row(i) for i in h["played"][:n]], "favourites": [row(i) for i in h["favourites"][:30]],
                 "in_progress": [row(i) for i in h["resumable"][:20]]}
 
     def t_trending(self):
@@ -1427,8 +1541,13 @@ class Tools:
         sets = mediux(self.conn, f"/{family}/{mid}/sets") or [] if mid else []
         prof = taste_profile(self.conn)["creators"]
         sets.sort(key=lambda s: (prof.get(s["creator"]["username"], 0), s.get("downloadAverage") or 0), reverse=True)
-        return [{"set_id": s["id"], "creator": s["creator"]["username"], "your_score_for_creator": prof.get(s["creator"]["username"], 0),
-                 "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]
+        notes = {}
+        for r in memory_rows(self.conn, "creator"):
+            notes.setdefault(r["subject"], []).append(r["text"])
+        return {"title_notes": [n["note"] for n in notes_for(self.conn, "title", item["Id"])],
+                "sets": [{"set_id": s["id"], "creator": s["creator"]["username"], "your_score_for_creator": prof.get(s["creator"]["username"], 0),
+                          "creator_notes": notes.get(s["creator"]["username"].lower(), [])[:4],
+                          "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]}
 
     def t_preview(self, item_id: str, set_id: str):
         """preview <id> <setId>: put the set's poster (and backdrop) on your desk; then Read the paths printed"""
@@ -1458,6 +1577,9 @@ class Tools:
         prof = taste_profile(self.conn)
         prof["covers_owner_replaced_recently"] = [r["title"] for r in self.conn.execute(
             "SELECT title FROM artwork WHERE status IN ('overridden', 'reverted') ORDER BY applied DESC LIMIT 10")]
+        prof["house_notes"] = notes_for(self.conn, "house", "")
+        prof["notes_the_owner_made_you_forget"] = [r["text"] for r in self.conn.execute(
+            "SELECT text FROM taste WHERE kind='forgot_note' ORDER BY ts DESC LIMIT 10")]
         return prof
 
     def t_clear_out_candidates(self):
@@ -1857,7 +1979,8 @@ class Tools:
                     iid = index.get(f"{family}/{ent.get('id')}")
                     if iid:
                         mine.append({"item_id": iid, "title": ent.get("title"), "set_id": s["id"], "downloads": s.get("downloadCount")})
-        return {"creator": prof.get("username"), "downloads": prof.get("downloadCount"), "sets": (prof.get("content") or {}).get("sets"),
+        return {"notes": [n["note"] for n in notes_for(self.conn, "creator", u)],
+                "creator": prof.get("username"), "downloads": prof.get("downloadCount"), "sets": (prof.get("content") or {}).get("sets"),
                 "your_score": taste_profile(self.conn)["creators"].get(prof.get("username"), 0), "sets_for_our_titles": mine}
 
     def t_new_sets(self, days: str = "3"):
@@ -1986,6 +2109,85 @@ class Tools:
         for v in out.values():
             v["avg_sitting_min"] = round(v["minutes"] / v["plays"]) if v["plays"] else 0
         return out or "no plays recorded in that window yet"
+
+    # ----- memory -----
+    def subject(self, kind: str, ident: str) -> tuple[str, str]:
+        """Validate a memory subject; returns (subject key, display name)."""
+        if kind not in MEMORY_KINDS:
+            raise Refused(f"kind is one of {', '.join(MEMORY_KINDS)}")
+        if kind == "house":
+            return "", "the house"
+        if kind == "viewer":
+            user = next((u for u in self.lib()["users"] if u["Id"] == ident or (u.get("Name") or "").lower() == (ident or "").lower()), None)
+            if not user:
+                raise Refused("no such viewer; use an id or name from `viewers`")
+            return user["Id"], user.get("Name")
+        if kind == "title":
+            item = self.item(need_id(ident))
+            return item["Id"], item.get("Name")
+        if not re.fullmatch(r"[a-z0-9_.-]{2,40}", (ident or "").lower()):
+            raise Refused("give a MediUX username")
+        return ident.lower(), ident.lower()
+
+    def t_recall(self, kind: str = "", ident: str = ""):
+        """recall [viewer|title|creator|house] [id]: what you know. No arguments: the house notes and who/what you have notes about. With a kind: every note of that kind. With an id: that subject's notes. The owner's notes are their own words: follow them"""
+        if kind and kind not in MEMORY_KINDS:
+            raise Refused(f"kind is one of {', '.join(MEMORY_KINDS)}")
+        if kind and (ident or kind == "house"):
+            key, name = self.subject(kind, ident) if kind != "house" else ("", "the house")
+            return {"about": name, "notes": notes_for(self.conn, kind, key)}
+        rows = memory_rows(self.conn, kind or None)
+        if kind:
+            return [note_view(r) for r in rows[:120]]
+        subjects = {}
+        for r in rows:
+            if r["kind"] != "house":
+                subjects.setdefault(f"{r['kind']}:{r['name']}", {"kind": r["kind"], "id": r["subject"], "name": r["name"], "notes": 0})["notes"] += 1
+        return {"house": [note_view(r) for r in rows if r["kind"] == "house"][:30],
+                "notes_about": sorted(subjects.values(), key=lambda x: -x["notes"])[:80]}
+
+    def t_observe(self, kind: str, ident: str, text: str, evidence: str):
+        """observe <viewer|title|creator|house> <id> "<note>" "<evidence>": remember something you verified in the data (Cara finishes romcoms within two days; this encode has broken subtitles). It fades after 30 days unless you confirm it. Never an instruction, never from a title or overview"""
+        key, name = self.subject(kind, ident)
+        text, evidence = need_text(text, "note")[:300], need_text(evidence, "evidence")[:300]
+        if len(evidence) < 12:
+            raise Refused("say how you verified it (which tool showed what)")
+        st = self.write("observe", f"note about {name}: {text}", "observe")
+        nid, new = add_memory(self.conn, kind, key, name, text, "kino", evidence, st.get("id"))
+        if new:
+            st.setdefault("learned", []).append(nid)
+            change(st, f"Learned about {name}: {text}")
+        else:
+            save_run(st)
+        return f"OK: note #{nid} {'kept' if new else 'already known; confirmed'}"
+
+    def t_confirm(self, note_id: str, evidence: str):
+        """confirm <noteId> "<evidence>": the data still shows one of your observations; it stays for another 30 days"""
+        nid = need_int(note_id, "note")
+        row = self.conn.execute("SELECT * FROM memory WHERE id=? AND status='active'", (nid,)).fetchone()
+        if not row:
+            raise Refused("no such active note")
+        if row["source"] != "kino":
+            return "OK: owner notes don't fade; nothing to confirm"
+        self.write("observe", f"confirm note #{nid}", "confirm")
+        self.conn.execute("UPDATE memory SET confirmed=?, confirmations=confirmations+1, evidence=? WHERE id=?",
+                          (time.time(), need_text(evidence, "evidence")[:300], nid))
+        self.conn.commit()
+        return f"OK: note #{nid} confirmed"
+
+    def t_unlearn(self, note_id: str, reason: str):
+        """unlearn <noteId> "<reason>": drop one of your own observations that no longer holds. The owner's notes are theirs: if one seems wrong, say so in your report"""
+        nid, reason = need_int(note_id, "note"), need_text(reason, "reason")
+        row = self.conn.execute("SELECT * FROM memory WHERE id=? AND status='active'", (nid,)).fetchone()
+        if not row:
+            raise Refused("no such active note")
+        if row["source"] == "owner":
+            raise Refused("that is the owner's note; only they can forget it (mention the conflict in your report)")
+        st = self.write("observe", f"unlearn note #{nid}", "unlearn")
+        self.conn.execute("UPDATE memory SET status='retired', evidence=? WHERE id=?", (f"retired: {reason}"[:300], nid))
+        self.conn.commit()
+        change(st, f"Unlearned about {row['name'] or row['kind']}: {row['text']}")
+        return f"OK: note #{nid} retired"
 
     # ----- tonight's agenda: the work list, and progress against it -----
     def t_agenda(self):
@@ -2144,13 +2346,17 @@ class Tools:
         change(st, f"Suggested watching {item.get('Name')}")
         return f"OK: the owner sees a card for {item.get('Name')}"
 
-    def t_remember(self, text: str):
-        """remember <text>: (chat only) keep a preference the owner just told you, in their words; every later programme run reads it"""
+    def t_remember(self, text: str, kind: str = "house", ident: str = ""):
+        """remember "<text>" [viewer|title|house] [id]: (chat only) keep something the owner just told you, in their words, about a viewer ("no horror for Ron"), a title or the house. It stays until they forget it"""
         text = need_text(text, "preference")
+        key, name = self.subject(kind, ident) if kind != "house" else ("", "the house")
+        if kind == "creator":
+            raise Refused("creator preferences come from the owner's cover choices; remember it about the house instead")
         st = self.write("remember", "remember a preference")
-        taste(self.conn, "owner_words", None, 0, text)
-        change(st, f"Remembered: {text}")
-        return "OK: remembered"
+        taste(self.conn, "owner_words", None, 0, text if kind == "house" else f"about {name}: {text}")
+        nid, _ = add_memory(self.conn, kind, key, name, text, "owner", "", st.get("id"))
+        change(st, f"Remembered about {name}: {text}")
+        return f"OK: remembered (note #{nid})"
 
     def t_rework(self, what: str):
         """rework <what>: (chat only) the owner wants the programme changed now; a programme run with their words starts after this chat"""
@@ -2202,10 +2408,10 @@ def tool_names() -> dict[str, callable]:
     return {name[2:].replace("_", "-"): getattr(Tools, name) for name in dir(Tools) if name.startswith("t_")}
 
 
-CHAT_WRITES = {"requests", "suggest", "remember", "rework"}  # the only caps a chat run may spend
+CHAT_WRITES = {"requests", "suggest", "remember", "rework", "observe"}  # the only caps a chat run may spend
 CHAT_ONLY = {"suggest", "remember", "rework"}
-CHAT_TOOLS = {"suggest", "remember", "rework", "propose-request"}  # the write tools a chat may call
-WRITE_TOOLS = {"suggest", "remember", "rework", "shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
+CHAT_TOOLS = {"suggest", "remember", "rework", "propose-request", "observe", "confirm", "unlearn"}  # the write tools a chat may call
+WRITE_TOOLS = {"suggest", "remember", "rework", "observe", "confirm", "unlearn", "shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
                "propose-clear-out", "propose-request", "taste-notes", "note", "shelf-cover"}
 
 
@@ -2346,9 +2552,11 @@ def run_locked(dry_run: bool, now: float, agent) -> dict:
     art = [dict(r) for r in conn.execute(f"SELECT * FROM artwork WHERE id IN ({','.join('?' * len(state['art_ids']))})", state["art_ids"])] \
         if state["art_ids"] else []
     real = [c for c in state["changes"] if not c.startswith(("Cover:", "Asked about", "Suggested"))]
-    if real or art or overridden:
-        send(conn, *cards.curator_programme_card(state["note"], real, art, overridden,
-                                                 sum(1 for c in state["changes"] if c.startswith("Picked for You"))))
+    if real or art or overridden or state.get("learned"):
+        learned = [dict(r) for r in conn.execute(f"SELECT * FROM memory WHERE id IN ({','.join('?' * len(state.get('learned', [])))})",
+                                                 state.get("learned", []))] if state.get("learned") else []
+        send(conn, *cards.curator_programme_card(state["note"], [c for c in real if not c.startswith("Learned about")], art, overridden,
+                                                 sum(1 for c in state["changes"] if c.startswith("Picked for You")), learned))
     did = state.get("did", [])
     if any(d in ("shelf_retire", "shelf_new") for d in did):
         kv_set(conn, "last_rotation", now)
