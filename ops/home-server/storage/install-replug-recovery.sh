@@ -20,5 +20,6 @@ for s in "${STACKS[@]}"; do
   ln -sfn "$unit" "/etc/systemd/system/$MOUNT.wants/$s.service"
 done
 systemctl daemon-reload
-echo "device wants: $(systemctl show -P Wants "$DEVICE" | tr ' ' '\n' | grep -c -F "$MOUNT") mount"
-echo "mount wants:  $(systemctl show -P Wants "$MOUNT" | tr ' ' '\n' | grep -c -E "^($(IFS='|'; echo "${STACKS[*]}"))\.service$") of ${#STACKS[@]} stacks"
+# systemctl prints escaped names with doubled backslashes and quotes, so match loosely
+echo "device wants the mount: $(systemctl show -P Wants "$DEVICE" | grep -q 'srv-home.*storage\.mount' && echo yes || echo NO)"
+echo "mount wants: $(systemctl show -P Wants "$MOUNT" | tr ' ' '\n' | grep -c -E "^($(IFS='|'; echo "${STACKS[*]}"))\.service$") of ${#STACKS[@]} stacks"
