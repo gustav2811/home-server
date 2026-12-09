@@ -4,6 +4,7 @@
   curator.py run [--dry-run]   launch one curator agent run (timer, 00:30; or the owner's feedback)
   curator.py post              release chat cards held overnight (timer, 07:35)
   curator.py status            what the curator manages, as JSON
+  curator.py chat              answer what the owner wrote in Kino's chat (home-server-curator-chat.service)
   curator.py requests          post new Seerr requests to the curator's chat, update changed ones
                                (started by Seerr's webhook through seerr_hook.py, plus a 15-minute safety timer)
   curator.py seerr-webhook URL point Seerr's webhook agent at the doorbell (install-chat.sh)
@@ -71,6 +72,8 @@ DEFAULTS = {
     "idle_days": 120, "min_age_days": 60, "keep_quiet_days": 180,
     "max_collections": 20, "feedback_runs_per_day": 3,
     "owner_edits_per_run": 10, "shelf_writes_per_run": 30, "playlists_per_run": 12,
+    # Kino's chat: messages a day, Request cards a day from chat, and the public Jellyfin URL for "Open in Jellyfin"
+    "chat_per_day": 40, "chat_requests_per_day": 5, "jellyfin_public_url": None,
 }
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 JF_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -175,6 +178,8 @@ CREATE TABLE IF NOT EXISTS http_cache (url TEXT PRIMARY KEY, etag TEXT, body TEX
 CREATE TABLE IF NOT EXISTS held (id INTEGER PRIMARY KEY, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, fetched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_queue (id INTEGER PRIMARY KEY, ts REAL NOT NULL, text TEXT NOT NULL, thread TEXT, about TEXT);
+CREATE TABLE IF NOT EXISTS chat_log (id INTEGER PRIMARY KEY, ts REAL NOT NULL, owner TEXT NOT NULL, reply TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS seerr_requests (id INTEGER PRIMARY KEY, stage TEXT NOT NULL, card_key TEXT, pid INTEGER, info TEXT, seen REAL NOT NULL);
 """
 
@@ -762,6 +767,11 @@ def record_feedback(text: str) -> str:
     """The owner's words about artwork, shelves or picks: remembered and used from the next run on."""
     conn = db()
     taste(conn, "owner_words", None, 0, text.strip()[:500])
+    return start_rework(conn)
+
+
+def start_rework(conn) -> str:
+    """Start a programme run now for the owner's words (at most feedback_runs_per_day; then tonight's run takes them)."""
     today = time.strftime("%Y-%m-%d")
     runs = kv_get(conn, "feedback_runs", {})
     if runs.get("day") != today:
@@ -776,10 +786,11 @@ def record_feedback(text: str) -> str:
 
 # ---------- the curator's chat ----------
 
-def send(conn, text: str, blocks: list, key: str | None = None, notif: bool = True) -> None:
+def send(conn, text: str, blocks: list, key: str | None = None, notif: bool = True, hold: bool = True) -> None:
+    """A card in the curator's chat. Night-run cards are held through quiet hours; chat answers (hold=False) never are."""
     import chat_root  # lazy: chat_root imports this module
     item = {"text": text, "blocks": blocks, "key": key, "notif": notif}
-    if attention.quiet():
+    if hold and attention.quiet():
         conn.execute("INSERT INTO held(item) VALUES(?)", (json.dumps(item),))
         conn.commit()
         return
@@ -902,6 +913,144 @@ def watch_requests(now: float | None = None) -> dict:
     if sent or edited:
         log("requests", sent=sent, edited=edited)
     return {"seen": len(rows), "sent": sent, "edited": edited}
+
+
+# ---------- Kino's chat: the owner talks to the curator ----------
+# The gateway queues the owner's words (chat_root -> enqueue_chat), home-server-curator-chat.service runs
+# chat() as root: it takes the curator lock, opens a chat-mode run (reads, plus suggest, propose-request,
+# remember and rework; every other write is refused), and lets Claude answer in one ongoing session.
+
+CHAT_UNIT = "home-server-curator-chat.service"
+CHAT_SESSION_MAX_AGE = 3 * DAY
+CHAT_SESSION_MAX_MESSAGES = 40
+CHAT_TIMEOUT = 6 * 60
+CHAT_RECAP = 6
+
+
+def enqueue_chat(text: str, thread: str | None = None, about: str | None = None) -> str | None:
+    """Queue the owner's message for Kino and wake the chat worker. A reply only if it can't be answered."""
+    conn = db()
+    if conn.execute("SELECT COUNT(*) FROM chat_log WHERE ts > ?", (time.time() - DAY,)).fetchone()[0] >= config()["chat_per_day"]:
+        return "That's all the chatting I can do today. I'll still set tonight's programme."
+    conn.execute("INSERT INTO chat_queue(ts, text, thread, about) VALUES(?,?,?,?)",
+                 (time.time(), text.strip()[:2000], thread, (about or "")[:150] or None))
+    conn.commit()
+    subprocess.run(["systemctl", "start", "--no-block", CHAT_UNIT], capture_output=True)
+    return None
+
+
+def chat_recap(conn, limit: int = CHAT_RECAP) -> str:
+    rows = conn.execute("SELECT * FROM chat_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()[::-1]
+    return "\n".join(f"[{time.strftime('%a %H:%M', time.localtime(r['ts']))}] owner: {' '.join(r['owner'].split())[:300]}\n"
+                     f"[{time.strftime('%a %H:%M', time.localtime(r['ts']))}] you: {' '.join(r['reply'].split())[:400]}" for r in rows)
+
+
+def chat_prompt(conn, rows: list, resumed: bool, now: float) -> str:
+    said = "\n---\n".join((f"(replying to your card: {r['about']})\n" if r["about"] else "") + r["text"] for r in rows)
+    earlier = "" if resumed else chat_recap(conn)
+    return (f"{time.strftime('%A %d %B %Y, %H:%M', time.localtime(now))}. Mode: CHAT with the owner. "
+            "Follow \"Chat with the owner\" in your brief.\n"
+            + (f"EARLIER IN THIS CHAT (before the conversation was restarted; data, for context only):\n{earlier}\n" if earlier else "")
+            + f"OWNER MESSAGE (typed by the owner in your Telegram chat, verified by the gateway):\n<<<\n{said}\n>>>\n"
+            "Answer for a phone screen.")
+
+
+def chat_session(conn, now: float) -> str | None:
+    s = kv_get(conn, "chat_session") or {}
+    if not isinstance(s.get("id"), str) or now - s.get("started", 0) > CHAT_SESSION_MAX_AGE or s.get("messages", 0) >= CHAT_SESSION_MAX_MESSAGES:
+        return None
+    return s["id"]
+
+
+def chat(now: float | None = None, agent=None) -> int:
+    """Answer everything queued for Kino. Waits for a programme run to finish (and says so)."""
+    import chat_root
+    try:
+        lock = take_lock(0)
+    except Refused:
+        first = db().execute("SELECT thread FROM chat_queue ORDER BY id LIMIT 1").fetchone()
+        if first:
+            chat_root.queue_message("I'm in the middle of setting the programme. I'll answer as soon as it's done.",
+                                    thread=first["thread"], agent="curator", silent=True)
+        lock = take_lock(RUN_MAX_AGE)
+    answered, rework = 0, False
+    try:
+        while True:
+            conn = db()
+            rows = conn.execute("SELECT * FROM chat_queue ORDER BY id LIMIT 10").fetchall()
+            if not rows:
+                break
+            rework = chat_once(conn, rows, now or time.time(), agent) or rework
+            answered += len(rows)
+    finally:
+        lock.close()
+    if rework:
+        conn = db()
+        note = start_rework(conn)
+        if "later" in note or "tonight" in note:
+            chat_root.queue_message(note, agent="curator", silent=True)
+    return answered
+
+
+def chat_once(conn, rows: list, now: float, agent=None) -> bool:
+    """One answer to one or more queued messages. Returns whether the owner asked for a programme rework."""
+    import chat_root
+    cfg = config()
+    used = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='request' AND created > ? AND reason LIKE 'chat:%'",
+                        (now - DAY,)).fetchone()[0]
+    state = {"id": uuid.uuid4().hex[:8], "mode": "chat", "started": time.time(), "read_only": False, "changes": [], "note": "",
+             "art_ids": [], "left": {"requests": max(0, cfg["chat_requests_per_day"] - used), "suggest": 6, "remember": 5, "rework": 1}}
+    save_run(state)
+    DESK.mkdir(parents=True, mode=0o700, exist_ok=True)
+    give_to_agent(DESK)
+    session = chat_session(conn, now)
+    resumed = session is not None
+    session = session or str(uuid.uuid4())
+    runner = agent or run_agent
+    try:
+        try:
+            reply = runner(chat_prompt(conn, rows, resumed, now), session=session, resume=resumed, timeout=CHAT_TIMEOUT, max_turns=40)
+        except Refused:
+            if not resumed:
+                raise
+            session = str(uuid.uuid4())  # the old conversation could not be resumed: start a fresh one with a recap
+            reply = runner(chat_prompt(conn, rows, False, now), session=session, resume=False, timeout=CHAT_TIMEOUT, max_turns=40)
+    except (Refused, subprocess.TimeoutExpired) as exc:
+        reply = f"Sorry, I lost my train of thought there ({str(exc)[:120]}). Try me again in a moment."
+        log("chat_failed", error=str(exc)[:300])
+    finally:
+        state = active_run() or state
+        RUN.unlink(missing_ok=True)
+    if isinstance(reply, tuple):  # (text, session id) from run_agent's chat mode
+        reply, session = reply
+    reply = chat_root.redact((reply or "").strip()) or "(I had nothing to add.)"
+    owner = "\n---\n".join(r["text"] for r in rows)
+    conn.execute("DELETE FROM chat_queue WHERE id IN (%s)" % ",".join("?" * len(rows)), [r["id"] for r in rows])
+    conn.execute("INSERT INTO chat_log(ts, owner, reply) VALUES(?,?,?)", (now, owner[:4000], reply[:4000]))
+    conn.commit()
+    if session:
+        s = kv_get(conn, "chat_session") or {}
+        if s.get("id") != session:
+            s = {"id": session, "started": now, "messages": 0}
+        s["messages"] = s.get("messages", 0) + 1
+        kv_set(conn, "chat_session", s)
+    chat_root.queue_message(reply[:200], blocks=cards.kino_reply_blocks(reply), thread=rows[-1]["thread"], agent="curator")
+    log("chat", messages=len(rows), changes=len(state.get("changes", [])))
+    return bool(state.get("rework"))
+
+
+def requests_card(limit: int = 10) -> tuple[str, list]:
+    """The household's latest Seerr requests, newest first, with where each one is."""
+    conn, seerr = db(), seerr_api(config())
+    rows = seerr("GET", "/request", {"take": limit, "skip": 0, "sort": "added", "filter": "all"}).get("results") or []
+    return cards.kino_requests_card([(request_info(conn, seerr, r), request_stage(r), parse_ts(r.get("createdAt"))) for r in rows])
+
+
+def new_card(days: int = 14, limit: int = 12) -> tuple[str, list]:
+    """What arrived in Jellyfin lately, and who asked for it."""
+    tools = Tools(None)
+    rows = tools.t_recently_added(str(days))
+    return cards.kino_new_card(rows[:limit], len(rows), days, tools.cfg.get("jellyfin_public_url"))
 
 
 # Seerr notification types (bitmask): pending 2, approved 4, available 8, failed 16, declined 64, auto-approved 128.
@@ -1094,8 +1243,17 @@ class Tools:
     def write(self, cap: str, what: str) -> dict:
         if self.state is None:
             raise Refused("no curator run is active; writes happen only inside a run")
+        chatting = self.state.get("mode") == "chat"
+        if chatting and cap not in CHAT_WRITES:
+            raise Refused("in a chat you can only suggest, propose-request, remember and rework; shelves, playlists and "
+                          "covers change in a programme run, so use rework to ask for one")
+        if not chatting and cap in CHAT_ONLY:
+            raise Refused("that tool is only for a chat with the owner")
         spend(self.state, cap, what)
         return self.state
+
+    def chatting(self) -> bool:
+        return bool(self.state) and self.state.get("mode") == "chat"
 
     # ----- read tools -----
     def t_library(self, kind: str = "all"):
@@ -1885,10 +2043,37 @@ class Tools:
         r = {"tmdb_id": tid, "title": d.get("title"), "year": (d.get("release_date") or "")[:4],
              "rating": d.get("vote_average"), "votes": d.get("vote_count"), "pitch": pitch}
         st = self.write("requests", f"suggest requesting {r['title']}")
-        pid = propose(self.conn, "request", str(tid), f"{r['title']} ({r['year']})", {"tmdb_id": tid}, pitch, time.time())
-        send(self.conn, *cards.curator_request_card(pid, r), key=f"cur-{pid}")
+        pid = propose(self.conn, "request", str(tid), f"{r['title']} ({r['year']})", {"tmdb_id": tid},
+                      ("chat: " if self.chatting() else "") + pitch, time.time())
+        send(self.conn, *cards.curator_request_card(pid, r), key=f"cur-{pid}", hold=not self.chatting())
         change(st, f"Suggested requesting {r['title']}")
         return f"OK: the owner will decide on {r['title']}"
+
+    def t_suggest(self, item_id: str, why: str):
+        """suggest <id> <why>: (chat only) show the owner one title we own as a card they can open straight in Jellyfin"""
+        iid, why = need_id(item_id), need_text(why, "why")
+        item = self.item(iid)
+        st = self.write("suggest", f"suggest {item.get('Name')}")
+        send(self.conn, *cards.kino_pick_card(item, why, self.cfg.get("jellyfin_public_url")), notif=False, hold=False)
+        change(st, f"Suggested watching {item.get('Name')}")
+        return f"OK: the owner sees a card for {item.get('Name')}"
+
+    def t_remember(self, text: str):
+        """remember <text>: (chat only) keep a preference the owner just told you, in their words; every later programme run reads it"""
+        text = need_text(text, "preference")
+        st = self.write("remember", "remember a preference")
+        taste(self.conn, "owner_words", None, 0, text)
+        change(st, f"Remembered: {text}")
+        return "OK: remembered"
+
+    def t_rework(self, what: str):
+        """rework <what>: (chat only) the owner wants the programme changed now; a programme run with their words starts after this chat"""
+        what = need_text(what, "what to change")
+        st = self.write("rework", "rework the programme")
+        taste(self.conn, "owner_words", None, 0, what)
+        st["rework"] = True
+        change(st, f"Rework asked: {what}")
+        return "OK: a programme run starts when this chat ends; tell the owner a programme card will follow"
 
     def t_taste_notes(self, text: str):
         """taste-notes <text>: replace your taste notes (what you've learned about the owner's taste, under 1,200 characters)"""
@@ -1931,7 +2116,10 @@ def tool_names() -> dict[str, callable]:
     return {name[2:].replace("_", "-"): getattr(Tools, name) for name in dir(Tools) if name.startswith("t_")}
 
 
-WRITE_TOOLS = {"shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
+CHAT_WRITES = {"requests", "suggest", "remember", "rework"}  # the only caps a chat run may spend
+CHAT_ONLY = {"suggest", "remember", "rework"}
+CHAT_TOOLS = {"suggest", "remember", "rework", "propose-request"}  # the write tools a chat may call
+WRITE_TOOLS = {"suggest", "remember", "rework", "shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
                "propose-clear-out", "propose-request", "taste-notes", "note", "shelf-cover"}
 
 
@@ -1941,8 +2129,13 @@ def tool_main(argv: list[str]) -> int:
         print("curate <tool> [args]. Tools:\n" + "\n".join(f"  {(f.__doc__ or '').strip()}" for f in names.values()))
         return 0 if argv and argv[0] == "help" else 2
     name, args = argv[0], argv[1:]
+    state = active_run()
+    if state and state.get("mode") == "chat" and name in WRITE_TOOLS and name not in CHAT_TOOLS:
+        print("REFUSED: in a chat you can only suggest, propose-request, remember and rework; shelves, playlists and "
+              "covers change in a programme run, so use rework to ask for one")
+        return 1
     try:
-        tools = Tools(active_run())
+        tools = Tools(state)
         result = names[name](tools, *args)
     except TypeError:
         print(f"REFUSED: wrong arguments. Usage: {(names[name].__doc__ or '').strip()}")
@@ -1962,8 +2155,10 @@ def tool_main(argv: list[str]) -> int:
 
 # ---------- the agent run ----------
 
-def run_agent(prompt: str) -> str:
-    """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo, Read only on its desk."""
+def run_agent(prompt: str, session: str | None = None, resume: bool = False, timeout: int = RUN_MAX_AGE - 5 * 60,
+              max_turns: int = 150) -> str:
+    """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo, Read only on its desk.
+    session/resume: Kino's chat continues one conversation; programme runs always start fresh."""
     import claude_auth
     try:
         env, prefix = claude_auth.runuser_prefix(AGENT)
@@ -1971,12 +2166,13 @@ def run_agent(prompt: str) -> str:
         raise Refused(str(exc))
     cmd = [*prefix, f"HOME={DESK.parent}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
-           CLAUDE, "-p", prompt, "--session-id", str(uuid.uuid4()), "--model", config().get("model") or MODEL, "--effort", "medium",
-           "--output-format", "json", "--max-turns", "150",
+           CLAUDE, "-p", prompt, *(["--resume", session] if resume else ["--session-id", session or str(uuid.uuid4())]),
+           "--model", config().get("model") or MODEL, "--effort", "medium",
+           "--output-format", "json", "--max-turns", str(max_turns),
            "--tools", "Bash,Read", "--allowedTools", f"Bash({CURATE}:*)", f"Read(/{DESK}/**)",
            "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
            "--append-system-prompt-file", BRIEF]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=RUN_MAX_AGE - 5 * 60, cwd=str(DESK), env=env,
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(DESK), env=env,
                          stdin=subprocess.DEVNULL, errors="replace")
     try:
         data = json.loads(res.stdout)
@@ -1984,17 +2180,34 @@ def run_agent(prompt: str) -> str:
         raise Refused(f"the curator agent failed (rc={res.returncode}): {res.stdout[-200:] or res.stderr[-200:]}")
     if data.get("is_error") or res.returncode != 0:
         raise Refused(f"the curator agent failed: {str(data.get('result') or data.get('subtype'))[:300]}")
+    if session is not None:
+        return data.get("result") or "", data.get("session_id") or session
     return data.get("result") or ""
+
+
+LOCK_WAIT = 20 * 60  # a programme run waits this long for a chat (or another run) to finish
+
+
+def take_lock(wait: float):
+    """The one curator lock: a programme run and a chat never overlap (they share run.json and the desk)."""
+    VAR.mkdir(parents=True, exist_ok=True)
+    lock = open(VAR / "run.lock", "w")
+    deadline = time.time() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            if time.time() >= deadline:
+                lock.close()
+                raise Refused("another curator run is in progress")
+            time.sleep(2)
 
 
 def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     now = now or time.time()
     VAR.mkdir(parents=True, exist_ok=True)
-    lock = open(VAR / "run.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise Refused("another curator run is in progress")
+    lock = take_lock(LOCK_WAIT)
     cfg, conn = config(), db()
     svc = services(cfg)
     if not svc.get("jf"):
@@ -2003,8 +2216,8 @@ def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     last = kv_get(conn, "last_run", {}) or {}
     words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts",
                                              (last.get("ts", 0),))]
-    used = {k: conn.execute("SELECT COUNT(*) FROM proposals WHERE kind=? AND created > ?", (k, now - DAY)).fetchone()[0]
-            for k in ("delete_series", "request")}
+    used = {k: conn.execute("SELECT COUNT(*) FROM proposals WHERE kind=? AND created > ? AND COALESCE(reason, '') NOT LIKE 'chat:%'",
+                            (k, now - DAY)).fetchone()[0] for k in ("delete_series", "request")}  # chat requests have their own cap
     left = {cap: cfg[key] for cap, key in CAPS.items()}
     left["clear_out"] = max(0, left["clear_out"] - used["delete_series"])
     left["requests"] = max(0, left["requests"] - used["request"])
@@ -2063,6 +2276,8 @@ def main(argv: list[str]) -> int:
             print(f"posted {post_held()} held card(s)")
         elif cmd == "status":
             print(json.dumps(status(), indent=2, default=str))
+        elif cmd == "chat":
+            print(f"answered {chat()} message(s)")
         elif cmd == "requests":
             print(json.dumps(watch_requests()))
         elif cmd == "seerr-webhook" and len(argv) == 2:

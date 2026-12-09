@@ -3,3 +3,4 @@ d /var/spool/home-server-devops-chat 0750 root home-server-devops-chat -
 d /var/spool/home-server-devops-chat/inbox 0700 home-server-devops-chat home-server-devops-chat -
 d /var/spool/home-server-devops-chat/outbox 0700 home-server-devops-chat home-server-devops-chat -
 d /var/spool/home-server-devops-chat/tmp 0700 home-server-devops-chat home-server-devops-chat -
+d /var/spool/home-server-devops-chat/media 0700 home-server-devops-chat home-server-devops-chat -

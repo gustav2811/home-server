@@ -1,0 +1,11 @@
+[Unit]
+Description=Kino: answer what the owner wrote in the curator's Telegram chat
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/curator.py chat
+# A chat waits for a programme run (up to 45 minutes) before it answers.
+TimeoutStartSec=55min
+PrivateTmp=yes
+ProtectHome=yes

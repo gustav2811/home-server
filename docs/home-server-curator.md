@@ -22,9 +22,17 @@ Household request cards are not held; between 22:00 and 07:00 they arrive silent
 The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` and gives it to the editor every night:
 - **Revert** on a cover in the programme card restores what was there before and counts against that Mediux creator.
 - **Replacing a cover yourself** (a new `poster.*` file, or a new image in Jellyfin) is noticed the next night: the curator marks it as yours, never touches it again, and counts it against that creator.
-- **Your words**: write anything in the curator's chat ("less neon, more noir"), or start a message to Marvin with `curator`. It is saved and the programme is reworked straight away (at most 3 extra runs a day; after that, at the next nightly run).
+- **Your words**: talk to Kino in its chat (or start a message to Marvin with `curator`). Kino answers as a conversation. When you tell it something lasting ("no horror for Ron") it remembers it, and when you ask for changes ("less neon, more noir") it starts a programme run with your words (at most 3 extra runs a day; after that, at the next nightly run). A plain "hello" changes nothing.
 - **Keep / Delete / Request / Skip** taps are remembered. A kept series is not suggested again for 6 months.
 - The editor writes short taste notes each night from all of the above.
+
+## Chatting with Kino
+Kino's Telegram chat is a conversation as well as a card feed.
+- **Instant acknowledgement**: the gateway reacts 👀 to your message the moment it arrives, and shows "typing…" until the answer lands (at most 2 minutes). Marvin's chat works the same way.
+- **Ask anything**: "something light for tonight?", "what did Ron ask for?", "why that shelf?". Kino looks things up with its read tools before answering, and never invents a title.
+- **Picks** come as cards with an **▶️ Open in Jellyfin** button (`jellyfin_public_url` in `curator.json`). Films we don't have come as **Request / Skip** cards; only your tap requests them (at most 5 a day from chat, separate from the nightly 2).
+- **Menu**: `/pick` (a film for tonight, answered by Kino), `/requests` (the household's latest Seerr requests and where each is) and `/new` (what arrived lately). `/requests` and `/new` answer instantly, with no AI involved.
+- **How it runs**: `chat_root` queues your words in `curator.db` and starts `home-server-curator-chat.service` (`curator.py chat`, root). It takes the curator lock (a programme run waits for a chat, and a chat waits for a programme run and tells you so), opens a **chat-mode run** and resumes Kino's ongoing Claude session (fresh after 3 days or 40 messages, with a recap of the last exchanges). In chat mode the only writes are `suggest`, `propose-request`, `remember` and `rework`. Every shelf, playlist or cover change is refused until a programme run. At most 40 messages a day.
 
 ## How it is built
 The curator is an **agent loop**, built like Marvin. Rules are enforced in the tool, not by limiting what the agent is shown.

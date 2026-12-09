@@ -12,5 +12,8 @@
   "keep_quiet_days": 180,
   "max_collections": 12,
   "radarr_root": null,
-  "radarr_profile": null
+  "radarr_profile": null,
+  "chat_per_day": 40,
+  "chat_requests_per_day": 5,
+  "jellyfin_public_url": "https://jellyfin.example.org"
 }

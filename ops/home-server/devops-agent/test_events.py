@@ -201,11 +201,10 @@ class Worker(unittest.TestCase):
         call = fake.calls[0]
         self.assertEqual((call["session"], call["resume"], call["run"]["kind"]), ("sess-incident", True, "owner"))
         self.assertIn("OWNER MESSAGE:\n<<<\nwhy?\n>>>", call["prompt"])
-        first = outbox(include_progress=True)[0]
-        self.assertEqual((first["text"], first["thread"]), ("💭 On it…", "1800000000.000001"))  # placeholder in the thread
-        reply = outbox()[0]
-        self.assertEqual((reply["text"], reply["update_key"]), ("It kept crashing on start.", first["key"]))  # becomes the answer
-        self.assertEqual(reply["blocks"][0], {"type": "markdown", "text": "It kept crashing on start."})
+        sent = outbox(include_progress=True)
+        self.assertEqual(len(sent), 1)  # a reply that used no tools comes without a "working on it" card first
+        self.assertEqual((sent[0]["text"], sent[0]["thread"], sent[0]["update_key"]), ("It kept crashing on start.", "1800000000.000001", None))
+        self.assertEqual(sent[0]["blocks"][0], {"type": "markdown", "text": "It kept crashing on start."})
 
     def test_the_chat_is_one_long_conversation(self):
         ev.enqueue("owner", {"text": "hi", "thread": None, "notif": None})
@@ -346,7 +345,10 @@ class Launch(unittest.TestCase):
         self.assertEqual(seen[1][seen[1].index("--resume") + 1], "sess-9")
         self.assertNotIn("--no-session-persistence", seen[0])
         self.assertEqual(seen[0][seen[0].index("--output-format") + 1], "stream-json")
-        self.assertEqual(seen[0][seen[0].index("--allowedTools") + 1:seen[0].index("--allowedTools") + 3], [d.OPS_RULE, d.PROPOSALS_RULE])
+        allowed = seen[0][seen[0].index("--allowedTools") + 1:seen[0].index("--allowedTools") + 7]
+        self.assertEqual(allowed, ["Bash", "Read", "Grep", "Glob", d.PROPOSALS_RULE, d.NOTEBOOK_RULE])  # writes: notebook and proposals only
+        self.assertEqual(seen[0][seen[0].index("--tools") + 1], "Bash,Read,Grep,Glob,Write,Edit")
+        self.assertEqual((seen[0][seen[0].index("--model") + 1], seen[0][seen[0].index("--effort") + 1]), ("claude-opus-5-5", "medium"))
 
     def test_refuses_when_a_stray_key_is_in_the_environment(self):
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test"}), self.assertRaises(SystemExit):

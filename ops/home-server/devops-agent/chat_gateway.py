@@ -35,12 +35,16 @@ API = "https://api.telegram.org"
 
 AGENTS = ("marvin", "curator")
 LONG_POLL = 50                 # seconds getUpdates waits for news
+TYPING_FOR = 120               # show "typing..." for at most this long while an agent works on a message
+TYPING_EVERY = 4               # Telegram shows a chat action for about 5 seconds
+ACK = "👀"                     # reaction on an owner message the moment it reaches an agent
 MAX_MESSAGE_AGE = 600          # ignore owner messages older than 10 minutes (e.g. sent while down)
 INBOUND_PER_MINUTE = 20
 OUTBOX_MAX_AGE = 24 * 3600     # drop undeliverable notifications after a day
 MAX_TEXT = 4096                # Telegram's limit for one message
 MAP_KEEP = 500
 OUTBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
+MEDIA_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.(png|jpg|pdf|csv|txt|md|html|json|log)$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 MSG_ID = re.compile(r"^[0-9]{1,12}$")
 MSG_REF = re.compile(r"^(marvin|curator):[0-9]{1,12}$")
@@ -54,18 +58,20 @@ NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
 CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert|approve|decline)_([0-9]{1,9})$")
 CALLBACK = re.compile(r"^(\??)([a-z_0-9]{1,40})(?:\|([a-z0-9:]{1,20}))?$")  # "?" = ask to confirm first
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home", "notebook", "enrolfaceid"}
 SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOASTS = {"feedback_up": "Thanks! Noted 👍", "feedback_down": "Thanks for telling me. I'll take that into account 👎"}
 
 # A message must be exactly the command (a leading "/" is fine), so free text such as
 # "stop restarting immich" is never mistaken for "stop".
-HELP = ("Hi, I'm Marvin, your house steward. This chat is our one long conversation: anything you write comes to me and "
-        "I remember it. Swipe to reply to one of my notifications to ask about that incident.\n\n"
+HELP = ("Hi, I'm Marvin, the engineer who runs your server. This chat is our one long conversation: anything you write comes "
+        "to me, and I keep a notebook of what I learn and do. Swipe to reply to one of my notifications to ask about that incident.\n\n"
         "Commands (answered straight away, no AI involved):\n"
         "/status  short server status\n"
         "/home  the dashboard (pinned at the top)\n"
+        "/notebook  what I keep in my notebook (my long-term memory)\n"
+        "/enrolfaceid  set up Face ID in Telegram for approving root (once per phone)\n"
         "/details [id]  full report for a notification (or reply 'details' to it)\n"
         "/stop  kill a running agent session\n"
         "/pause  kill switch: stage 1, alert dispatch off, queued events cancelled\n"
@@ -76,15 +82,24 @@ HELP = ("Hi, I'm Marvin, your house steward. This chat is our one long conversat
         "/deny  refuse the pending root request\n"
         "/revoke  end root access now and stop running root commands\n"
         "/help  this list")
-CURATOR_HELP = ("Hi, I'm the curator. I programme the Jellyfin shelves every night and post what I changed here. "
-                "Tell me in plain words what you'd like different (\"less neon, more film noir\", \"no kids films in Ron's picks\") "
-                "and I'll rework tonight's programme. Use the buttons on my cards to delete, keep, request or revert.")
+CURATOR_HELP = ("Hi, I'm Kino, the house curator. I programme the Jellyfin shelves every night and post what I changed here.\n\n"
+                "Talk to me like a friend at the video shop: \"something light for tonight\", \"what did Ron ask for?\", "
+                "\"more film noir on the shelves\". I'll answer, suggest titles you can open straight in Jellyfin, and "
+                "rework the programme when you ask for changes.\n\n"
+                "/pick  a film for tonight\n"
+                "/requests  what the household asked for, and where each one is\n"
+                "/new  what arrived lately\n"
+                "/help  this list\n\n"
+                "Household requests show up here as cards; the ones that wait for you have Approve and Decline.")
 COMMANDS = {
-    "marvin": [("status", "short server status"), ("home", "dashboard"), ("details", "last notification in full"),
+    "marvin": [("status", "short server status"), ("home", "dashboard"), ("notebook", "what I remember"),
+               ("details", "last notification in full"),
                ("snooze", "only problems for 1h"), ("unsnooze", "back to normal"), ("stop", "kill the running session"),
                ("pause", "kill switch"), ("resume", "alerts back on"), ("deny", "refuse the root request"),
-               ("revoke", "end root access now"), ("forget", "clear owner notes"), ("help", "what I can do")],
-    "curator": [("help", "what the curator does")],
+               ("revoke", "end root access now"), ("enrolfaceid", "set up Face ID for root approvals"),
+               ("forget", "clear owner notes"), ("help", "what I can do")],
+    "curator": [("pick", "a film for tonight"), ("requests", "what the household asked for"), ("new", "what arrived lately"),
+                ("help", "what I can do")],
 }
 
 
@@ -101,6 +116,10 @@ def interpret(text: str, reply_notif: str | None, agent: str = "marvin") -> tupl
     if agent == "curator":
         if not words or (len(words) == 1 and head in ("help", "start", "commands")):
             return ("reply", CURATOR_HELP, "")
+        if len(words) == 1 and head in ("requests", "new"):
+            return ("inbox", f"kino_{head}", "")
+        if len(words) == 1 and head == "pick":
+            return ("inbox", "message", "Pick something for me to watch tonight.")
         return ("inbox", "message", text.strip()[:2000])
     if not words:
         return ("reply", HELP, "")
@@ -205,6 +224,8 @@ def text_of(obj) -> str:
 def button(b: dict, out: Rendered) -> dict | None:
     label = (b.get("text") or {}).get("text") or "?"
     url = b.get("url")
+    if isinstance(b.get("web_app"), str):  # a Mini App inside Telegram (private chats only, https only)
+        return {"text": label[:64], "web_app": {"url": b["web_app"]}} if b["web_app"].startswith("https://") else None
     if isinstance(url, str):
         return {"text": label[:64], "url": url} if url.startswith("https://") else None
     action = str(b.get("action_id") or "")
@@ -313,6 +334,32 @@ class Telegram:
             raise TelegramError(method, str(data.get("description") or data.get("error_code")))
         return data.get("result")
 
+    def upload(self, method: str, field: str, filename: str, content: bytes, http_timeout: float = 60, **params):
+        """sendPhoto / sendDocument: multipart upload of one file (Telegram can't fetch from our private server)."""
+        boundary = "----hsd" + os.urandom(12).hex()
+        parts = []
+        for k, v in params.items():
+            value = json.dumps(v) if isinstance(v, (dict, list)) else str(v)
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{value}\r\n'.encode())
+        safe = re.sub(r'[^A-Za-z0-9._-]', "_", filename)[:80]
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{safe}"\r\n'
+                     f"Content-Type: application/octet-stream\r\n\r\n".encode() + content + b"\r\n")
+        body = b"".join(parts) + f"--{boundary}--\r\n".encode()
+        req = Request(f"{self._base}/{method}", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with self._opener.open(req, timeout=http_timeout) as resp:
+                data = json.loads(resp.read(1_000_000))
+        except HTTPError as exc:  # never include the URL: it contains the token
+            try:
+                data = json.loads(exc.read(100_000))
+            except Exception:
+                raise TelegramError(method, f"HTTP {exc.code}") from None
+        except Exception as exc:
+            raise TelegramError(method, type(exc).__name__) from None
+        if not data.get("ok"):
+            raise TelegramError(method, str(data.get("description") or data.get("error_code")))
+        return data.get("result")
+
 
 def write_inbox(cmd: str, arg: str, thread: str | None, notif: str | None = None, agent: str = "marvin") -> None:
     name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"  # ns: strict send order
@@ -338,6 +385,7 @@ class Gateway:
             if stale:
                 self._save(name, table)
         self.prompts: list[str] = []                       # "agent:message_id" of open "Are you sure?" questions
+        self.typing: dict[str, float] = {}                 # agent -> show "typing..." until this time
         self.rate = RateLimit(INBOUND_PER_MINUTE)
 
     def bot(self, agent: str) -> tuple[str, Telegram]:
@@ -384,6 +432,8 @@ class Gateway:
                 return mid
             except TelegramError as exc:
                 log(f"edit failed ({exc}); sending a new message instead")
+        with self.lock:
+            self.typing.pop(agent, None)  # the agent has spoken: "typing..." ends
         params = {"chat_id": self.owner, "text": content, "link_preview_options": {"is_disabled": True},
                   "disable_notification": bool(silent), "reply_markup": markup}
         if mode:
@@ -467,6 +517,10 @@ class Gateway:
                     log(f"dashboard not updated: {exc}")
                 path.unlink(missing_ok=True)
                 continue
+            if item.get("type") in ("photo", "document"):
+                self.send_media(agent, item)  # raises -> retry
+                path.unlink(missing_ok=True)
+                continue
             notif = item.get("notif") if isinstance(item.get("notif"), str) and NOTIF_ID.fullmatch(item["notif"]) else None
             thread = str(item["thread"]) if isinstance(item.get("thread"), (str, int)) and MSG_ID.fullmatch(str(item["thread"])) else None
             reply_to = item.get("reply_to_notif")
@@ -481,6 +535,25 @@ class Gateway:
             self.send(agent, str(item.get("text", "")), thread=thread, notif=notif, blocks=blocks, key=key,
                       update_key=update_key, silent=silent)  # raises -> retry
             path.unlink(missing_ok=True)
+
+    def send_media(self, agent: str, item: dict) -> None:
+        """A chart or file an agent made: the root side put it in spool/media; send it, then delete it."""
+        name = str(item.get("media") or "")
+        file = SPOOL / "media" / name
+        if not MEDIA_NAME.fullmatch(name) or file.is_symlink() or not file.is_file():
+            log(f"{agent}: media item without a valid file dropped")
+            return
+        content = file.read_bytes()
+        caption = str(item.get("text") or "")[:1000]
+        _, bot = self.bot(agent)
+        with self.lock:
+            self.typing.pop(agent, None)
+        if item["type"] == "photo":
+            bot.upload("sendPhoto", "photo", name, content, chat_id=self.owner, caption=caption)
+        else:
+            filename = str(item.get("filename") or name)
+            bot.upload("sendDocument", "document", filename, content, chat_id=self.owner, caption=caption)
+        file.unlink(missing_ok=True)
 
     # ---------- receiving ----------
 
@@ -499,8 +572,47 @@ class Gateway:
         kind, a, b = interpret(text, reply_notif, agent)
         if kind == "inbox":
             write_inbox(a, b, thread, reply_notif, agent)
+            if a == "message":  # an agent will think about it: say so at once, and keep "typing..." up until it answers
+                self.acknowledge(agent, msg.get("message_id"))
+            self.start_typing(agent, now)
         else:
             self.send(agent, a, thread=thread, silent=True)
+
+    def acknowledge(self, agent: str, mid) -> None:
+        if not isinstance(mid, int):
+            return
+        _, bot = self.bot(agent)
+        try:
+            bot.call("setMessageReaction", chat_id=self.owner, message_id=mid, reaction=[{"type": "emoji", "emoji": ACK}])
+        except TelegramError as exc:
+            log(f"{agent}: reaction not set: {exc}")
+
+    def start_typing(self, agent: str, now: float | None = None) -> None:
+        agent = self.bot(agent)[0]
+        with self.lock:
+            self.typing[agent] = (now or time.time()) + TYPING_FOR
+        self.typing_tick(now)
+
+    def typing_tick(self, now: float | None = None) -> None:
+        """Send "typing..." to every chat whose agent is still working on the owner's message."""
+        now = now or time.time()
+        with self.lock:
+            due = [a for a, until in self.typing.items() if until > now]
+            for a in [a for a, until in self.typing.items() if until <= now]:
+                del self.typing[a]
+        for agent in due:
+            try:
+                self.bots[agent].call("sendChatAction", chat_id=self.owner, action="typing")
+            except TelegramError as exc:
+                log(f"{agent}: typing not shown: {exc}")
+
+    def typing_forever(self) -> None:
+        while True:
+            time.sleep(TYPING_EVERY)
+            try:
+                self.typing_tick()
+            except Exception as exc:
+                log(f"typing loop: {exc}")
 
     def handle_callback(self, agent: str, cq: dict) -> None:
         if (cq.get("from") or {}).get("id") != self.owner:
@@ -672,6 +784,7 @@ def main(argv: list[str]) -> int:
         gw = Gateway(bots, owner, host)
         gw.set_commands()
         threading.Thread(target=gw.outbox_forever, daemon=True).start()
+        threading.Thread(target=gw.typing_forever, daemon=True).start()
         for agent in list(bots)[1:]:
             threading.Thread(target=gw.poll_forever, args=(agent,), daemon=True).start()
         gw.poll_forever(next(iter(bots)))

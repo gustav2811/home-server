@@ -11,3 +11,5 @@ TimeoutStartSec=150min
 # No NoNewPrivileges: the agent's own sudo (restricted to the ops wrapper) must keep working.
 PrivateTmp=yes
 ProtectHome=yes
+# World-readable secret files are hidden from the agent's shell (and from root it is granted):
+# install-chat.sh writes them to home-server-devops-worker.service.d/secrets.conf as InaccessiblePaths.
