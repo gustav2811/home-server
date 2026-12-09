@@ -27,8 +27,10 @@ def md(text: str, limit: int = 2900) -> dict:
 
 
 def button(text: str, action_id: str, value: str | None = None, style: str | None = None, url: str | None = None,
-           confirm: dict | None = None) -> dict:
+           confirm: dict | None = None, web_app: str | None = None) -> dict:
     b = {"type": "button", "text": plain(text, 75), "action_id": action_id}
+    if web_app:
+        b["web_app"] = web_app
     if confirm:
         b["confirm"] = confirm
     if value:
@@ -78,15 +80,23 @@ def weekly_card(text: str, nid: str | None) -> tuple[str, list]:
                                 context(f"#{nid}" if nid else "", clock(), "weekly review")]
 
 
-def root_request_card(command: str, why: str, url: str, expires: float, nid: str | None) -> tuple[str, list]:
-    title = "🔐 May I use root?"
+def root_request_card(command: str, why: str, url: str, expires: float, nid: str | None, telegram: bool = False) -> tuple[str, list]:
+    """telegram: Face ID in Telegram is enrolled, so Approve opens the Mini App and stays in Telegram."""
+    task = command[len("TASK: "):] if command.startswith("TASK: ") else None
+    title = "🔐 Root for a task?" if task else "🔐 May I use root?"
+    body = [{"type": "section", "text": md(task)}] if task else [
+        {"type": "section", "text": md(f"*Why:* {why or 'No reason given.'}")},
+        {"type": "section", "text": md(code(command))}]
     blocks = [
         {"type": "header", "text": plain(title)},
-        {"type": "section", "text": md(f"*Why:* {why or 'No reason given.'}")},
-        {"type": "section", "text": md(code(command))},
-        {"type": "actions", "elements": [button("Approve with Face ID", "approve_link", None, "primary", url),
-                                         button("Deny", "deny", nid or "none", "danger")]},
+        *body,
+        {"type": "actions", "elements": (
+            [button("Approve with Face ID", "approve_tg", None, "primary", web_app=url.replace("/approve/", "/tg/approve/", 1)),
+             button("Deny", "deny", nid or "none", "danger"), button("Passkey in Safari", "approve_link", None, None, url)]
+            if telegram else
+            [button("Approve with Face ID", "approve_link", None, "primary", url), button("Deny", "deny", nid or "none", "danger")])},
         context(f"#{nid}" if nid else "", f"expires {clock(expires)}", "no Tailscale? reply `approve 123456` with your code",
+                "root lasts for this task, at most 30 minutes; you see every command" if task else
                 "root lasts for this run only, at most 30 minutes"),
     ]
     return f"{title} {why or command}"[:200], blocks
@@ -316,3 +326,98 @@ def seerr_request_card(info: dict, stage: str, pid: int | None = None) -> tuple[
         blocks.append({"type": "actions", "elements": [button("Approve", f"cur_approve_{pid}", str(pid), "primary"),
                                                        button("Decline", f"cur_decline_{pid}", str(pid))]})
     return f"{title}. {words}"[:200], blocks
+
+
+# ---------- Kino's chat ----------
+
+KINO = "Kino"
+
+
+def jellyfin_link(base: str | None, item_id: str) -> str | None:
+    """Open a title in Jellyfin's web app (on a phone, the browser or the installed app takes it). https only."""
+    if not base or not str(base).startswith("https://"):
+        return None
+    return f"{str(base).rstrip('/')}/web/#/details?id={item_id}"
+
+
+def runtime(ticks) -> str:
+    minutes = int((ticks or 0) / 600_000_000)
+    return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else (f"{minutes}m" if minutes else "")
+
+
+def kino_reply_blocks(text: str) -> list:
+    """Kino's answer: its own words (Markdown), nothing else."""
+    return [{"type": "markdown", "text": (text or "…")[:3800]}]
+
+
+def kino_pick_card(item: dict, why: str, base: str | None) -> tuple[str, list]:
+    title = item.get("Name") or "?"
+    year = item.get("ProductionYear")
+    head = f"🍿 *{title}*" + (f" ({year})" if year else "")
+    rating = item.get("CommunityRating")
+    facts = ["series" if item.get("Type") == "Series" else runtime(item.get("RunTimeTicks")),
+             ", ".join((item.get("Genres") or [])[:3]), f"★ {rating:.1f}" if isinstance(rating, (int, float)) else ""]
+    blocks = [{"type": "section", "text": md(f"{head}\n{why}")}, context(*facts)]
+    url = jellyfin_link(base, item.get("Id", ""))
+    if url:
+        blocks.append({"type": "actions", "elements": [button("▶️ Open in Jellyfin", "open", url=url)]})
+    return f"🍿 {title}: {why}"[:200], blocks
+
+
+def ago(ts: float | None, now: float | None = None) -> str:
+    if not ts:
+        return ""
+    s = (now or time.time()) - ts
+    if s < 3600:
+        return f"{max(1, int(s // 60))} min ago"
+    if s < 86400:
+        return f"{int(s // 3600)} h ago"
+    days = int(s // 86400)
+    return "yesterday" if days == 1 else f"{days} days ago"
+
+
+def kino_requests_card(rows: list[tuple[dict, str, float]], now: float | None = None) -> tuple[str, list]:
+    """/requests: (info, stage, created) newest first."""
+    if not rows:
+        return "No requests yet.", [{"type": "section", "text": md("🎟️ *Requests*\nNobody has asked for anything yet.")}]
+    lines = []
+    for info, stage, created in rows:
+        emoji = STAGE.get(stage, ("🎟️", ""))[0]
+        what = info.get("title") or "?"
+        if info.get("year"):
+            what += f" ({info['year']})"
+        word = {"pending": "waiting for you", "approved": "on its way", "partial": "partly in", "available": "in Jellyfin",
+                "declined": "declined", "failed": "failed"}.get(stage, stage)
+        lines.append(f"{emoji} *{what}*: {word} · {info.get('by') or '?'}, {ago(created, now)}")
+    waiting = sum(1 for _, st, _ in rows if st == "pending")
+    blocks = [{"type": "section", "text": md("🎟️ *Latest requests*\n" + "\n".join(lines))},
+              context(f"{waiting} waiting for you" if waiting else "nothing waiting for you", "newest first")]
+    return f"🎟️ Latest requests ({len(rows)})", blocks
+
+
+def kino_new_card(rows: list[dict], total: int, days: int, base: str | None) -> tuple[str, list]:
+    """/new: what arrived lately, newest first; the first few get an Open button."""
+    if not rows:
+        return f"Nothing new in the last {days} days.", [{"type": "section", "text": md(f"🆕 Nothing new in the last {days} days.")}]
+    lines = []
+    for r in rows:
+        kind = "series" if r.get("type") == "Series" else "film"
+        who = f" · asked by {r['asked_by']}" if r.get("asked_by") else ""
+        lines.append(f"• *{r.get('title')}* ({kind}, {time.strftime('%d %b', time.strptime(r['added'], '%Y-%m-%d')) if r.get('added') else '?'}){who}")
+    blocks = [{"type": "section", "text": md(f"🆕 *New in the last {days} days*\n" + "\n".join(lines))}]
+    links = [button(f"▶️ {r.get('title')}"[:40], f"open_{i}", url=jellyfin_link(base, r["id"])) for i, r in enumerate(rows[:3])
+             if jellyfin_link(base, r.get("id", ""))]
+    if links:
+        blocks.append({"type": "actions", "elements": links})
+    if total > len(rows):
+        blocks.append(context(f"and {total - len(rows)} more"))
+    return f"🆕 {total} new title(s) in the last {days} days", blocks
+
+
+def faceid_enrol_card(url: str) -> tuple[str, list]:
+    return "🔐 Set up Face ID in Telegram", [
+        {"type": "section", "text": md("🔐 *Face ID for root approvals*\nTap below on the phone you approve from. Telegram asks for Face ID "
+                                          "and keeps a key on that phone; after that, root requests are approved here without leaving Telegram.")},
+        {"type": "actions", "elements": [button("Set up Face ID", "enrol_tg", None, "primary", web_app=url)]},
+        context("open within 10 minutes", "Tailscale must be on"),
+    ]

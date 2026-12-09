@@ -1,1 +1,4 @@
 u home-server-devops - "Home server devops agent" /var/lib/home-server-devops-agent /usr/sbin/nologin
+# Read-only views a senior engineer needs: every journal, and /var/log.
+m home-server-devops systemd-journal
+m home-server-devops adm

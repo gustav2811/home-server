@@ -43,7 +43,8 @@ REQUEST_TTL = 15 * 60
 GRANT_TTL = 30 * 60
 ENROL_TTL = 10 * 60
 TOTP_STEP, TOTP_DIGITS, TOTP_MAX_FAILS, TOTP_FAIL_WINDOW = 30, 6, 5, 15 * 60
-EXEC_PATTERN = re.compile(r"^\s*sudo\s+-n\s+/opt/home-server-devops/bin/ops\s+exec\b")
+EXEC_PATTERN = re.compile(r"^\s*sudo\s+-n\s+/opt/home-server-devops/bin/ops\s+(exec|elevate)\b")
+TASK_PREFIX = "TASK: "  # an `ops elevate` request: the owner approves a goal and plan, not one command
 TOKEN = re.compile(r"^[A-Za-z0-9_-]{32}$")
 SESSION = re.compile(r"^[0-9a-f-]{36}$")
 MAX_DECISION_BYTES = 16384
@@ -82,6 +83,18 @@ def is_exec_request(deferred: dict | None) -> bool:
     return bool(deferred) and deferred.get("name") == "Bash" and bool(EXEC_PATTERN.match(str((deferred.get("input") or {}).get("command", ""))))
 
 
+def task_of(command: str) -> str | None:
+    """The goal-and-plan text of `sudo -n .../ops elevate '<task>'`, else None."""
+    import shlex
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if len(words) == 5 and words[:3] == ["sudo", "-n", "/opt/home-server-devops/bin/ops"] and words[3] == "elevate":
+        return words[4][:1500]
+    return None
+
+
 def write_public(path: Path, data: dict, owner: str | None = None, mode: int = 0o644) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(json.dumps(data))
@@ -100,6 +113,9 @@ def create_approval(session: str, deferred: dict, origin: dict, now: float | Non
     token, challenge = secrets.token_urlsafe(24), b64u(secrets.token_bytes(32))
     inp = deferred.get("input") or {}
     command, description = str(inp.get("command", ""))[:2000], str(inp.get("description", ""))[:300]
+    task = task_of(command)
+    if task is not None:
+        command = TASK_PREFIX + task
     with devops_events.opened() as c:
         c.executescript(SCHEMA)
         c.execute("UPDATE approvals SET status='superseded' WHERE session=? AND status='pending'", (session,))
@@ -411,6 +427,8 @@ def apply_decision(d: dict, now: float | None = None) -> str:
     cfg = config()
     if cfg.get("tailscale_login") and d.get("tailscale_login") != cfg["tailscale_login"]:
         raise Refused("request did not come from the owner's tailnet login")
+    if d.get("kind") in ("tg-enrol", "tg-approve"):
+        return apply_telegram(d, now)
     if d.get("kind") == "enrol":
         try:
             enrol = json.loads((devops_events.VAR / "passkey-enrol.json").read_text())
@@ -448,11 +466,101 @@ def drain_decisions() -> list[str]:
             result = apply_decision(d)
         except (Refused, KeyError, ValueError, TypeError, OSError) as exc:
             result = f"refused: {exc}"
-        queue_message({"approved": "Root approved with your passkey for 30 minutes (this run only). Every command will show here; send revoke to end it.",
+        queue_message({"approved": "Root approved for 30 minutes (this run only). Every command will show here; send revoke to end it.",
+                       "registered Face ID in Telegram": "Face ID in Telegram is set up. Root requests now have an Approve with Face ID button that stays in Telegram.",
                        "denied": "Root request denied. The agent will report without it."}.get(result, f"Elevation page: {result}"))
         audit("elevation-decision", kind=d.get("kind"), result=result)
         out.append(result)
     return out
+
+
+# ---------- Face ID inside Telegram (a Mini App with Telegram's biometric store) ----------
+# Enrolment: the owner opens the Mini App from Marvin's chat; Telegram asks for Face ID and keeps a random
+# secret the page made in its biometric store (per device and bot); root stores only its SHA-256.
+# Approval: Face ID releases the secret; root checks Telegram's signature on the Mini App's init data
+# (HMAC with Marvin's bot token, owner's user id, at most 2 minutes old) and the secret's hash. The web
+# process relays both and verifies nothing, as with passkeys.
+
+TG_FACEID = ETC / "telegram-faceid.json"
+TG_ENROL = devops_events.VAR / "telegram-enrol.json"
+TG_BOT_TOKEN = ETC / "telegram-marvin-token"
+CHAT_CONFIG = ETC / "chat.json"
+TG_MAX_AGE = 120
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+SECRET_B64 = re.compile(r"^[A-Za-z0-9_-]{43}$")  # 32 random bytes, base64url without padding
+
+
+def verify_init_data(init_data: str, now: float | None = None) -> dict:
+    """Telegram Mini App init data: the signature (bot token HMAC), freshness, and that it is the owner."""
+    from urllib.parse import parse_qsl
+    now = now or time.time()
+    if not isinstance(init_data, str) or not 10 < len(init_data) < 4096:
+        raise Refused("no Telegram data")
+    fields = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+    given = fields.pop("hash", "")
+    check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    token = "".join(TG_BOT_TOKEN.read_text().split())
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), given):
+        raise Refused("Telegram's signature does not match")
+    try:
+        auth = int(fields.get("auth_date", "0"))
+        user = json.loads(fields.get("user", "{}"))
+        owner = json.loads(CHAT_CONFIG.read_text())["owner_user_id"]
+    except (ValueError, KeyError, OSError):
+        raise Refused("Telegram data incomplete") from None
+    if not -60 < now - auth <= TG_MAX_AGE:
+        raise Refused("Telegram data too old; open the button again")
+    if user.get("id") != owner:
+        raise Refused("not the owner's Telegram account")
+    return user
+
+
+def telegram_enrolled() -> bool:
+    try:
+        return bool(HEX64.fullmatch(json.loads(TG_FACEID.read_text()).get("hash", "")))
+    except (OSError, ValueError):
+        return False
+
+
+def telegram_enrol() -> str:
+    """Open a 10-minute window to register Face ID in Telegram; returns the Mini App URL for the chat button."""
+    cfg = config()
+    token = secrets.token_urlsafe(24)
+    write_public(TG_ENROL, {"token": token, "expires": time.time() + ENROL_TTL}, mode=0o600)
+    write_public(SPOOL / "pending" / f"{token}.json", {"kind": "tg-enrol", "expires": time.time() + ENROL_TTL}, owner=WEB_USER, mode=0o640)
+    return f"{cfg['base_url']}/tg/enrol/{token}"
+
+
+def apply_telegram(d: dict, now: float) -> str:
+    resp = d.get("response") if isinstance(d.get("response"), dict) else {}
+    verify_init_data(str(resp.get("init_data", "")), now)
+    if d["kind"] == "tg-enrol":
+        try:
+            enrol = json.loads(TG_ENROL.read_text())
+        except (OSError, ValueError):
+            raise Refused("no Face ID enrolment is open") from None
+        if d["token"] != enrol.get("token") or now > enrol.get("expires", 0):
+            raise Refused("Face ID enrolment window closed")
+        digest = str(resp.get("secret_hash", ""))
+        if not HEX64.fullmatch(digest):
+            raise Refused("malformed enrolment")
+        TG_ENROL.unlink(missing_ok=True)
+        unpublish(d["token"])
+        write_public(TG_FACEID, {"hash": digest, "enrolled": now}, mode=0o600)
+        return "registered Face ID in Telegram"
+    row = get_approval(d["token"])
+    if row is None:
+        raise Refused("unknown request")
+    secret = str(resp.get("secret", ""))
+    try:
+        stored = json.loads(TG_FACEID.read_text())["hash"]
+    except (OSError, ValueError, KeyError):
+        raise Refused("Face ID in Telegram is not enrolled; send /enrolfaceid to Marvin") from None
+    if not SECRET_B64.fullmatch(secret) or not hmac.compare_digest(hashlib.sha256(secret.encode()).hexdigest(), stored):
+        raise Refused("Face ID secret does not match this phone's enrolment")
+    decide(d["token"], True, "telegram face id", now)
+    return "approved"
 
 
 # ---------- enrolment (run by the owner over SSH) ----------
@@ -485,6 +593,8 @@ def main(argv: list[str]) -> int:
             drain_decisions()
         elif cmd == "passkey-enrol":
             print("Open this on your phone (Tailscale on) within 10 minutes and follow the prompt:\n" + passkey_enrol())
+        elif cmd == "telegram-enrol":
+            print("Open this from Telegram within 10 minutes (better: send /enrolfaceid to Marvin):\n" + telegram_enrol())
         elif cmd == "totp-enrol":
             uri = totp_enrol(force="--force" in argv)
             print("Add this to your authenticator app (scan with `qrencode -t ansiutf8` or enter the secret by hand).\n"
@@ -498,7 +608,8 @@ def main(argv: list[str]) -> int:
                 for r in c.execute("SELECT id, session, status, method, command FROM approvals ORDER BY created DESC LIMIT 10"):
                     print(f"{r['id'][:6]}… {r['status']:10} {r['method'] or '':18} {r['command'][:80]}")
             print("grants:", [p.name for p in GRANTS.glob("*.json")] if GRANTS.exists() else [])
-            print("passkeys:", [k.get("label") for k in load_passkeys()], "| totp:", TOTP_SECRET.exists())
+            print("passkeys:", [k.get("label") for k in load_passkeys()], "| totp:", TOTP_SECRET.exists(),
+                  "| telegram face id:", telegram_enrolled())
         else:
             print(__doc__, file=sys.stderr)
             return 2

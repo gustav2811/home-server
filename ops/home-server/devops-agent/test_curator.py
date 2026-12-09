@@ -587,18 +587,19 @@ class Chat(unittest.TestCase):
         with patch.object(c, "decide", side_effect=c.Refused("Sonarr is not reachable")):
             self.assertIn("Nothing changed", cr.cmd_curator("delete:12"))
 
-    def test_owner_words_reach_the_curator(self):
+    def test_owner_words_reach_kino_without_rerunning(self):
         nid = cr.register_notification(None, title="🎬 Tonight's programme", kind="curator")
         with patch.object(c.subprocess, "run") as run:
-            reply = cr.enqueue_message("less neon please, more film noir", None, nid)
-            self.assertIn("reworking", reply)
-            run.assert_called_once()
-            cr.enqueue_message("curator: no kids films in Ron's picks", None, None)
-        self.assertEqual(c.taste_profile(c.db())["owner_words"][-1], "less neon please, more film noir")
-        with patch.object(c.subprocess, "run"), patch.object(cr.devops_events, "enqueue") as enq:
-            cr.enqueue_message("pause", None, None, "curator")  # anything typed in the curator's own chat is for the curator
-            enq.assert_not_called()
-        self.assertIn("pause", c.taste_profile(c.db())["owner_words"])
+            self.assertIsNone(cr.enqueue_message("Hello", None, None, "curator"))  # a chat, not a programme change
+            self.assertIsNone(cr.enqueue_message("less neon please", "55", nid))  # a reply to a Kino card, in Marvin's chat
+            self.assertIsNone(cr.enqueue_message("curator: no kids films in Ron's picks", None, None))
+        units = [call.args[0] for call in run.call_args_list]
+        self.assertTrue(all(u[:3] == ["systemctl", "start", "--no-block"] and u[3] == c.CHAT_UNIT for u in units), units)
+        rows = [dict(r) for r in c.db().execute("SELECT text, thread, about FROM chat_queue ORDER BY id")]
+        self.assertEqual(rows, [{"text": "Hello", "thread": None, "about": None},
+                                {"text": "less neon please", "thread": "55", "about": "🎬 Tonight's programme"},
+                                {"text": "curator: no kids films in Ron's picks", "thread": None, "about": None}])
+        self.assertEqual(c.taste_profile(c.db())["owner_words"], [])  # nothing is "feedback" until Kino decides it is
         with patch.object(cr.devops_events, "enqueue") as enq, patch.object(cr, "run"):
             cr.enqueue_message("is sonarr ok?", None, None)  # everything else still goes to Marvin
             enq.assert_called_once()

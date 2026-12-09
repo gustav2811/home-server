@@ -95,6 +95,15 @@ def recover_stale(now: float | None = None) -> list[sqlite3.Row]:
         return failed
 
 
+def take_running(now: float | None = None) -> list[sqlite3.Row]:
+    """Mark events left 'running' by an interrupted run as done (interrupted); the follow-up takes over."""
+    now = now or time.time()
+    with opened() as db:
+        rows = db.execute("SELECT * FROM events WHERE status='running'").fetchall()
+        db.execute("UPDATE events SET status='done', updated=?, result='INTERRUPTED' WHERE status='running'", (now,))
+        return rows
+
+
 def claim_next(now: float | None = None) -> list[sqlite3.Row]:
     """Claim the oldest pending event. Owner messages for the same conversation are batched
     into one run, so several quick messages get one answer. Returns [] when the inbox is empty."""

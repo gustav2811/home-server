@@ -47,9 +47,9 @@ INBOX_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.json$")
 NOTIF_ID = re.compile(r"^[0-9a-f]{4}$")
 THREAD_ID = re.compile(r"^[0-9]{1,12}$")  # a Telegram message ID the answer replies to
 AGENTS = ("marvin", "curator")
-CURATOR_CHAT_COMMANDS = {"message", "curator"}  # all the curator's chat can ask for
+CURATOR_CHAT_COMMANDS = {"message", "curator", "kino_requests", "kino_new"}  # all the curator's chat can ask for
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
-            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator"}
+            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator", "kino_requests", "kino_new", "notebook", "enrolfaceid"}
 CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert|approve|decline):[0-9]{1,9}$")
 CURATOR_WORDS = ("curator", "curate")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
@@ -119,7 +119,7 @@ def set_session(nid: str, session: str) -> None:
 def queue_message(text: str, notif: str | None = None, silent: bool = False, thread: str | None = None,
                   reply_to_notif: str | None = None, blocks: list | None = None, key: str | None = None,
                   update_key: str | None = None, item_type: str = "message", view: dict | None = None,
-                  agent: str = "marvin", fresh: bool = False) -> None:
+                  agent: str = "marvin", fresh: bool = False, media: str | None = None, filename: str | None = None) -> None:
     """Hand a message to the gateway. The file is owned by the gateway user so it can delete it.
     blocks: card (text stays the push/fallback text). key: remember this message so a later item with
     update_key edits it in place. item_type "home" updates Marvin's pinned dashboard with `view`
@@ -136,10 +136,34 @@ def queue_message(text: str, notif: str | None = None, silent: bool = False, thr
         os.write(fd, json.dumps({"v": 2, "type": item_type, "text": text, "notif": notif, "silent": silent, "thread": thread,
                                  "reply_to_notif": reply_to_notif, "blocks": blocks, "key": key, "update_key": update_key,
                                  "view": view, "fresh": bool(fresh), "agent": agent if agent in AGENTS else "marvin",
+                                 "media": media, "filename": filename,
                                  "ts": int(time.time())}).encode())
     finally:
         os.close(fd)
     os.replace(tmp, outbox / name)
+
+
+MEDIA_NAME = re.compile(r"^[0-9]{10,}-[0-9a-f]{8}\.(png|jpg|pdf|csv|txt|md|html|json|log)$")
+
+
+def store_media(data: bytes, ext: str) -> str:
+    """Put an image or file where only the gateway can pick it up (spool/media, owned by the gateway user)."""
+    name = f"{time.time_ns()}-{secrets.token_hex(4)}.{ext}"
+    if not MEDIA_NAME.fullmatch(name):
+        raise ValueError("bad media type")
+    folder = SPOOL / "media"
+    folder.mkdir(exist_ok=True)
+    tmp = SPOOL / "tmp" / f"media-{name}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.geteuid() == 0:
+            pw = pwd.getpwnam(GATEWAY_USER)
+            os.fchown(fd, pw.pw_uid, pw.pw_gid)
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.replace(tmp, folder / name)
+    return name
 
 
 # ---------- inbox commands ----------
@@ -291,10 +315,12 @@ def cmd_forget(_: str) -> str:
 
 def enqueue_message(text: str, thread: str | None, notif: str | None, agent: str = "marvin") -> str | None:
     """Queue an owner message for Marvin; the worker answers it. Reply only if it must wait.
-    Text in the curator's chat (or a reply to a curator card, or "curator ..." in Marvin's chat) goes to the curator."""
-    if agent == "curator" or (notif and load_index().get(notif, {}).get("kind") == "curator") or text.strip().lower().startswith(CURATOR_WORDS):
+    Text in the curator's chat (or a reply to a curator card, or "curator ..." in Marvin's chat) goes to Kino's conversation."""
+    entry = load_index().get(notif, {}) if notif else {}
+    if agent == "curator" or entry.get("kind") == "curator" or text.strip().lower().startswith(CURATOR_WORDS):
         import curator  # lazy: curator imports this module
-        return curator.record_feedback(text)
+        about = entry.get("title") if entry.get("kind") == "curator" else None
+        return curator.enqueue_chat(text, thread, about)
     devops_events.enqueue("owner", {"text": text, "thread": thread, "notif": notif})
     busy = session_running()
     run("systemctl", "start", "--no-block", WORKER_UNIT)
@@ -385,6 +411,49 @@ def cmd_curator(arg: str):
     return note
 
 
+def cmd_kino_requests(_: str):
+    """/requests in Kino's chat: the household's latest Seerr requests and where each one is (no AI)."""
+    import curator
+    try:
+        return curator.requests_card()
+    except (curator.Refused, OSError) as exc:
+        return f"I can't reach Seerr right now ({exc})."
+
+
+def cmd_kino_new(_: str):
+    """/new in Kino's chat: what arrived in Jellyfin lately (no AI)."""
+    import curator
+    try:
+        return curator.new_card()
+    except (curator.Refused, OSError) as exc:
+        return f"I can't reach Jellyfin right now ({exc})."
+
+
+NOTEBOOK_INDEX = Path(os.environ.get("DEVOPS_NOTEBOOK", "/var/lib/home-server-devops-agent/notebook")) / "INDEX.md"
+
+
+def cmd_notebook(_: str):
+    """/notebook: Marvin's INDEX.md as he wrote it (his long-term memory). Read-only here."""
+    try:
+        text = NOTEBOOK_INDEX.read_text(errors="replace").strip()
+    except OSError:
+        text = ""
+    if not text:
+        return "My notebook is still empty. I start it as I work."
+    body = redact(text)[:3500]
+    more = "\n\n_(trimmed; the full notebook is on the server)_" if len(text) > 3500 else ""
+    return "📓 My notebook", [{"type": "markdown", "text": body + more}]
+
+
+def cmd_enrolfaceid(_: str):
+    """/enrolfaceid: a 10-minute window and a button that opens the Face ID setup inside Telegram."""
+    import cards
+    try:
+        return cards.faceid_enrol_card(elevation.telegram_enrol())
+    except (elevation.Refused, OSError, KeyError) as exc:
+        return f"Face ID setup is not available: {exc}"
+
+
 def cmd_revoke(_: str) -> str:
     grants, killed = elevation.revoke_all()
     return f"Root access revoked: {grants} grant(s) ended, {killed} running command(s) stopped, pending requests denied."
@@ -393,7 +462,8 @@ def cmd_revoke(_: str) -> str:
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
             "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home,
             "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback,
-            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note, "curator": cmd_curator}
+            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note, "curator": cmd_curator,
+            "kino_requests": cmd_kino_requests, "kino_new": cmd_kino_new, "notebook": cmd_notebook, "enrolfaceid": cmd_enrolfaceid}
 
 
 def read_request(path: Path, gateway_uid: int) -> dict | None:

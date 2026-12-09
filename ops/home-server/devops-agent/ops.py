@@ -421,8 +421,11 @@ def cmd_cloudflare_queues(hours: str = "24") -> int:
 
 
 def cmd_restart(target: str) -> int:
-    allowed = UNITS | CONTAINERS
-    check_name(target, allowed, "restart target")
+    """A listed unit, or any container that is not the collector's."""
+    if target not in UNITS:
+        check_name(target, container_names(), "restart target")
+        if protected_container(target):
+            raise Refusal(f"{target} belongs to the collector, which has its own watchdog")
     with Lock():
         state = load_state()
         rate_limit(state, target, time.time())
@@ -432,6 +435,266 @@ def cmd_restart(target: str) -> int:
         log("restart", target=target, rc=res.returncode)
         print(f"restarted {target}" if res.returncode == 0 else f"restart of {target} failed (rc={res.returncode})")
         return res.returncode
+
+
+# ---------- Marvin as a senior engineer: read-only docker views, any stack, task approval ----------
+
+PROTECTED_PROJECTS = {"home-collector"}  # out of Marvin's remit: its own watchdog owns it
+DOCKER_VIEWS = {"ps", "stats", "inspect", "images", "df", "compose-ls", "top"}
+SECRETISH = re.compile(r"(?i)(pass|secret|token|key|auth|cookie|credential|private|dsn|webhook)")
+
+
+def redact_inspect(rows: list) -> list:
+    """docker inspect without secrets: environment values and secret-looking labels are blanked."""
+    for r in rows if isinstance(rows, list) else []:
+        cfg = r.get("Config") or {}
+        cfg["Env"] = [e.split("=", 1)[0] + "=<redacted>" for e in cfg.get("Env") or []]
+        labels = cfg.get("Labels") or {}
+        for k in list(labels):
+            if SECRETISH.search(k):
+                labels[k] = "<redacted>"
+    return rows
+
+
+def projects() -> dict[str, list[str]]:
+    """Compose project -> its config files, as Docker reports them."""
+    out = run("docker", "compose", "ls", "-a", "--format", "json")
+    try:
+        return {p["Name"]: p["ConfigFiles"].split(",") for p in json.loads(out.stdout or "[]")}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def container_names() -> set[str]:
+    return {n for n in run("docker", "ps", "-a", "--format", "{{.Names}}").stdout.split() if NAME.match(n)}
+
+
+def protected_container(name: str) -> bool:
+    label = run("docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}', name).stdout.strip()
+    return label in PROTECTED_PROJECTS
+
+
+def cmd_docker(view: str, target: str = "") -> int:
+    """Read-only docker views for the agent (it has no docker socket). Env values never leave root."""
+    check_name(view, DOCKER_VIEWS, "docker view")
+    if view in ("inspect", "top"):
+        check_name(target, container_names() | set(projects()), "container")
+    print("=== UNTRUSTED DATA: container names, labels and output come from outside ===")
+    if view == "ps":
+        out = run("docker", "ps", "-a", "--format", "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}").stdout
+    elif view == "stats":
+        out = run("docker", "stats", "--no-stream", "--format", "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.BlockIO}}").stdout
+    elif view == "images":
+        out = run("docker", "images", "--format", "table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedSince}}").stdout
+    elif view == "df":
+        out = run("docker", "system", "df", "-v").stdout
+    elif view == "compose-ls":
+        out = json.dumps({k: v for k, v in projects().items()}, indent=1)
+    elif view == "top":
+        out = run("docker", "top", target).stdout
+    else:
+        res = run("docker", "inspect", target)
+        try:
+            out = json.dumps(redact_inspect(json.loads(res.stdout or "[]")), indent=1)
+        except ValueError:
+            out = "(no such container)"
+    print(out[-60000:])
+    return 0
+
+
+def cmd_stack(project: str, action: str) -> int:
+    """Restart or recreate any compose stack (not the collector): `docker compose up -d [--force-recreate]` with its own files."""
+    check_name(action, {"restart", "recreate", "up"}, "stack action")
+    known = projects()
+    check_name(project, set(known) - PROTECTED_PROJECTS, "stack")
+    files = [f for f in known[project] if f.startswith("/opt/") and ".." not in f]
+    if not files:
+        raise Refusal(f"{project} has no compose files under /opt")
+    with Lock():
+        state = load_state()
+        rate_limit(state, f"stack:{project}", time.time())
+        save_state(state)
+        args = ["docker", "compose", "-p", project, *[a for f in files for a in ("-f", f)]]
+        if action == "restart":
+            res = run(*args, "restart", timeout=600)
+        else:
+            res = run(*args, "up", "-d", *(["--force-recreate"] if action == "recreate" else []), timeout=900)
+        log("stack", project=project, action=action, rc=res.returncode)
+        print((res.stdout + res.stderr)[-4000:])
+        print(f"{action} {project}: {'ok' if res.returncode == 0 else f'failed (rc={res.returncode})'}")
+        return res.returncode
+
+
+def cmd_elevate(task: str) -> int:
+    """Ask the owner for root for one task (goal and plan). The hook pauses the run until they decide; once
+    approved, this confirms the grant and `ops exec` runs commands for the rest of the grant."""
+    import devops_events
+    import elevation
+    current = devops_events.current_run()
+    if current is None:
+        raise Refusal("no agent run in progress")
+    if not task.strip() or len(task) > 1500:
+        raise Refusal("describe the task in 1 to 1500 characters: the goal, then the plan")
+    g = elevation.grant_for(current["session"])
+    if g is None:
+        raise Refusal("the owner has not approved this task")
+    log("elevate", session=current["session"], task=task[:300])
+    print(f"Root granted for this task until {time.strftime('%H:%M', time.localtime(float(g['expires'])))}. "
+          "Run each command with `sudo -n /opt/home-server-devops/bin/ops exec '<command>'`; the owner sees every one.")
+    return 0
+
+
+# ---------- Beszel history (read straight from its database; no login) ----------
+
+BESZEL_DB = Path(os.environ.get("OPS_BESZEL_DB", "/var/lib/home-server-monitoring/beszel/hub/data.db"))
+BESZEL_METRICS = ("cpu", "memory", "disk", "temps", "network", "load", "diskio", "containers")
+
+
+def beszel_resolution(hours: float) -> str:
+    """Beszel keeps 1-minute points for ~2 hours, 10-minute for 12, 20-minute for a day, 2-hourly for a week, 8-hourly beyond."""
+    return "1m" if hours <= 1.5 else "10m" if hours <= 12 else "20m" if hours <= 24 else "120m" if hours <= 168 else "480m"
+
+
+def beszel_fields(metric: str, st: dict) -> dict:
+    r = lambda v, n=2: round(float(v), n) if isinstance(v, (int, float)) else None  # noqa: E731
+    if metric == "cpu":
+        return {"cpu_pct": r(st.get("cpu")), "cpu_peak_pct": r(st.get("cpum"))}
+    if metric == "memory":
+        return {"mem_pct": r(st.get("mp")), "mem_used_gb": r(st.get("mu")), "mem_total_gb": r(st.get("m")), "swap_used_gb": r(st.get("su"))}
+    if metric == "disk":
+        out = {"root_pct": r(st.get("dp")), "root_used_gb": r(st.get("du")), "root_total_gb": r(st.get("d"))}
+        for name, fs in (st.get("efs") or {}).items():
+            if isinstance(fs, dict) and NAME.match(str(name).lower()):
+                used, total = fs.get("du"), fs.get("d")
+                out[f"{name}_used_gb"], out[f"{name}_total_gb"] = r(used), r(total)
+                out[f"{name}_pct"] = r(100 * used / total) if isinstance(used, (int, float)) and total else None
+        return out
+    if metric == "temps":
+        return {str(k)[:40]: r(v, 1) for k, v in (st.get("t") or {}).items()}
+    if metric == "network":
+        b = st.get("b") or [None, None]
+        return {"sent_kb_s": r((b[0] or 0) / 1024, 1), "received_kb_s": r((b[1] or 0) / 1024, 1)}
+    if metric == "load":
+        la = st.get("la") or [None, None, None]
+        return {"load_1m": r(la[0]), "load_5m": r(la[1]), "load_15m": r(la[2])}
+    if metric == "diskio":
+        d = st.get("dio") or [None, None]
+        return {"read_kb_s": r((d[0] or 0) / 1024, 1), "write_kb_s": r((d[1] or 0) / 1024, 1)}
+    return {}
+
+
+def cmd_beszel(metric: str, hours: str = "24") -> int:
+    """Time series from Beszel's own database (read-only, as root): what the dashboard charts show."""
+    import sqlite3
+    check_name(metric, set(BESZEL_METRICS), "beszel metric")
+    if not re.fullmatch(r"[0-9]{1,3}(\.[0-9])?", hours) or not 0 < float(hours) <= 720:
+        raise Refusal("hours must be between 0.1 and 720")
+    h = float(hours)
+    res = beszel_resolution(h)
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - h * 3600))
+    try:
+        conn = sqlite3.connect(f"file:{BESZEL_DB}?mode=ro", uri=True, timeout=10)
+        table = "container_stats" if metric == "containers" else "system_stats"
+        rows = conn.execute(f"SELECT created, stats FROM {table} WHERE type=? AND created >= ? ORDER BY created", (res, since)).fetchall()
+        conn.close()
+    except sqlite3.Error as exc:
+        raise Refusal(f"Beszel's database is not readable: {exc}")
+    points = []
+    for created, raw in rows[-500:]:
+        try:
+            st = json.loads(raw)
+        except ValueError:
+            continue
+        if metric == "containers":
+            values = {str(c.get("n"))[:60]: {"cpu_pct": c.get("c"), "mem_mb": c.get("m")} for c in st if isinstance(c, dict)}
+        else:
+            values = beszel_fields(metric, st)
+        points.append({"t": str(created)[:19].replace(" ", "T") + "Z", **({"containers": values} if metric == "containers" else values)})
+    print(json.dumps({"metric": metric, "hours": h, "resolution": res, "times": "UTC", "points": points}, separators=(",", ":")))
+    return 0
+
+
+# ---------- images and files into the owner's chat ----------
+
+AGENT_HOME = Path(os.environ.get("OPS_AGENT_HOME", "/var/lib/home-server-devops-agent"))
+MEDIA_TYPES = {"image": {b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpg"},
+               "file": {b"%PDF-": "pdf"}}
+FILE_TEXT_EXT = {"csv", "txt", "md", "html", "json", "log"}
+MAX_IMAGE, MAX_FILE = 8 * 1024 * 1024, 20 * 1024 * 1024
+MEDIA_PER_RUN = 12
+
+
+def read_agent_file(path: str, limit: int) -> tuple[bytes, str]:
+    """A regular file the agent wrote in its own home or /tmp, opened without following links."""
+    p = Path(path)
+    if not p.is_absolute() or ".." in p.parts:
+        raise Refusal("give an absolute path to a file you wrote")
+    real = Path(os.path.realpath(p))
+    allowed = [os.path.realpath(AGENT_HOME) + "/", os.path.realpath("/tmp") + "/"]
+    if p.is_symlink() or not any(str(real).startswith(a) for a in allowed):
+        raise Refusal(f"the file must be in {AGENT_HOME} or /tmp, and not a link")
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise Refusal(f"can't open it: {exc.strerror}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refusal("not a regular file")
+        if st.st_size > limit:
+            raise Refusal(f"too large (limit {limit // 1024 // 1024} MB)")
+        data = os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+    return data, real.name
+
+
+def send_media(kind: str, path: str, caption: str) -> int:
+    import chat_root
+    import devops_events
+    if devops_events.current_run() is None:
+        raise Refusal("no agent run in progress")
+    if len(caption) > 900 or "\x00" in caption:
+        raise Refusal("caption must be up to 900 characters")
+    data, name = read_agent_file(path, MAX_IMAGE if kind == "image" else MAX_FILE)
+    ext = next((e for magic, e in MEDIA_TYPES.get(kind, {}).items() if data.startswith(magic)), None)
+    if ext is None and kind == "file":
+        suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if suffix in FILE_TEXT_EXT:
+            try:
+                data.decode("utf-8")
+                ext = suffix
+            except UnicodeDecodeError:
+                pass
+    if ext is None:
+        raise Refusal("images must be PNG or JPEG; files PDF, CSV, TXT, MD, HTML, JSON or LOG (UTF-8)")
+    with Lock():
+        state = load_state()
+        current = devops_events.current_run()
+        sent = state.setdefault("media", {})
+        count = sent.get(current["session"], 0)
+        if count >= MEDIA_PER_RUN:
+            raise Refusal(f"at most {MEDIA_PER_RUN} images or files per run")
+        sent.clear()
+        sent[current["session"]] = count + 1
+        save_state(state)
+    media = chat_root.store_media(data, ext)
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "-", name)[:60] or f"file.{ext}"
+    chat_root.queue_message(caption or clean, item_type="photo" if kind == "image" else "document", media=media,
+                            filename=clean if clean.endswith("." + ext) else f"{clean}.{ext}")
+    log("send-" + kind, file=clean, bytes=len(data))
+    print(f"sent {clean} to the owner's chat")
+    return 0
+
+
+def cmd_send_image(path: str, caption: str = "") -> int:
+    """A PNG or JPEG you made (a chart, a screenshot) as a photo in the owner's chat."""
+    return send_media("image", path, caption)
+
+
+def cmd_send_file(path: str, caption: str = "") -> int:
+    """A PDF, CSV, TXT, MD, HTML, JSON or LOG file as a document in the owner's chat."""
+    return send_media("file", path, caption)
 
 
 def cmd_show_compose(stack: str) -> int:
@@ -697,7 +960,7 @@ def cmd_exec(command: str) -> int:
 
 HISTORY_WORD = re.compile(r"^[\w.:-]{2,40}$")
 # Commands that change something. Weekly reviews and the weekly tidy-up ("dream") are read-only runs.
-MUTATING = {"restart", "prune-disk", "edit-compose", "rollback-config", "rollback-collector", "exec", "follow-up"}
+MUTATING = {"restart", "stack", "prune-disk", "edit-compose", "rollback-config", "rollback-collector", "exec", "elevate", "follow-up"}
 
 
 def cmd_history(*words: str) -> int:
@@ -790,6 +1053,12 @@ COMMANDS = {
     "remember": (cmd_remember, 1, 1),
     "forget-note": (cmd_forget_note, 1, 1),
     "exec": (cmd_exec, 1, 1),
+    "elevate": (cmd_elevate, 1, 1),
+    "beszel": (cmd_beszel, 1, 2),
+    "send-image": (cmd_send_image, 1, 2),
+    "send-file": (cmd_send_file, 1, 2),
+    "docker": (cmd_docker, 1, 2),
+    "stack": (cmd_stack, 2, 2),
     "history": (cmd_history, 1, 5),
     "propose-note": (cmd_propose_note, 2, 2),
     "retire-note": (cmd_retire_note, 2, 2),

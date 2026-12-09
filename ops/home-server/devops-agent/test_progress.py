@@ -149,9 +149,13 @@ class WorkerProgress(unittest.TestCase):
         self.assertTrue(msgs[-1]["text"].startswith("🔐 May I use root?"))
         el.decide(el.latest_pending()["id"], True, "test")
         self.work(fake_claude([tool_result(2)], ("OUTCOME: RESOLVED\nINCIDENT: docker_wedged\nSUMMARY: restarted docker", False, 4)))
-        final = messages()[-1]
-        self.assertEqual(final["update_key"], key)  # the same card carried on after approval
-        self.assertIn("✅ Running a root command", json.dumps(final["blocks"], ensure_ascii=False))
+        after = messages()
+        card = [m for m in after if m.get("update_key") == key][-1]  # the same card carried on after approval, then closed
+        self.assertIn("✅ Running a root command", json.dumps(card["blocks"], ensure_ascii=False))
+        self.assertIn("done, result below", json.dumps(card["blocks"], ensure_ascii=False))
+        final = after[-1]
+        self.assertIsNone(final["update_key"])  # the result is a new message, so the owner is notified it's done
+        self.assertIn("restarted docker", json.dumps(final, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """PreToolUse hook for the devops agent (runs as the agent user; root-owned, read-only to it).
 
-Only `sudo -n /opt/home-server-devops/bin/ops exec ...` is affected:
+Only `sudo -n /opt/home-server-devops/bin/ops exec|elevate ...` is affected:
   - a valid grant file for this session  -> allow (the owner approved; ops exec re-checks as root)
   - a deny marker for this session       -> deny (the owner denied, or the request expired)
   - otherwise                            -> defer: the run ends, the worker asks the owner
@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 GRANTS = Path("/var/lib/home-server-devops-grants")
-EXEC = re.compile(r"^\s*sudo\s+-n\s+/opt/home-server-devops/bin/ops\s+exec\b")
+EXEC = re.compile(r"^\s*sudo\s+-n\s+/opt/home-server-devops/bin/ops\s+(exec|elevate)\b")
 SESSION = re.compile(r"^[0-9a-f-]{36}$")
 
 
