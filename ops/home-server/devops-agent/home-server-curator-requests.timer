@@ -1,0 +1,10 @@
+[Unit]
+Description=Safety net for the Seerr webhook: check for household requests every 15 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,45 @@
+[Unit]
+Description=Seerr webhook doorbell: wakes the curator's request watcher
+# It listens on a Docker bridge address, which exists only once Docker has the network up.
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=home-server-seerr-hook
+Group=home-server-seerr-hook
+EnvironmentFile=/etc/home-server-devops/seerr-hook.env
+LoadCredential=secret:/etc/home-server-devops/seerr-hook.secret
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/seerr_hook.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/spool/home-server-seerr-hook
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Only containers on Docker's private ranges can reach it.
+IPAddressDeny=any
+IPAddressAllow=172.16.0.0/12
+MemoryMax=64M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

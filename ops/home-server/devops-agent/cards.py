@@ -286,3 +286,33 @@ def curator_programme_card(note: str, changes: list[str], art: list[dict], overr
     blocks.append(context(f"{playlists} Picked for You playlist(s) refreshed" if playlists else "",
                           clock(), "reply here to ask for changes"))
     return f"{title}: {(note or '')[:150]}", blocks[:50]
+
+
+STAGE = {
+    "pending": ("🙋", "Waiting for your OK."),
+    "approved": ("⏳", "Approved. {arr} is fetching it."),
+    "partial": ("📺", "Part of it is in Jellyfin; the rest is on its way."),
+    "available": ("✅", "In Jellyfin now."),
+    "declined": ("🚫", "Declined."),
+    "failed": ("⚠️", "Seerr couldn't hand it to {arr}. Have a look in Seerr."),
+}
+
+
+def seerr_request_card(info: dict, stage: str, pid: int | None = None) -> tuple[str, list]:
+    """A household request from Seerr. Approve / Decline only while it waits for the owner (pid = its proposal)."""
+    series = info.get("kind") == "tv"
+    what = info.get("title") or "something"
+    if info.get("year"):
+        what += f" ({info['year']})"
+    emoji, words = STAGE.get(stage, ("🎟️", stage.title()))
+    words = words.format(arr="Sonarr" if series else "Radarr")
+    seasons = info.get("seasons") or []
+    title = f"{emoji} {info.get('by') or 'Someone'} asked for {what}"
+    blocks = [{"type": "section", "text": md(f"*{title}*\n{words}")},
+              context("series" if series else "film",
+                      ("season " if len(seasons) == 1 else "seasons ") + ", ".join(str(n) for n in seasons[:12]) if seasons else "",
+                      "4K" if info.get("is4k") else "", f"Seerr request {int(info.get('id') or 0)}")]
+    if stage == "pending" and pid:
+        blocks.append({"type": "actions", "elements": [button("Approve", f"cur_approve_{pid}", str(pid), "primary"),
+                                                       button("Decline", f"cur_decline_{pid}", str(pid))]})
+    return f"{title}. {words}"[:200], blocks

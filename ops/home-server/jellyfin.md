@@ -254,9 +254,13 @@ Branding → login disclaimer, a form to `/sso/OID/start/cloudflare`.
 Seerr defaults: request + auto-approve + issues, quota 10 movies and 6 seasons
 per 7 days. Jellyfin Enhanced auto-imports new Jellyfin users into Seerr. Its "view in Seerr"
 link is off (Seerr is tailnet-only, so it would be a dead link for family).
-Seerr sends Radarr and Sonarr the `1080p Starter` profile. Request
-notifications are deferred until the Telegram move (ntfy stays for critical
-alerts only).
+Seerr sends Radarr and Sonarr the `1080p Starter` profile. Every household
+request shows up as a card in the curator's Telegram chat. The card is edited
+as the request moves on, and requests that need approval carry Approve and
+Decline buttons. Seerr's webhook agent posts to a local doorbell, which triggers
+the curator, and nothing in the payload is trusted (see
+[the curator doc](../../docs/home-server-curator.md)). Seerr's other
+notification agents stay off, and ntfy is for critical alerts only.
 
 ### Runbook
 

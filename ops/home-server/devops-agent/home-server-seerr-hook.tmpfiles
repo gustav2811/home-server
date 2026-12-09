@@ -1,0 +1,2 @@
+# The doorbell only ever touches one file here; root's request watcher deletes it before each run.
+d /var/spool/home-server-seerr-hook 0700 home-server-seerr-hook home-server-seerr-hook -
