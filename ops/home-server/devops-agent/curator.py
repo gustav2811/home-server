@@ -1356,6 +1356,8 @@ class Tools:
     def lib(self) -> dict:
         if self._lib is None:
             self._lib = library(self.jf)
+            skip = {str(n).lower() for n in self.cfg.get("skip_viewers") or []}  # admin or service accounts, not people
+            self._lib["users"] = [u for u in self._lib["users"] if (u.get("Name") or "").lower() not in skip]
         return self._lib
 
     def item(self, item_id: str) -> dict:

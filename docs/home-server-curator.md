@@ -108,3 +108,11 @@ Removing the curator leaves your library intact: delete its collections and the 
   - The installed Claude Code (2.1.218) refuses Opus 5.5, so the curator runs on Sonnet 5.5 (`model` in `curator.json`).
   - An API error had passed as an empty programme; it now fails the run.
 - Not yet seen: a clear-out card and its Delete confirm dialog in Slack (there are no candidates yet), and `weather` (no location set).
+
+## Deployment record (2026-12-09): agenda, Stop hook, shared memory
+- **Backups:** code, sudoers and both databases are in `/var/backups/home-server-devops/pre-memory.PakgJr`.
+- **Tests:** 290 of 291 pass on the server. The exception is `test_engineer.Media.test_refuses_what_it_should`, which fails the same way on `main` there. `testenv` doesn't redirect `OPS_AGENT_HOME`, so on the server the test uses Marvin's real home folder. It's a test-environment gap, not a production change.
+- **Marvin's migration:** the one owner preference (no Home Assistant restarts 18:00–22:00) is now an owner note, and the one kept house note (flaresolverr has no healthcheck) is now a fact. Nothing is left to review, and `/memory` shows both with Forget.
+- **Kino's dry run:** the agenda was met. 6 covers in 6, picks for a viewer who had none, and a calendar hook (Judi Dench's birthday, Diamonds Are Forever at 55). The Stop hook fired (`done_check allowed`).
+- **Stop hook check:** a separate live test confirmed that a Stop hook block is honoured under `claude -p`. The hook blocked once, Claude carried out the instruction, then finished.
+- **`skip_viewers`:** set to `["gustav-admin"]` (an admin account, not a viewer).

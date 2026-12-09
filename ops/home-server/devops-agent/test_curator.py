@@ -639,6 +639,13 @@ class Agenda(unittest.TestCase):
         rc, out = curate("done-check")
         self.assertEqual((rc, out), (0, ""))
 
+    def test_skip_viewers_hides_admin_accounts(self):
+        start_run()
+        self.assertEqual(self.items()["refresh picks"]["target"], 1)
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "skip_viewers": ["RON"]}))
+        self.assertEqual(self.items()["refresh picks"]["target"], 0)
+        self.assertEqual(json.loads(curate("viewers")[1].splitlines()[1]), [])
+
     def test_usage_errors_are_logged(self):
         curate("habits", "1", "2", "3")
         self.assertIn('"tool_usage_error"', c.LOG.read_text())
