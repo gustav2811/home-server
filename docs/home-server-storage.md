@@ -64,6 +64,28 @@ df -h /srv/home-storage
 systemctl status srv-home\\x2dstorage.mount --no-pager
 ```
 
+### Replug recovery
+
+The drive is a bus-powered USB disk. On 2026-12-09 at 09:45 it dropped off USB
+for about a second, 18 minutes after a planned reboot (its first drop since at
+least 2026-11-01). The kernel aborted the ext4 journal, and the five stacks that
+are `BindsTo=` the mount (`immich`, `media-arr`, `jellyfin`, `ebooks`,
+`bookkeep`) stopped, which is correct. But nothing brought them back:
+`nofail` means a returning drive is not mounted by itself. A timer job happened
+to remount it three minutes later, and the stacks stayed down until they were
+started by hand (about 6 minutes in all). The filesystem came back `clean`.
+
+[`ops/home-server/storage/install-replug-recovery.sh`](../ops/home-server/storage/install-replug-recovery.sh)
+adds two systemd `wants` links so recovery is automatic:
+
+- the drive's device unit (`/dev/disk/by-uuid/...`) wants the mount, so the
+  mount starts as soon as the drive reappears. The fstab mount runs
+  `systemd-fsck` first; a damaged filesystem fails that check and nothing mounts;
+- the mount wants the five stacks, so they start once it is mounted.
+
+A stack stopped on purpose stays stopped until the next replug or reboot. More
+than one drop points at power or the cable: note it and consider a powered hub.
+
 Compare the reported UUID with the `UUID=` entry for `/srv/home-storage` in
 `/etc/fstab`. Before making a service or configuration change, follow the
 [collector operations record](home-collector/README.md) and preserve the
