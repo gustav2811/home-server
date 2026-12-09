@@ -51,6 +51,7 @@ BRIEF = "/opt/home-server-devops/CURATOR.md"
 CLAUDE = "/opt/home-server-devops/claude/claude"
 AGENT = "home-server-curator"
 CURATE = "sudo -n /opt/home-server-devops/bin/curate"
+RUN_SETTINGS = "/opt/home-server-devops/curator-settings.json"  # programme runs: the Stop hook that checks the agenda
 MODEL = "claude-sonnet-5-5"  # what the installed Claude Code supports (as Marvin); curator.json "model" overrides
 MEDIUX = "https://api.mediux.io"
 MEDIUX_IMG = "https://img.mediux.io"
@@ -71,7 +72,7 @@ DEFAULTS = {
     "art_per_night": 6, "clear_out_per_day": 3, "requests_per_day": 2,
     "idle_days": 120, "min_age_days": 60, "keep_quiet_days": 180,
     "max_collections": 20, "feedback_runs_per_day": 3,
-    "owner_edits_per_run": 10, "shelf_writes_per_run": 30, "playlists_per_run": 12,
+    "owner_edits_per_run": 10, "observations_per_run": 8, "shelf_writes_per_run": 30, "playlists_per_run": 12,
     # Kino's chat: messages a day, Request cards a day from chat, and the public Jellyfin URL for "Open in Jellyfin"
     "chat_per_day": 40, "chat_requests_per_day": 5, "jellyfin_public_url": None,
 }
@@ -189,6 +190,7 @@ def db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    MEMORY.ensure(conn)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(shelves)")}
     if "created" not in cols:
         conn.execute("ALTER TABLE shelves ADD COLUMN created REAL")
@@ -238,6 +240,61 @@ def taste_profile(conn) -> dict:
         "SELECT kind, text FROM taste WHERE kind IN ('kept_series', 'deleted_series', 'requested', 'skipped_request') ORDER BY ts DESC LIMIT 20")]
     return {"creators": dict(sorted(creators.items(), key=lambda kv: -kv[1])[:30]), "owner_words": words,
             "decisions": decisions, "notes": kv_get(conn, "taste_notes", "")}
+
+
+# ---------- memory: what Kino knows about viewers, titles, creators and the house ----------
+# The shared agent_memory feature, with Kino's own store (curator.db) and review policy: Kino's observations are kept at
+# once and shown to the owner on the morning card with Forget; the owner's notes are permanent. See agent_memory.py.
+
+import agent_memory  # noqa: E402  (installed beside this file)
+
+MEMORY_KINDS = ("viewer", "title", "creator", "house")
+MEMORY = agent_memory.Memory(MEMORY_KINDS, review="after", fade_days=30, per_subject=12, total=300)
+OBSERVATION_DAYS = MEMORY.fade_days
+MEMORY_PER_SUBJECT = MEMORY.per_subject
+
+
+def mem(call, *args, **kw):
+    """Run a memory call; its refusals become the curator's own (so tools print REFUSED)."""
+    try:
+        return call(*args, **kw)
+    except agent_memory.Refused as exc:
+        raise Refused(str(exc))
+
+
+def memory_rows(conn, kind: str | None = None, subject: str | None = None) -> list[dict]:
+    return MEMORY.rows(conn, kind, subject)
+
+
+def note_view(r: dict, now: float | None = None) -> dict:
+    return MEMORY.view(r, now)
+
+
+def notes_for(conn, kind: str, subject: str) -> list[dict]:
+    return MEMORY.about(conn, kind, subject)
+
+
+def add_memory(conn, kind: str, subject: str, name: str, text: str, source: str, evidence: str = "", run: str | None = None) -> tuple[int, bool]:
+    return mem(MEMORY.add, conn, kind, subject, name, text, "owner" if source == "owner" else "agent", evidence, run)
+
+
+def forget_memory(note_id: int) -> str:
+    """The owner's Forget button: any note, theirs or Kino's. Kino is told, so it doesn't learn the same thing back."""
+    conn = db()
+    row = mem(MEMORY.forget, conn, note_id)
+    if row["status"] not in ("active", "proposed"):
+        return f"Already gone: {row['text'][:80]}"
+    if row["source"] == "agent":
+        taste(conn, "forgot_note", row["name"], 0, f"owner made me forget: {row['text']}")
+    log("memory_forgotten", id=note_id, source=row["source"])
+    return f"Forgotten: {row['text'][:120]}"
+
+
+def memory_card() -> tuple[str, list]:
+    """/memory in Kino's chat: what Kino keeps, yours first, each with Forget (no AI)."""
+    conn = db()
+    rows = memory_rows(conn)
+    return cards.kino_memory_card([{**note_view(r), "kind": r["kind"]} for r in rows[:40]], len(rows))
 
 
 # ---------- services ----------
@@ -689,6 +746,8 @@ def decide(action: str, pid: int, now: float | None = None) -> tuple[str, tuple 
     conn = db()
     if action == "revert":
         return revert_art(conn, cfg, services(cfg).get("jf"), pid), None
+    if action == "forget":
+        return forget_memory(pid), None
     row = conn.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
     if row is None:
         raise Refused("no such proposal")
@@ -999,7 +1058,7 @@ def chat_once(conn, rows: list, now: float, agent=None) -> bool:
     used = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='request' AND created > ? AND reason LIKE 'chat:%'",
                         (now - DAY,)).fetchone()[0]
     state = {"id": uuid.uuid4().hex[:8], "mode": "chat", "started": time.time(), "read_only": False, "changes": [], "note": "",
-             "art_ids": [], "left": {"requests": max(0, cfg["chat_requests_per_day"] - used), "suggest": 6, "remember": 5, "rework": 1}}
+             "art_ids": [], "left": {"requests": max(0, cfg["chat_requests_per_day"] - used), "suggest": 6, "remember": 5, "rework": 1, "observe": 3}}
     save_run(state)
     DESK.mkdir(parents=True, mode=0o700, exist_ok=True)
     give_to_agent(DESK)
@@ -1081,7 +1140,7 @@ def seerr_webhook(url: str) -> dict:
 
 RUN = VAR / "run.json"
 RUN_MAX_AGE = 45 * 60
-CAPS = {"art": "art_per_night", "clear_out": "clear_out_per_day", "requests": "requests_per_day",
+CAPS = {"observe": "observations_per_run", "art": "art_per_night", "clear_out": "clear_out_per_day", "requests": "requests_per_day",
         "owner_edits": "owner_edits_per_run", "shelf_writes": "shelf_writes_per_run", "playlists": "playlists_per_run"}
 
 
@@ -1111,9 +1170,11 @@ def save_run(state: dict) -> None:
     tmp.replace(RUN)
 
 
-def spend(state: dict, cap: str, what: str) -> None:
-    """Every write goes through here: refused outside a run, in a dry run, and past its cap."""
+def spend(state: dict, cap: str, what: str, tag: str | None = None) -> None:
+    """Every write goes through here: refused outside a run, in a dry run, and past its cap.
+    `tag` records what kind of work it was, so `agenda` can count progress (in a dry run too)."""
     if state["read_only"]:
+        state.setdefault("did", []).append(tag or cap)
         state["changes"].append(f"(dry run) would {what}")
         save_run(state)
         raise Refused(f"dry run, nothing changed; noted that you would {what}")
@@ -1121,11 +1182,94 @@ def spend(state: dict, cap: str, what: str) -> None:
     if left <= 0:
         raise Refused(f"the {cap.replace('_', ' ')} limit for this run is used up")
     state["left"][cap] = left - 1
+    state.setdefault("did", []).append(tag or cap)
 
 
 def change(state: dict, line: str) -> None:
     state["changes"].append(line[:200])
     save_run(state)
+
+
+# ---------- the agenda ----------
+
+AGENDA_TASKS = ("covers", "shelf covers", "rotate a shelf", "refresh picks", "suggest a request", "memory upkeep")
+DONE_CHECK_BOUNCES = 2  # the Stop hook sends Kino back at most this often, so a stuck run still ends
+AGENDA_TAGS = {"covers": ("art",), "shelf covers": ("shelf_cover",), "rotate a shelf": ("shelf_retire",),
+               "refresh picks": ("playlists",), "suggest a request": ("requests",), "memory upkeep": ("confirm", "unlearn")}
+ROTATE_DAYS = 7
+PICKS_STALE_DAYS = 7
+
+
+def build_agenda(t: "Tools", did: list[str], now: float | None = None) -> list[dict]:
+    """The night's work list, computed from the library, the curator's records and its budgets, with progress.
+    Each item has a target (how many to do tonight), done (this run) and the facts behind it. The agent must
+    finish each item or say why not in its report; the launcher records the outcome per run."""
+    now = now or time.time()
+    cfg, conn = t.cfg, t.conn
+    count = lambda *tags: sum(1 for d in did if d in tags)
+    items = []
+    lib = t.lib()
+    bare = sorted((i for i in lib["movies"] + lib["series"] if t.art_state(i) == "none"),
+                  key=lambda i: i.get("DateCreated") or "", reverse=True)
+    replaced = (t.state or {}).get("overridden") or []
+    items.append({"task": "covers", "target": min(cfg["art_per_night"], len(bare)), "done": count("art"),
+                  "facts": f"{len(bare)} titles have no art; newest first: " + ", ".join(i.get("Name") for i in bare[:12])
+                           + (f". The owner replaced your covers on: {', '.join(replaced)} (learn from it, leave them)" if replaced else ""),
+                  "how": "sets, preview (Read it), art; skip a title only when no set is good, and take the next one"})
+    shelves = [dict(r) for r in conn.execute("SELECT * FROM shelves")]
+    no_cover = [r["name"] for r in shelves if t.cover_state(r) == "none"]
+    items.append({"task": "shelf covers", "target": len(no_cover), "done": count("shelf_cover"),
+                  "facts": ", ".join(no_cover) or "every shelf of yours has a cover", "how": "cover-draft, Read it, shelf-cover"})
+    last_rotation = kv_get(conn, "last_rotation", 0) or 0
+    editorial = [r for r in shelves if r["kind"] == "editorial"]
+    old = sorted((r for r in editorial if now - (r.get("created") or now) >= ROTATE_DAYS * DAY), key=lambda r: r.get("created") or 0)
+    due = bool(old) and now - last_rotation >= (ROTATE_DAYS - 1) * DAY
+    items.append({"task": "rotate a shelf", "target": 1 if due else 0, "done": min(count("shelf_retire"), count("shelf_new")),
+                  "facts": (f"oldest editorial shelves: {', '.join(r['name'] for r in old[:4])}; check shelf-stats and retire or rework "
+                            "the weakest, then open a fresh one" if due else
+                            f"not due (editorial shelves rotate weekly; last {time.strftime('%d %b', time.localtime(last_rotation)) if last_rotation else 'never'})"),
+                  "how": "shelf-stats; retire the weakest; shelf a new idea; cover it"})
+    playlists = {r["user_id"]: r["updated"] for r in conn.execute("SELECT user_id, updated FROM playlists")}
+    stale = [u.get("Name") for u in lib["users"] if now - playlists.get(u["Id"], 0) >= PICKS_STALE_DAYS * DAY]
+    rules = [f"{r['name']}: {r['text']}" for r in memory_rows(conn, "viewer") if r["source"] == "owner"]
+    items.append({"task": "refresh picks", "target": len(stale), "done": count("playlists"),
+                  "facts": (f"Picked for You older than {PICKS_STALE_DAYS} days or missing for: {', '.join(stale)}" if stale
+                            else "every viewer's picks are under a week old")
+                           + (f". The owner's rules: {'; '.join(rules)[:400]}" if rules else ""),
+                  "how": "pick-stats, history, habits, requests; playlist <userId> <ids>"})
+    asked = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='request' AND created > ?", (now - 7 * DAY,)).fetchone()[0]
+    gaps = 0
+    try:
+        gaps = sum(len(f["missing"]) for f in t.t_gaps().get("franchises", []))
+    except (Refused, URLError, OSError):
+        pass
+    want = 1 if gaps and not asked and (t.state or {}).get("left", {}).get("requests", 1) > 0 else 0
+    items.append({"task": "suggest a request", "target": want, "done": count("requests"),
+                  "facts": f"{gaps} released franchise parts missing; {asked} request(s) suggested this week",
+                  "how": "gaps, filmography, similar; propose-request the one the household would most enjoy"})
+    fading = MEMORY.fading(conn, 5, now)
+    items.append({"task": "memory upkeep", "target": min(5, len(fading)), "done": count("confirm", "unlearn"),
+                  "facts": ("observations fading within 5 days: " + "; ".join(f"#{r['id']} {r['name']}: {r['text'][:60]}" for r in fading[:8])
+                            if fading else "no observation is about to fade"),
+                  "how": "check each against the data; confirm what still holds, unlearn what doesn't. Learn new things with observe"})
+    last = kv_get(conn, "last_run", {}) or {}
+    words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts", (last.get("ts", 0),))]
+    if words:
+        items.insert(0, {"task": "the owner's words", "target": len(words), "done": None,
+                         "facts": " | ".join(words)[:600],
+                         "how": "act on these first; the house doesn't count this one: say in your report what you changed for each"})
+    try:
+        cal = t.t_calendar("7")
+        hooks = [f"{h['date'][5:]} {h['holiday']}" for h in cal["holidays"]] + \
+                [f"{a['date'][5:]} {a['title']} turns {a['years']}" for a in cal["anniversaries"]] + \
+                [f"{b['date'][5:]} {b['name']} {b['turns']}" for b in cal["birthdays"][:4]]
+    except (Refused, URLError, OSError, KeyError):
+        hooks = []
+    items.append({"task": "use a hook", "target": 1 if hooks else 0, "done": None,
+                  "facts": "; ".join(hooks) or "nothing notable this week",
+                  "how": "work one into a shelf, a blurb, a cover or a pick (weather too). The house doesn't count this one: "
+                         "say in your report what you did with it"})
+    return items
 
 
 # ---------- calendar helpers ----------
@@ -1214,6 +1358,8 @@ class Tools:
     def lib(self) -> dict:
         if self._lib is None:
             self._lib = library(self.jf)
+            skip = {str(n).lower() for n in self.cfg.get("skip_viewers") or []}  # admin or service accounts, not people
+            self._lib["users"] = [u for u in self._lib["users"] if (u.get("Name") or "").lower() not in skip]
         return self._lib
 
     def item(self, item_id: str) -> dict:
@@ -1240,7 +1386,7 @@ class Tools:
     def managed(self) -> dict[str, dict]:
         return {r["jf_id"]: dict(r) for r in self.conn.execute("SELECT * FROM shelves")}
 
-    def write(self, cap: str, what: str) -> dict:
+    def write(self, cap: str, what: str, tag: str | None = None) -> dict:
         if self.state is None:
             raise Refused("no curator run is active; writes happen only inside a run")
         chatting = self.state.get("mode") == "chat"
@@ -1249,7 +1395,7 @@ class Tools:
                           "covers change in a programme run, so use rework to ask for one")
         if not chatting and cap in CHAT_ONLY:
             raise Refused("that tool is only for a chat with the owner")
-        spend(self.state, cap, what)
+        spend(self.state, cap, what, tag)
         return self.state
 
     def chatting(self) -> bool:
@@ -1272,7 +1418,8 @@ class Tools:
                 "genres": i.get("Genres"), "studios": [x.get("Name") for x in i.get("Studios") or []],
                 "rating": i.get("CommunityRating"), "cert": i.get("OfficialRating"),
                 "runtime_min": round((i.get("RunTimeTicks") or 0) / 6e8), "provider_ids": i.get("ProviderIds"),
-                "status": i.get("Status"), "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i)}
+                "status": i.get("Status"), "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i),
+                "notes": notes_for(self.conn, "title", i["Id"])}
 
     def t_collections(self):
         """collections: every Jellyfin collection, whose it is (yours or the owner's) and its size"""
@@ -1295,7 +1442,10 @@ class Tools:
         out = []
         for u in self.lib()["users"]:
             h = watch_history(self.jf, u["Id"])
-            out.append({"id": u["Id"], "name": u.get("Name"), "played": len(h["played"]), "favourites": len(h["favourites"]),
+            notes = memory_rows(self.conn, "viewer", u["Id"])
+            out.append({"id": u["Id"], "name": u.get("Name"), "owner_notes": [n["text"] for n in notes if n["source"] == "owner"],
+                        "your_notes": sum(1 for n in notes if n["source"] == "agent"),
+                        "played": len(h["played"]), "favourites": len(h["favourites"]),
                         "in_progress": len(h["resumable"]), "last_played": max([(i.get("UserData") or {}).get("LastPlayedDate") or ""
                                                                                for i in h["played"]] or [""])[:10] or None})
         return out
@@ -1308,7 +1458,8 @@ class Tools:
         h, n = watch_history(self.jf, user_id), min(need_int(n, "n"), 200)
         row = lambda i: {"id": i.get("SeriesId") or i["Id"], "title": i.get("SeriesName") or i.get("Name"), "type": i.get("Type"),
                          "when": ((i.get("UserData") or {}).get("LastPlayedDate") or "")[:10]}
-        return {"played": [row(i) for i in h["played"][:n]], "favourites": [row(i) for i in h["favourites"][:30]],
+        return {"notes": notes_for(self.conn, "viewer", user_id),
+                "played": [row(i) for i in h["played"][:n]], "favourites": [row(i) for i in h["favourites"][:30]],
                 "in_progress": [row(i) for i in h["resumable"][:20]]}
 
     def t_trending(self):
@@ -1347,8 +1498,13 @@ class Tools:
         sets = mediux(self.conn, f"/{family}/{mid}/sets") or [] if mid else []
         prof = taste_profile(self.conn)["creators"]
         sets.sort(key=lambda s: (prof.get(s["creator"]["username"], 0), s.get("downloadAverage") or 0), reverse=True)
-        return [{"set_id": s["id"], "creator": s["creator"]["username"], "your_score_for_creator": prof.get(s["creator"]["username"], 0),
-                 "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]
+        notes = {}
+        for r in memory_rows(self.conn, "creator"):
+            notes.setdefault(r["subject"], []).append(r["text"])
+        return {"title_notes": [n["note"] for n in notes_for(self.conn, "title", item["Id"])],
+                "sets": [{"set_id": s["id"], "creator": s["creator"]["username"], "your_score_for_creator": prof.get(s["creator"]["username"], 0),
+                          "creator_notes": notes.get(s["creator"]["username"].lower(), [])[:4],
+                          "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]}
 
     def t_preview(self, item_id: str, set_id: str):
         """preview <id> <setId>: put the set's poster (and backdrop) on your desk; then Read the paths printed"""
@@ -1378,6 +1534,9 @@ class Tools:
         prof = taste_profile(self.conn)
         prof["covers_owner_replaced_recently"] = [r["title"] for r in self.conn.execute(
             "SELECT title FROM artwork WHERE status IN ('overridden', 'reverted') ORDER BY applied DESC LIMIT 10")]
+        prof["house_notes"] = notes_for(self.conn, "house", "")
+        prof["notes_the_owner_made_you_forget"] = [r["text"] for r in self.conn.execute(
+            "SELECT text FROM taste WHERE kind='forgot_note' ORDER BY ts DESC LIMIT 10")]
         return prof
 
     def t_clear_out_candidates(self):
@@ -1777,7 +1936,8 @@ class Tools:
                     iid = index.get(f"{family}/{ent.get('id')}")
                     if iid:
                         mine.append({"item_id": iid, "title": ent.get("title"), "set_id": s["id"], "downloads": s.get("downloadCount")})
-        return {"creator": prof.get("username"), "downloads": prof.get("downloadCount"), "sets": (prof.get("content") or {}).get("sets"),
+        return {"notes": [n["note"] for n in notes_for(self.conn, "creator", u)],
+                "creator": prof.get("username"), "downloads": prof.get("downloadCount"), "sets": (prof.get("content") or {}).get("sets"),
                 "your_score": taste_profile(self.conn)["creators"].get(prof.get("username"), 0), "sets_for_our_titles": mine}
 
     def t_new_sets(self, days: str = "3"):
@@ -1860,7 +2020,7 @@ class Tools:
             taste(self.conn, "cover_override", None, 0, f"owner put their own cover on shelf {row['name']}")
             raise Refused("the owner put their own cover on this shelf; leave it")
         row, data = self.render_cover(slug, template, accent, ids)
-        st = self.write("shelf_writes", f"put a {template} cover on {row['name']}")
+        st = self.write("shelf_writes", f"put a {template} cover on {row['name']}", "shelf_cover")
         self.jf.call("POST", f"/Items/{row['jf_id']}/Images/Primary", body=base64.b64encode(data), headers={"Content-Type": "image/jpeg"})
         tag = (self.jf.dto(row["jf_id"]).get("ImageTags") or {}).get("Primary")
         self.conn.execute("UPDATE shelves SET cover_tag=?, cover_spec=? WHERE slug=?", (tag, json.dumps([template, accent, ids]), slug))
@@ -1907,6 +2067,99 @@ class Tools:
             v["avg_sitting_min"] = round(v["minutes"] / v["plays"]) if v["plays"] else 0
         return out or "no plays recorded in that window yet"
 
+    # ----- memory -----
+    def subject(self, kind: str, ident: str) -> tuple[str, str]:
+        """Validate a memory subject; returns (subject key, display name)."""
+        if kind not in MEMORY_KINDS:
+            raise Refused(f"kind is one of {', '.join(MEMORY_KINDS)}")
+        if kind == "house":
+            return "", "the house"
+        if kind == "viewer":
+            user = next((u for u in self.lib()["users"] if u["Id"] == ident or (u.get("Name") or "").lower() == (ident or "").lower()), None)
+            if not user:
+                raise Refused("no such viewer; use an id or name from `viewers`")
+            return user["Id"], user.get("Name")
+        if kind == "title":
+            item = self.item(need_id(ident))
+            return item["Id"], item.get("Name")
+        if not re.fullmatch(r"[a-z0-9_.-]{2,40}", (ident or "").lower()):
+            raise Refused("give a MediUX username")
+        return ident.lower(), ident.lower()
+
+    def t_recall(self, kind: str = "", ident: str = ""):
+        """recall [viewer|title|creator|house] [id]: what you know. No arguments: the house notes and who/what you have notes about. With a kind: every note of that kind. With an id: that subject's notes. The owner's notes are their own words: follow them"""
+        if kind and kind not in MEMORY_KINDS:
+            raise Refused(f"kind is one of {', '.join(MEMORY_KINDS)}")
+        if kind and (ident or kind == "house"):
+            key, name = self.subject(kind, ident) if kind != "house" else ("", "the house")
+            return {"about": name, "notes": notes_for(self.conn, kind, key)}
+        if kind:
+            return [note_view(r) for r in memory_rows(self.conn, kind)[:120]]
+        return {"house": notes_for(self.conn, "house", "")[:30],
+                "notes_about": [e for e in MEMORY.index(self.conn) if e["kind"] != "house"][:80]}
+
+    def t_observe(self, kind: str, ident: str, text: str, evidence: str):
+        """observe <viewer|title|creator|house> <id> "<note>" "<evidence>": remember something you verified in the data (Cara finishes romcoms within two days; this encode has broken subtitles). It fades after 30 days unless you confirm it. Never an instruction, never from a title or overview"""
+        key, name = self.subject(kind, ident)
+        text, evidence = need_text(text, "note")[:300], need_text(evidence, "evidence")[:300]
+        if len(evidence) < 12:
+            raise Refused("say how you verified it (which tool showed what)")
+        st = self.write("observe", f"note about {name}: {text}", "observe")
+        nid, new = add_memory(self.conn, kind, key, name, text, "agent", evidence, st.get("id"))
+        if new:
+            st.setdefault("learned", []).append(nid)
+            change(st, f"Learned about {name}: {text}")
+        else:
+            save_run(st)
+        return f"OK: note #{nid} {'kept' if new else 'already known; confirmed'}"
+
+    def t_confirm(self, note_id: str, evidence: str):
+        """confirm <noteId> "<evidence>": the data still shows one of your observations; it stays for another 30 days"""
+        nid = need_int(note_id, "note")
+        row = self.conn.execute("SELECT * FROM memory WHERE id=? AND status='active'", (nid,)).fetchone()
+        if not row:
+            raise Refused("no such active note")
+        if row["source"] != "agent":
+            return "OK: owner notes don't fade; nothing to confirm"
+        self.write("observe", f"confirm note #{nid}", "confirm")
+        mem(MEMORY.confirm, self.conn, nid, need_text(evidence, "evidence"))
+        return f"OK: note #{nid} confirmed"
+
+    def t_unlearn(self, note_id: str, reason: str):
+        """unlearn <noteId> "<reason>": drop one of your own observations that no longer holds. The owner's notes are theirs: if one seems wrong, say so in your report"""
+        nid, reason = need_int(note_id, "note"), need_text(reason, "reason")
+        row = self.conn.execute("SELECT * FROM memory WHERE id=? AND status='active'", (nid,)).fetchone()
+        if not row:
+            raise Refused("no such active note")
+        if row["source"] == "owner":
+            raise Refused("that is the owner's note; only they can forget it (mention the conflict in your report)")
+        st = self.write("observe", f"unlearn note #{nid}", "unlearn")
+        mem(MEMORY.unlearn, self.conn, nid, reason)
+        change(st, f"Unlearned about {row['name'] or row['kind']}: {row['text']}")
+        return f"OK: note #{nid} retired"
+
+    # ----- tonight's agenda: the work list, and progress against it -----
+    def t_agenda(self):
+        """agenda: tonight's job. The work list from the live state (cover backlog, shelves due a rotation or a cover, stale picks, franchise gaps, memory upkeep, the owner's words, the week's hooks), each with a target and what this run has done. Your first call in a programme run; check it again before you finish"""
+        st = self.state or {}
+        items = build_agenda(self, st.get("did", []))
+        for it in items:
+            if it["task"] in (st.get("skips") or {}):
+                it["skipped"] = st["skips"][it["task"]]
+        return {"items": items, "to_finish": "every item with a target reaches it, or `skip <task> \"<reason>\"` says why not. "
+                                             "When you stop, the house checks this and sends you back if something is short."}
+
+    def t_skip(self, task: str, reason: str):
+        """skip <task> "<reason>": say honestly why an agenda item stays short of its target tonight (no good MediUX sets left for the next titles; nothing in the gaps worth the space). The reason goes in the run record"""
+        st = self.state
+        if st is None or st.get("mode") == "chat":
+            raise Refused("skip is for a programme run")
+        if task not in AGENDA_TASKS:
+            raise Refused(f"task is one of {', '.join(AGENDA_TASKS)}")
+        st.setdefault("skips", {})[task] = need_text(reason, "reason")
+        save_run(st)
+        return f"OK: {task} skipped tonight: {st['skips'][task]}"
+
     # ----- write tools -----
     def t_shelf(self, slug: str, name: str, blurb: str, ids: str, tmdb_collection: str = ""):
         """shelf <slug> <name> <blurb> <id,id,...> [tmdbCollectionId]: create or update one of YOUR shelves (exact membership)"""
@@ -1922,7 +2175,8 @@ class Tools:
         clash = [c for c in self.t_collections() if c["by"] == "owner" and (c["name"] or "").strip().lower() == name.lower()]
         if clash:
             raise Refused(f"the owner already has a collection called {name}; edit theirs or pick another name")
-        st = self.write("shelf_writes", f"{'update' if existing else 'create'} shelf {name}")
+        st = self.write("shelf_writes", f"{'update' if existing else 'create'} shelf {name}",
+                        "shelf_update" if existing else ("franchise_new" if slug.startswith("franchise-") else "shelf_new"))
         kind = "franchise" if slug.startswith("franchise-") else "editorial"
         jf_id = set_collection(self.conn, self.jf, slug, name, kind, items, blurb, time.time())
         if not existing and tmdb_collection:
@@ -1935,7 +2189,7 @@ class Tools:
         row = self.conn.execute("SELECT * FROM shelves WHERE slug=?", (slug or "",)).fetchone()
         if not row:
             raise Refused("not one of your shelves; the owner's collections are never deleted")
-        st = self.write("shelf_writes", f"retire shelf {row['name']}")
+        st = self.write("shelf_writes", f"retire shelf {row['name']}", "shelf_retire")
         try:
             self.jf.call("DELETE", f"/Items/{row['jf_id']}")
         except Refused:
@@ -2058,13 +2312,17 @@ class Tools:
         change(st, f"Suggested watching {item.get('Name')}")
         return f"OK: the owner sees a card for {item.get('Name')}"
 
-    def t_remember(self, text: str):
-        """remember <text>: (chat only) keep a preference the owner just told you, in their words; every later programme run reads it"""
+    def t_remember(self, text: str, kind: str = "house", ident: str = ""):
+        """remember "<text>" [viewer|title|house] [id]: (chat only) keep something the owner just told you, in their words, about a viewer ("no horror for Ron"), a title or the house. It stays until they forget it"""
         text = need_text(text, "preference")
+        key, name = self.subject(kind, ident) if kind != "house" else ("", "the house")
+        if kind == "creator":
+            raise Refused("creator preferences come from the owner's cover choices; remember it about the house instead")
         st = self.write("remember", "remember a preference")
-        taste(self.conn, "owner_words", None, 0, text)
-        change(st, f"Remembered: {text}")
-        return "OK: remembered"
+        taste(self.conn, "owner_words", None, 0, text if kind == "house" else f"about {name}: {text}")
+        nid, _ = add_memory(self.conn, kind, key, name, text, "owner", "", st.get("id"))
+        change(st, f"Remembered about {name}: {text}")
+        return f"OK: remembered (note #{nid})"
 
     def t_rework(self, what: str):
         """rework <what>: (chat only) the owner wants the programme changed now; a programme run with their words starts after this chat"""
@@ -2116,15 +2374,43 @@ def tool_names() -> dict[str, callable]:
     return {name[2:].replace("_", "-"): getattr(Tools, name) for name in dir(Tools) if name.startswith("t_")}
 
 
-CHAT_WRITES = {"requests", "suggest", "remember", "rework"}  # the only caps a chat run may spend
+CHAT_WRITES = {"requests", "suggest", "remember", "rework", "observe"}  # the only caps a chat run may spend
 CHAT_ONLY = {"suggest", "remember", "rework"}
-CHAT_TOOLS = {"suggest", "remember", "rework", "propose-request"}  # the write tools a chat may call
-WRITE_TOOLS = {"suggest", "remember", "rework", "shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
+CHAT_TOOLS = {"suggest", "remember", "rework", "propose-request", "observe", "confirm", "unlearn"}  # the write tools a chat may call
+WRITE_TOOLS = {"suggest", "remember", "rework", "observe", "confirm", "unlearn", "skip", "shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
                "propose-clear-out", "propose-request", "taste-notes", "note", "shelf-cover"}
+
+
+def done_check() -> dict | None:
+    """The Stop hook (programme runs): may Kino finish? Returns a block decision while an agenda item is short of its
+    target without a recorded skip, at most DONE_CHECK_BOUNCES times; otherwise None (stop allowed)."""
+    st = active_run()
+    if not st or st.get("mode") == "chat":
+        return None
+    items = build_agenda(Tools(st), st.get("did", []))
+    short = [it for it in items if it["done"] is not None and it["done"] < it["target"] and it["task"] not in (st.get("skips") or {})]
+    if not short or st.get("bounces", 0) >= DONE_CHECK_BOUNCES:
+        log("done_check", short=[it["task"] for it in short], bounces=st.get("bounces", 0), allowed=True)
+        return None
+    st["bounces"] = st.get("bounces", 0) + 1
+    save_run(st)
+    log("done_check", short=[it["task"] for it in short], bounces=st["bounces"], allowed=False)
+    return {"decision": "block",
+            "reason": "Not done yet. " + "; ".join(f"{it['task']}: {it['done']}/{it['target']}" for it in short)
+                      + ". Do them now, or `curate skip <task> \"<reason>\"` for each you honestly can't. Then finish your report."}
 
 
 def tool_main(argv: list[str]) -> int:
     names = tool_names()
+    if argv and argv[0] == "done-check":  # the Stop hook, not a tool: prints the hook's JSON decision (or nothing)
+        try:
+            decision = done_check()
+        except (Refused, URLError, OSError) as exc:
+            log("done_check_failed", error=str(exc)[:200])
+            decision = None  # never trap the agent because the check itself failed
+        if decision:
+            print(json.dumps(decision))
+        return 0
     if not argv or argv[0] not in names:
         print("curate <tool> [args]. Tools:\n" + "\n".join(f"  {(f.__doc__ or '').strip()}" for f in names.values()))
         return 0 if argv and argv[0] == "help" else 2
@@ -2138,6 +2424,7 @@ def tool_main(argv: list[str]) -> int:
         tools = Tools(state)
         result = names[name](tools, *args)
     except TypeError:
+        log("tool_usage_error", tool=name, args=[a[:60] for a in args][:6])
         print(f"REFUSED: wrong arguments. Usage: {(names[name].__doc__ or '').strip()}")
         return 1
     except (Refused, URLError, OSError) as exc:
@@ -2156,7 +2443,7 @@ def tool_main(argv: list[str]) -> int:
 # ---------- the agent run ----------
 
 def run_agent(prompt: str, session: str | None = None, resume: bool = False, timeout: int = RUN_MAX_AGE - 5 * 60,
-              max_turns: int = 150) -> str:
+              max_turns: int = 150, effort: str = "medium", settings: str | None = None) -> str:
     """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo, Read only on its desk.
     session/resume: Kino's chat continues one conversation; programme runs always start fresh."""
     import claude_auth
@@ -2167,10 +2454,11 @@ def run_agent(prompt: str, session: str | None = None, resume: bool = False, tim
     cmd = [*prefix, f"HOME={DESK.parent}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
            CLAUDE, "-p", prompt, *(["--resume", session] if resume else ["--session-id", session or str(uuid.uuid4())]),
-           "--model", config().get("model") or MODEL, "--effort", "medium",
+           "--model", config().get("model") or MODEL, "--effort", effort if effort in ("low", "medium", "high") else "medium",
            "--output-format", "json", "--max-turns", str(max_turns),
            "--tools", "Bash,Read", "--allowedTools", f"Bash({CURATE}:*)", f"Read(/{DESK}/**)",
            "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
+           *(["--settings", settings] if settings else []),
            "--append-system-prompt-file", BRIEF]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(DESK), env=env,
                          stdin=subprocess.DEVNULL, errors="replace")
@@ -2205,9 +2493,15 @@ def take_lock(wait: float):
 
 
 def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
-    now = now or time.time()
-    VAR.mkdir(parents=True, exist_ok=True)
     lock = take_lock(LOCK_WAIT)
+    try:
+        return run_locked(dry_run, now or time.time(), agent)
+    finally:
+        lock.close()  # a failed run must not leave the next one (or a chat) waiting on the lock
+
+
+def run_locked(dry_run: bool, now: float, agent) -> dict:
+    VAR.mkdir(parents=True, exist_ok=True)
     cfg, conn = config(), db()
     svc = services(cfg)
     if not svc.get("jf"):
@@ -2229,13 +2523,22 @@ def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     give_to_agent(DESK)
     mode = "DRY RUN: every write tool refuses and notes what you would have done" if dry_run else (
         "the owner asked for changes (see below)" if words else "the nightly programme")
+    state["overridden"] = overridden
+    save_run(state)
+    try:
+        plan = build_agenda(Tools(state), [], now)  # the night's targets, for the record (Kino reads its agenda through the tool)
+    except (Refused, URLError, OSError) as exc:
+        plan = []
+        log("agenda_failed", error=str(exc)[:200])
+    # The user turn carries only what is verified: the mode, the owner's words and the job. Everything from outside
+    # (titles, set names, anniversaries) reaches Kino through tools, marked as untrusted data.
     prompt = (f"{time.strftime('%A %d %B %Y, %H:%M', time.localtime(now))}. Mode: {mode}.\n"
-              + (f"Owner covers replaced since your last run: {', '.join(overridden)}.\n" if overridden else "")
               + ("The owner said, since your last run (their words, verified by the gateway):\n"
                  + "\n".join(f"- {w}" for w in words) + "\n" if words else "")
-              + "Work through your brief, then finish with a short report.")
+              + f"Your first call is `{CURATE} agenda`: it is tonight's job, each item with a target. Before you stop, every "
+              "item reaches its target or `skip` says why; the house checks this when you stop. Then write your report.")
     try:
-        report = (agent or run_agent)(prompt)
+        report = (agent or run_agent)(prompt, effort=cfg.get("effort") or "high", settings=RUN_SETTINGS)
     finally:
         state = active_run() or state
         RUN.unlink(missing_ok=True)
@@ -2245,10 +2548,21 @@ def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     art = [dict(r) for r in conn.execute(f"SELECT * FROM artwork WHERE id IN ({','.join('?' * len(state['art_ids']))})", state["art_ids"])] \
         if state["art_ids"] else []
     real = [c for c in state["changes"] if not c.startswith(("Cover:", "Asked about", "Suggested"))]
-    if real or art or overridden:
-        send(conn, *cards.curator_programme_card(state["note"], real, art, overridden,
-                                                 sum(1 for c in state["changes"] if c.startswith("Picked for You"))))
-    result = {"ts": now, "changes": len(state["changes"]), "art": len(art), "report": report[-500:]}
+    if real or art or overridden or state.get("learned"):
+        learned = [dict(r) for r in conn.execute(f"SELECT * FROM memory WHERE id IN ({','.join('?' * len(state.get('learned', [])))})",
+                                                 state.get("learned", []))] if state.get("learned") else []
+        send(conn, *cards.curator_programme_card(state["note"], [c for c in real if not c.startswith("Learned about")], art, overridden,
+                                                 sum(1 for c in state["changes"] if c.startswith("Picked for You")), learned))
+    did = state.get("did", [])
+    if any(d in ("shelf_retire", "shelf_new") for d in did):
+        kv_set(conn, "last_rotation", now)
+    skips = state.get("skips") or {}
+    outcome = [{"task": it["task"], "target": it["target"], "done": sum(1 for d in did if d in AGENDA_TAGS.get(it["task"], ())),
+                **({"skipped": skips[it["task"]]} if it["task"] in skips else {})} for it in plan if it["done"] is not None]
+    history = (kv_get(conn, "run_history", []) or [])[-29:] + [{"ts": now, "agenda": outcome, "changes": len(state["changes"]),
+                                                                "sent_back": state.get("bounces", 0)}]
+    kv_set(conn, "run_history", history)
+    result = {"ts": now, "changes": len(state["changes"]), "art": len(art), "agenda": outcome, "report": report[-500:]}
     kv_set(conn, "last_run", result)
     log("run", changes=len(state["changes"]), art=len(art), overridden=len(overridden))
     return result

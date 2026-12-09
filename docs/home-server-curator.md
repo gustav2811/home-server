@@ -26,6 +26,17 @@ The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` a
 - **Keep / Delete / Request / Skip** taps are remembered. A kept series is not suggested again for 6 months.
 - The editor writes short taste notes each night from all of the above.
 
+## What Kino remembers
+Kino uses the shared agent memory (`agent_memory.py`, also Marvin's) with its own store; nothing is shared between them. Notes about **viewers**, **titles**, **creators** and **the house**, in `curator.db` (`memory` table):
+- 📌 **Your notes:** what you tell Kino in chat, kept in your words and tied to a viewer or title ("no horror for Ron"). They never fade. Kino follows them wherever they apply, for example in that viewer's picks.
+- 👀 **Kino's observations:** things it verified in the data, each with its evidence ("Cara finishes romcoms within two days", "no English subtitles on this file"). They fade after 30 days unless the data shows them again. Kino can retire its own observations but never yours.
+- **Where notes appear:** at the point of use (a viewer's history, a title's details, a creator's sets), not in every prompt. `curate recall` lists everything.
+- **Your control:**
+  - Every new observation appears on the morning card with a **Forget** button.
+  - `/memory` in Kino's chat lists everything it keeps, each with **Forget**.
+  - Kino is told about anything you make it forget, so it doesn't learn it again.
+- **Not claude-mem:** that is session memory for coding. It records every tool call through an extra model call, has no notion of people or titles, and writes memory from raw tool output with no evidence or owner check.
+
 ## Chatting with Kino
 Kino's Telegram chat is a conversation as well as a card feed.
 - **Instant acknowledgement**: the gateway reacts 👀 to your message the moment it arrives, and shows "typing…" until the answer lands (at most 2 minutes). Marvin's chat works the same way.
@@ -97,3 +108,11 @@ Removing the curator leaves your library intact: delete its collections and the 
   - The installed Claude Code (2.1.218) refuses Opus 5.5, so the curator runs on Sonnet 5.5 (`model` in `curator.json`).
   - An API error had passed as an empty programme; it now fails the run.
 - Not yet seen: a clear-out card and its Delete confirm dialog in Slack (there are no candidates yet), and `weather` (no location set).
+
+## Deployment record (2026-12-09): agenda, Stop hook, shared memory
+- **Backups:** code, sudoers and both databases are in `/var/backups/home-server-devops/pre-memory.PakgJr`.
+- **Tests:** 290 of 291 pass on the server. The exception is `test_engineer.Media.test_refuses_what_it_should`, which fails the same way on `main` there. `testenv` doesn't redirect `OPS_AGENT_HOME`, so on the server the test uses Marvin's real home folder. It's a test-environment gap, not a production change.
+- **Marvin's migration:** the one owner preference (no Home Assistant restarts 18:00–22:00) is now an owner note, and the one kept house note (flaresolverr has no healthcheck) is now a fact. Nothing is left to review, and `/memory` shows both with Forget.
+- **Kino's dry run:** the agenda was met. 6 covers in 6, picks for a viewer who had none, and a calendar hook (Judi Dench's birthday, Diamonds Are Forever at 55). The Stop hook fired (`done_check allowed`).
+- **Stop hook check:** a separate live test confirmed that a Stop hook block is honoured under `claude -p`. The hook blocked once, Claude carried out the instruction, then finished.
+- **`skip_viewers`:** set to `["gustav-admin"]` (an admin account, not a viewer).

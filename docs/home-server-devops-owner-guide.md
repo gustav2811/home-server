@@ -28,7 +28,7 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
 | 👀 `All good` | Looked, nothing to do | Nothing |
 | 🔐 `May I use root?` | It wants to run one command as root | See "Approving root" below |
 | 🔐 `root running…` / `done ✓` | A root command you approved (one message, updated) | Watch. **Revoke root** stops it |
-| 📝 `May I remember this?` | It verified a fact about the house and wants to keep it | **Keep** if the fact and basis are right, else **Discard** |
+| 📝 `Noted: <fact>` | It verified a fact about the house and kept it (no approval needed) | Nothing. **Forget** if it's wrong; /memory lists everything it keeps |
 | ☀️ `Morning!` / 🔔 `While you were snoozed` | What happened while it was being quiet | Read; reply for details |
 | 🗓️ `Weekly check` / tidy-up | Sunday review and memory tidy-up (both read-only) | Nothing, unless it proposes notes |
 | 🧹 `Clear out <series>?` | The curator suggests deleting a series nobody watches | **Delete files** (permanent: a second message asks you to confirm) or **Keep**. Arrives in the curator's chat |
@@ -40,7 +40,7 @@ Cards with buttons. **Details** shows the full report, **Snooze 1h** silences pr
 - **Any text** goes to the agent. It answers in a few lines.
 - **One long conversation:** a plain message continues your ongoing chat with Marvin, however long ago it was. After 7 days (or 60 messages) it quietly starts a fresh session with a short recap of your last exchanges, so each message stays cheap.
 - **Swipe to reply to a notification** to continue that incident with its own context instead.
-- It **searches past incidents** before guessing, and proposes **house notes** (facts it verified) that you keep or discard; it never remembers a house fact without your tap.
+- It **searches past incidents** before guessing, and keeps **facts** it verified (with how it knows) in its memory. No approval needed: each new one is posted with **Forget**, they fade after 90 days unless it sees them again, and /memory lists them all. Your preferences live there too, until you forget them.
 - Ask it to **remember** a preference ("don't restart Home Assistant after 18:00"). You will see `Noted:` under its reply, and it follows the note on every later run.
 - It can schedule its own **follow-ups** (for example "check again in 30 minutes"). The result comes back as a reply to the original notification.
 - It can do what the runbook allows (restarts, logs, disk prune, compose override fixes at stage 2) when you ask. It cannot widen its own powers. Anything more goes through a root request.

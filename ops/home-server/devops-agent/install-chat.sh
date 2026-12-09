@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 (( EUID == 0 )) || { echo "run as root" >&2; exit 2; }
-python3 -m py_compile chart.py seerr_hook.py chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py claude_auth.py attention.py curator.py curate shelf_covers.py
+python3 -m py_compile chart.py seerr_hook.py chat_gateway.py chat_root.py devops_run.py devops_events.py ops.py elevation.py elevation_hook.py approve_web.py cards.py claude_auth.py attention.py curator.py curate shelf_covers.py agent_memory.py
 python3 -c 'import json,sys; json.load(open("agent-settings.json"))'
 ./install.sh
 install -d -m 0755 -o root -g root /opt/home-server-devops/bin
@@ -39,6 +39,9 @@ install -m 0755 -o root -g root chart.py /opt/home-server-devops/bin/chart.py
 install -m 0755 -o root -g root seerr_hook.py /opt/home-server-devops/bin/seerr_hook.py
 install -m 0755 -o root -g root curate /opt/home-server-devops/bin/curate
 install -m 0644 -o root -g root shelf_covers.py /opt/home-server-devops/bin/shelf_covers.py
+install -m 0644 -o root -g root agent_memory.py /opt/home-server-devops/bin/agent_memory.py
+python3 -c 'import json; json.load(open("curator-settings.json"))'
+install -m 0644 -o root -g root curator-settings.json /opt/home-server-devops/curator-settings.json
 python3 -c "import PIL" 2>/dev/null || echo "warning: python3-pil missing; shelf covers will be refused (apt install python3-pil fonts-bebas-neue fonts-league-spartan fonts-ebgaramond)"
 visudo -cf 91-home-server-curator
 install -m 0440 -o root -g root 91-home-server-curator /etc/sudoers.d/91-home-server-curator

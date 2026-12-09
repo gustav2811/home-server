@@ -225,22 +225,93 @@ def fire_due_timers(now: float | None = None) -> int:
 
 # ---------- owner notes ----------
 
-def read_notes() -> list[str]:
+# ---------- memory: the shared agent_memory feature, with Marvin's own store (events.db) ----------
+# The owner's preferences (ops remember) are owner notes: permanent, followed, forgotten only by the owner. Marvin's
+# verified facts (ops note) are kept at once, carry their evidence, fade after FACT_DAYS unless confirmed, and each is
+# posted to the owner with Forget. No approvals (review "after"), like Kino; nothing is shared between the two stores.
+
+import agent_memory  # noqa: E402  (installed beside this file)
+
+MEMORY_KINDS = ("house", "service", "disk")
+FACT_DAYS = 90
+MEMORY = agent_memory.Memory(MEMORY_KINDS, review="after", fade_days=FACT_DAYS, per_subject=15, total=80, max_text=NOTE_MAX_CHARS,
+                             owner_label="owner (their words: follow them)", agent_label="you (verified fact)")
+
+
+def memory_db():
+    """events.db with the memory table ready and the old stores migrated once (owner-notes.md, Keep/Discard notes)."""
+    db = connect()
+    MEMORY.ensure(db)
+    db.execute("CREATE TABLE IF NOT EXISTS memory_meta(k TEXT PRIMARY KEY, v TEXT)")
+    if db.execute("SELECT 1 FROM memory_meta WHERE k='migrated'").fetchone() is None:
+        _migrate(db)
+        db.execute("INSERT OR REPLACE INTO memory_meta(k, v) VALUES('migrated', ?)", (str(int(time.time())),))
+    return db
+
+
+def _migrate(db) -> None:
     try:
-        return [line for line in NOTES.read_text().splitlines() if line.strip()][:NOTES_MAX_LINES]
+        lines = [line for line in NOTES.read_text().splitlines() if line.strip()]
     except OSError:
+        lines = []
+    for line in lines[:NOTES_MAX_LINES]:
+        try:
+            MEMORY.add(db, "house", "", "the house", line, "owner")
+        except agent_memory.Refused:
+            pass
+    db.executescript(NOTE_SCHEMA)
+    for r in db.execute("SELECT * FROM house_notes WHERE (status='kept') OR (status='proposed' AND kind='add') ORDER BY id").fetchall():
+        try:
+            MEMORY.add(db, "house", "", "the house", r["text"], "agent", f"{r['basis']} (house note #{r['id']}, {r['status']})")
+        except agent_memory.Refused:
+            pass
+    db.execute("UPDATE house_notes SET status='migrated' WHERE status IN ('kept', 'proposed')")
+
+
+def _mem(call, *args, **kw):
+    try:
+        return call(*args, **kw)
+    except agent_memory.Refused as exc:
+        raise Refused(str(exc))
+
+
+def owner_rows() -> list[dict]:
+    db = memory_db()
+    try:
+        return sorted((r for r in MEMORY.rows(db) if r["source"] == "owner"), key=lambda r: r["created"])[:NOTES_MAX_LINES]
+    finally:
+        db.close()
+
+
+def read_notes() -> list[str]:
+    """The owner's standing preferences, oldest first (numbered 1..n for `ops forget-note`)."""
+    try:
+        return [r["text"] for r in owner_rows()]
+    except sqlite3.Error:
         return []
 
 
 def write_notes(lines: list[str]) -> None:
-    tmp = NOTES.with_suffix(".tmp")
-    tmp.write_text("".join(f"{line}\n" for line in lines))
-    os.chmod(tmp, 0o644)
-    tmp.replace(NOTES)
+    """The owner's notes become exactly these (`forget` passes [] to clear them all)."""
+    keep = set(lines)
+    db = memory_db()
+    try:
+        have = set()
+        for r in MEMORY.rows(db):
+            if r["source"] == "owner":
+                if r["text"] in keep:
+                    have.add(r["text"])
+                else:
+                    MEMORY.forget(db, r["id"])
+        for line in lines:
+            if line not in have:
+                MEMORY.add(db, "house", "", "the house", line, "owner")
+    finally:
+        db.close()
 
 
-def remember(text: str) -> int:
-    """Append an owner note (called by `ops remember`). Only during runs the owner started:
+def remember(text: str, kind: str = "house", subject: str = "") -> int:
+    """Store an owner note (called by `ops remember`). Only during runs the owner started:
     an alert run reading hostile logs must never be able to plant a lasting instruction."""
     run = current_run()
     if run is None or run.get("kind") != "owner":
@@ -248,23 +319,89 @@ def remember(text: str) -> int:
     text = " ".join(text.split())
     if not 3 <= len(text) <= NOTE_MAX_CHARS or any(ord(c) < 32 for c in text):
         raise Refused(f"a note must be 3 to {NOTE_MAX_CHARS} plain characters")
-    lines = read_notes()
-    if len(lines) >= NOTES_MAX_LINES:
-        raise Refused(f"notes are full ({NOTES_MAX_LINES} lines); ask the owner which to forget")
-    write_notes(lines + [text])
-    return len(lines) + 1
+    if len(read_notes()) >= NOTES_MAX_LINES:
+        raise Refused(f"notes are full ({NOTES_MAX_LINES}); ask the owner which to forget")
+    db = memory_db()
+    try:
+        _mem(MEMORY.add, db, kind, subject, subject or "the house", text, "owner")
+    finally:
+        db.close()
+    return read_notes().index(text) + 1 if text in read_notes() else len(read_notes())
 
 
 def forget_note(number: str) -> str:
     run = current_run()
     if run is None or run.get("kind") != "owner":
         raise Refused("notes can only be changed while answering an owner message")
-    lines = read_notes()
-    if not number.isdigit() or not 1 <= int(number) <= len(lines):
-        raise Refused(f"note number must be 1 to {len(lines)}")
-    removed = lines.pop(int(number) - 1)
-    write_notes(lines)
-    return removed
+    rows = owner_rows()
+    if not number.isdigit() or not 1 <= int(number) <= len(rows):
+        raise Refused(f"note number must be 1 to {len(rows)}")
+    db = memory_db()
+    try:
+        MEMORY.forget(db, rows[int(number) - 1]["id"])
+    finally:
+        db.close()
+    return rows[int(number) - 1]["text"]
+
+
+def note_fact(kind: str, subject: str, text: str, evidence: str) -> tuple[int, bool]:
+    """Marvin keeps a fact he verified (`ops note`). Any run may write one: it carries evidence, fades unless
+    confirmed, and the owner sees it with Forget."""
+    run = current_run()
+    if run is None:
+        raise Refused("no agent run in progress")
+    if kind not in MEMORY_KINDS:
+        raise Refused(f"kind is one of {', '.join(MEMORY_KINDS)}")
+    if kind != "house" and not re.fullmatch(r"[a-z0-9][a-z0-9_.@-]{0,80}", subject or ""):
+        raise Refused("name the service or disk (a container, unit or device name)")
+    text, evidence = " ".join(str(text).split()), " ".join(str(evidence).split())
+    if not (PLAIN.fullmatch(text) and len(text) <= HOUSE_MAX_CHARS):
+        raise Refused(f"a fact must be 3 to {HOUSE_MAX_CHARS} plain characters")
+    if not (PLAIN.fullmatch(evidence) and len(evidence) <= HOUSE_BASIS_MAX):
+        raise Refused(f"the evidence must be 3 to {HOUSE_BASIS_MAX} plain characters: say how you verified it")
+    db = memory_db()
+    try:
+        return _mem(MEMORY.add, db, kind, subject if kind != "house" else "", subject or "the house", text, "agent", evidence,
+                    run.get("session"))
+    finally:
+        db.close()
+
+
+def confirm_fact(note_id: int, evidence: str) -> dict:
+    if current_run() is None:
+        raise Refused("no agent run in progress")
+    db = memory_db()
+    try:
+        return _mem(MEMORY.confirm, db, note_id, " ".join(str(evidence).split())[:HOUSE_BASIS_MAX])
+    finally:
+        db.close()
+
+
+def unlearn_fact(note_id: int, reason: str) -> dict:
+    if current_run() is None:
+        raise Refused("no agent run in progress")
+    db = memory_db()
+    try:
+        return _mem(MEMORY.unlearn, db, note_id, " ".join(str(reason).split())[:HOUSE_BASIS_MAX])
+    finally:
+        db.close()
+
+
+def forget_any(note_id: int) -> dict:
+    """The owner's Forget button: any note, theirs or Marvin's."""
+    db = memory_db()
+    try:
+        return _mem(MEMORY.forget, db, note_id)
+    finally:
+        db.close()
+
+
+def memory_rows(kind: str | None = None) -> list[dict]:
+    db = memory_db()
+    try:
+        return MEMORY.rows(db, kind)
+    finally:
+        db.close()
 
 
 # ---------- incidents (phase D) ----------
@@ -328,65 +465,43 @@ def open_incidents() -> list:
         return db.execute("SELECT * FROM incidents WHERE status='open' ORDER BY opened").fetchall()
 
 
-# ---------- house notes (phase D): proposed by Marvin, kept only by the owner ----------
+# ---------- house notes: the old Keep/Discard store, now migrated into the shared memory ----------
+# The table stays only so the one-time migration can read it; these functions keep their old callers working.
 
 NOTE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS house_notes(
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'add', text TEXT NOT NULL, basis TEXT NOT NULL,
   target INTEGER, status TEXT NOT NULL DEFAULT 'proposed', created REAL NOT NULL, decided REAL, session TEXT);
 """
-HOUSE_MAX_CHARS, HOUSE_BASIS_MAX, HOUSE_MAX_KEPT, HOUSE_MAX_PENDING = 200, 200, 40, 5
+HOUSE_MAX_CHARS, HOUSE_BASIS_MAX = 200, 200
 PLAIN = re.compile(r"^[^\x00-\x1f]{3,}$")
 
 
-def _notes(db):
-    db.executescript(NOTE_SCHEMA)
-    return db
-
-
 def propose_note(text: str, basis: str, kind: str = "add", target: int | None = None, now: float | None = None) -> int:
-    """Called by `ops propose-note` / `ops retire-note` during any run. Nothing is remembered until the owner keeps it."""
-    run = current_run()
-    if run is None:
-        raise Refused("no agent run in progress")
-    text, basis = " ".join(str(text).split()), " ".join(str(basis).split())
-    if not (PLAIN.fullmatch(text) and len(text) <= HOUSE_MAX_CHARS):
-        raise Refused(f"a house note must be 3 to {HOUSE_MAX_CHARS} plain characters")
-    if not (PLAIN.fullmatch(basis) and len(basis) <= HOUSE_BASIS_MAX):
-        raise Refused(f"the basis must be 3 to {HOUSE_BASIS_MAX} plain characters: say how you verified it")
-    with opened() as db:
-        _notes(db)
-        if db.execute("SELECT COUNT(*) FROM house_notes WHERE status='proposed'").fetchone()[0] >= HOUSE_MAX_PENDING:
-            raise Refused(f"{HOUSE_MAX_PENDING} proposals already wait for the owner; do not add more")
-        if kind == "retire":
-            row = db.execute("SELECT id FROM house_notes WHERE id=? AND status='kept'", (target,)).fetchone()
-            if row is None:
-                raise Refused("no kept house note with that number")
-        elif db.execute("SELECT COUNT(*) FROM house_notes WHERE status='kept'").fetchone()[0] >= HOUSE_MAX_KEPT:
-            raise Refused(f"{HOUSE_MAX_KEPT} house notes are kept already; propose retiring stale ones first")
-        return db.execute("INSERT INTO house_notes(kind, text, basis, target, created, session) VALUES (?,?,?,?,?,?)",
-                          (kind, text, basis, target, now or time.time(), run["session"])).lastrowid
+    """Old `ops propose-note` / `retire-note`: a fact is kept at once now; retiring unlearns it."""
+    if kind == "retire":
+        unlearn_fact(int(target or 0), basis)
+        return int(target or 0)
+    return note_fact("house", "", text, basis)[0]
 
 
 def decide_note(note_id: int, keep: bool, now: float | None = None) -> dict:
-    """The owner's tap. Keeping an 'add' stores the fact; keeping a 'retire' retires its target."""
-    with opened() as db:
-        _notes(db)
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM house_notes WHERE id=?", (note_id,)).fetchone()
-        if row is None or row["status"] != "proposed":
-            db.execute("COMMIT")
-            raise Refused("that proposal was already decided")
-        now = now or time.time()
-        db.execute("UPDATE house_notes SET status=?, decided=? WHERE id=?", ("kept" if keep and row["kind"] == "add" else
-                                                                            "applied" if keep else "discarded", now, note_id))
-        if keep and row["kind"] == "retire":
-            db.execute("UPDATE house_notes SET status='retired', decided=? WHERE id=? AND status='kept'", (now, row["target"]))
-        db.execute("COMMIT")
-        return dict(row)
+    """An old Keep/Discard button still in the chat: Keep changes nothing, Discard forgets the note."""
+    db = memory_db()
+    try:
+        row = MEMORY._row(db, note_id)
+    finally:
+        db.close()
+    if row is None:
+        raise Refused("no such note")
+    if not keep:
+        forget_any(note_id)
+    return {**row, "kind": "add"}
 
 
 def house_notes(status: str = "kept") -> list:
-    with opened() as db:
-        _notes(db)
-        return db.execute("SELECT * FROM house_notes WHERE status=? ORDER BY id", (status,)).fetchall()
+    """Marvin's facts as the old house-note rows (id, text, basis). Nothing is 'proposed' any more."""
+    if status != "kept":
+        return []
+    return [{"id": r["id"], "text": r["text"], "basis": r["evidence"] or "", "kind": "add", "subject": r["name"],
+             "source": r["source"]} for r in memory_rows() if r["source"] == "agent"]

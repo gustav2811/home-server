@@ -55,11 +55,11 @@ MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
 ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause", "resume": "resume",
            "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "snooze_morning": "snooze",
            "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
-NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
-CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert|approve|decline)_([0-9]{1,9})$")
+NOTE_ACTION = re.compile(r"^(keep|discard|forget)_note_([0-9]{1,9})$")
+CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert|approve|decline|forget)_([0-9]{1,9})$")
 CALLBACK = re.compile(r"^(\??)([a-z_0-9]{1,40})(?:\|([a-z0-9:]{1,20}))?$")  # "?" = ask to confirm first
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home", "notebook", "enrolfaceid"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home", "notebook", "memory", "enrolfaceid"}
 SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOASTS = {"feedback_up": "Thanks! Noted 👍", "feedback_down": "Thanks for telling me. I'll take that into account 👎"}
@@ -90,6 +90,7 @@ CURATOR_HELP = ("Hi, I'm Kino, the house curator. I programme the Jellyfin shelv
                 "/pick  a film for tonight\n"
                 "/requests  what the household asked for, and where each one is\n"
                 "/new  what arrived lately\n"
+                "/memory  what I remember about everyone, with Forget buttons\n"
                 "/help  this list\n\n"
                 "Household requests show up here as cards; the ones that wait for you have Approve and Decline.")
 # Profile texts: description (the empty chat's "What can this bot do?", up to 512) and short (the profile's About, 120).
@@ -104,14 +105,14 @@ PROFILES = {
                 "House curator of your Jellyfin library: picks, requests and the shelves, every night."),
 }
 COMMANDS = {
-    "marvin": [("status", "short server status"), ("home", "dashboard"), ("notebook", "what I remember"),
+    "marvin": [("status", "short server status"), ("home", "dashboard"), ("memory", "what I remember"), ("notebook", "my engineering notebook"),
                ("details", "last notification in full"),
                ("snooze", "only problems for 1h"), ("unsnooze", "back to normal"), ("stop", "kill the running session"),
                ("pause", "kill switch"), ("resume", "alerts back on"), ("deny", "refuse the root request"),
                ("revoke", "end root access now"), ("enrolfaceid", "set up Face ID for root approvals"),
                ("forget", "clear owner notes"), ("help", "what I can do")],
     "curator": [("pick", "a film for tonight"), ("requests", "what the household asked for"), ("new", "what arrived lately"),
-                ("help", "what I can do")],
+                ("memory", "what I remember"), ("help", "what I can do")],
 }
 
 
@@ -128,7 +129,7 @@ def interpret(text: str, reply_notif: str | None, agent: str = "marvin") -> tupl
     if agent == "curator":
         if not words or (len(words) == 1 and head in ("help", "start", "commands")):
             return ("reply", CURATOR_HELP, "")
-        if len(words) == 1 and head in ("requests", "new"):
+        if len(words) == 1 and head in ("requests", "new", "memory"):
             return ("inbox", f"kino_{head}", "")
         if len(words) == 1 and head == "pick":
             return ("inbox", "message", "Pick something for me to watch tonight.")

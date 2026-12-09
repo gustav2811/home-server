@@ -527,7 +527,7 @@ class AgentRun(unittest.TestCase):
     def tearDown(self):
         self.patch.stop()
 
-    def agent(self, prompt):
+    def agent(self, prompt, **kw):
         self.prompt = prompt
         self.assertIsNotNone(c.active_run())
         curate("collections")
@@ -558,6 +558,194 @@ class AgentRun(unittest.TestCase):
         self.assertEqual(result["changes"][:2], ["(dry run) would create shelf Westeros", "(dry run) would set Ron's Picked for You"])
         self.assertEqual(self.net.called("POST", f"{JF}/Collections"), [])
         self.assertEqual(list((cr.SPOOL / "outbox").iterdir()), [])
+
+
+class Agenda(unittest.TestCase):
+    """Tonight's work list: computed from the live state, carried in the prompt, measured per run."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        c.RUN.unlink(missing_ok=True)
+
+    def items(self, did=(), now=None):
+        return {i["task"]: i for i in c.build_agenda(c.Tools(c.active_run()), list(did), now)}
+
+    def test_targets_come_from_the_state(self):
+        start_run()
+        a = self.items()
+        self.assertEqual(a["covers"]["target"], 6)  # 6 bare titles, budget 6
+        self.assertIn("Film a", a["covers"]["facts"])
+        self.assertEqual(a["refresh picks"]["target"], 1)  # Ron has no playlist yet
+        self.assertEqual(a["rotate a shelf"]["target"], 0)  # no shelves yet
+        self.assertEqual(self.items(["art", "art", "playlists"])["covers"]["done"], 2)
+
+    def test_rotation_is_weekly(self):
+        conn = c.db()
+        conn.execute("INSERT INTO shelves(slug, jf_id, name, kind, updated, created) VALUES('x', ?, 'Old Idea', 'editorial', 0, ?)",
+                     ("c" * 32, time.time() - 8 * 86400))
+        conn.commit()
+        start_run()
+        self.assertEqual(self.items()["rotate a shelf"]["target"], 1)
+        c.kv_set(conn, "last_rotation", time.time() - 2 * 86400)
+        self.assertEqual(self.items()["rotate a shelf"]["target"], 0)
+
+    def test_user_turn_is_verified_text_only_and_the_agenda_comes_by_tool(self):
+        seen = {}
+        c.taste(c.db(), "owner_words", None, 0, "more noir please")
+        def agent(prompt, **kw):
+            seen.update(prompt=prompt, effort=kw.get("effort"), settings=kw.get("settings"))
+            curate("playlist", "7" * 32, ",".join(["a" * 32, "b" * 32, "d" * 32]))
+            seen["agenda"] = json.loads(curate("agenda")[1].splitlines()[1])["items"]
+            return "Agenda: covers 0/6, no good sets."
+        with patch.object(at, "quiet", return_value=False):
+            result = c.run(agent=agent)
+        self.assertIn("more noir please", seen["prompt"])  # the owner's verified words stay in the user turn
+        self.assertIn("curate agenda", seen["prompt"])
+        self.assertNotIn("Film a", seen["prompt"])  # outside text (titles) never reaches the user turn
+        self.assertEqual((seen["effort"], seen["settings"]), ("high", c.RUN_SETTINGS))
+        picks = next(i for i in seen["agenda"] if i["task"] == "refresh picks")
+        self.assertEqual((picks["done"], picks["target"]), (1, 0))  # done during the run; the playlist is now fresh
+        outcome = {o["task"]: (o["done"], o["target"]) for o in result["agenda"]}
+        self.assertEqual(outcome["covers"], (0, 6))
+        self.assertEqual(outcome["refresh picks"], (1, 1))
+        self.assertEqual(c.kv_get(c.db(), "run_history")[-1]["agenda"], result["agenda"])
+
+    def test_done_check_sends_kino_back_until_done_or_skipped(self):
+        start_run()
+        first = c.done_check()
+        self.assertEqual(first["decision"], "block")
+        self.assertIn("covers: 0/6", first["reason"])
+        for task in ("covers", "refresh picks"):
+            self.assertEqual(curate("skip", task, "no good sets left for the bare titles tonight")[0], 0)
+        self.assertIn("task is one of", curate("skip", "nap", "tired")[1])
+        self.assertIsNone(c.done_check())  # everything short is skipped with a reason: Kino may stop
+        self.assertEqual(c.active_run()["bounces"], 1)
+
+    def test_done_check_never_traps_the_agent(self):
+        start_run()
+        self.assertIsNotNone(c.done_check())
+        self.assertIsNotNone(c.done_check())
+        self.assertIsNone(c.done_check())  # after two bounces the run may end; the gap stays in the record
+        c.RUN.unlink()
+        self.assertIsNone(c.done_check())  # no run (or a chat): nothing to check
+        rc, out = curate("done-check")
+        self.assertEqual((rc, out), (0, ""))
+
+    def test_skip_viewers_hides_admin_accounts(self):
+        start_run()
+        self.assertEqual(self.items()["refresh picks"]["target"], 1)
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "skip_viewers": ["RON"]}))
+        self.assertEqual(self.items()["refresh picks"]["target"], 0)
+        self.assertEqual(json.loads(curate("viewers")[1].splitlines()[1]), [])
+
+    def test_usage_errors_are_logged(self):
+        curate("habits", "1", "2", "3")
+        self.assertIn('"tool_usage_error"', c.LOG.read_text())
+
+
+class Memory(unittest.TestCase):
+    """Notes about viewers, titles, creators and the house: the owner's (permanent) and Kino's (evidence, fade, Forget)."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        c.RUN.unlink(missing_ok=True)
+
+    def read(self, *args):
+        rc, out = curate(*args)
+        self.assertEqual(rc, 0, out)
+        return json.loads(out.splitlines()[1])
+
+    def test_owner_notes_follow_the_viewer(self):
+        state = start_run(remember=5)
+        state["mode"] = "chat"
+        c.save_run(state)
+        rc, out = curate("remember", "no horror, she's eight", "viewer", "Ron")
+        self.assertEqual(rc, 0, out)
+        c.RUN.unlink()
+        hist = self.read("history", "7" * 32)
+        self.assertEqual([(n["note"], n["source"][:5]) for n in hist["notes"]], [("no horror, she's eight", "owner")])
+        self.assertEqual(self.read("viewers")[0]["owner_notes"], ["no horror, she's eight"])
+        start_run()
+        picks = next(i for i in c.build_agenda(c.Tools(c.active_run()), []) if i["task"] == "refresh picks")
+        self.assertIn("Ron: no horror", picks["facts"])  # the rule rides along with the work it governs
+
+    def test_observations_need_evidence_dedupe_and_fade(self):
+        start_run()
+        self.assertIn("say how you verified", curate("observe", "title", "a" * 32, "no English subtitles", "media")[1])
+        rc, out = curate("observe", "title", "a" * 32, "No English subtitles.", "media a: subtitles [] in curate media")
+        self.assertEqual(rc, 0, out)
+        rc, out = curate("observe", "title", "a" * 32, "no english subtitles", "checked media again tonight")
+        self.assertIn("already known; confirmed", out)  # the same fact twice is one note, confirmed
+        item = self.read("item", "a" * 32)
+        self.assertEqual(len(item["notes"]), 1)
+        self.assertEqual(item["notes"][0]["confirmed"], 1)
+        nid = item["notes"][0]["note_id"]
+        conn = c.db()
+        conn.execute("UPDATE memory SET confirmed=? WHERE id=?", (time.time() - 31 * 86400, nid))
+        conn.commit()
+        self.assertEqual(self.read("item", "a" * 32)["notes"], [])  # faded: no longer surfaced
+        self.assertEqual(conn.execute("SELECT status FROM memory WHERE id=?", (nid,)).fetchone()[0], "faded")
+
+    def test_kino_cannot_unlearn_the_owners_notes_but_the_owner_can_forget_anything(self):
+        conn = c.db()
+        own, _ = c.add_memory(conn, "house", "", "the house", "no horror before 8pm", "owner")
+        mine, _ = c.add_memory(conn, "house", "", "the house", "weekends lean to series", "kino", "habits: 70% episodes on weekends")
+        start_run()
+        self.assertIn("only they can forget", curate("unlearn", str(own), "seems old")[1])
+        self.assertEqual(curate("unlearn", str(mine), "habits changed")[0], 0)
+        note, card = c.decide("forget", own)
+        self.assertIn("Forgotten", note)
+        self.assertEqual(self.read("recall", "house")["notes"], [])
+
+    def test_forgotten_observations_are_flagged_to_kino(self):
+        conn = c.db()
+        nid, _ = c.add_memory(conn, "viewer", "7" * 32, "Ron", "likes musicals", "kino", "history: 3 musicals finished")
+        c.forget_memory(nid)
+        self.assertIn("owner made me forget: likes musicals", self.read("taste")["notes_the_owner_made_you_forget"][0])
+
+    def test_new_observations_reach_the_morning_card_with_forget(self):
+        def agent(prompt, **kw):
+            curate("observe", "viewer", "7" * 32, "watches late, after 22:00", "habits: 9 of 10 plays after 22:00")
+            return "done"
+        with patch.object(at, "quiet", return_value=False):
+            c.run(agent=agent)
+        card = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())][-1]
+        flat = json.dumps(card["blocks"])
+        self.assertIn("Learned about Ron", flat)
+        self.assertRegex(flat, r"cur_forget_[0-9]+")
+
+    def test_memory_card_and_forget_button_routing(self):
+        conn = c.db()
+        c.add_memory(conn, "viewer", "7" * 32, "Ron", "no horror", "owner")
+        text, blocks = c.memory_card()
+        self.assertIn("1 thing", text)
+        ids = [b["accessory"]["action_id"] for b in blocks if b.get("accessory")]
+        self.assertTrue(ids and all(gw.CURATOR_ACTION.fullmatch(i) for i in ids))
+        self.assertTrue(cr.CURATOR_ARG.fullmatch("forget:1"))
+        self.assertEqual(gw.interpret("/memory", None, "curator"), ("inbox", "kino_memory", ""))
+
+    def test_caps_per_subject(self):
+        conn = c.db()
+        for k in range(c.MEMORY_PER_SUBJECT):
+            c.add_memory(conn, "title", "a" * 32, "Film a", f"fact number {k}", "kino", "evidence for it")
+        with self.assertRaises(c.Refused):
+            c.add_memory(conn, "title", "a" * 32, "Film a", "one too many", "kino", "evidence for it")
 
 
 class Chat(unittest.TestCase):
