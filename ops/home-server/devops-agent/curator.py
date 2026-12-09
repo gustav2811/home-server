@@ -1256,7 +1256,8 @@ def build_agenda(t: "Tools", did: list[str], now: float | None = None) -> list[d
     words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts", (last.get("ts", 0),))]
     if words:
         items.insert(0, {"task": "the owner's words", "target": len(words), "done": None,
-                         "facts": " | ".join(words)[:600], "how": "act on these first; say in your report what you changed for each"})
+                         "facts": " | ".join(words)[:600],
+                         "how": "act on these first; the house doesn't count this one: say in your report what you changed for each"})
     try:
         cal = t.t_calendar("7")
         hooks = [f"{h['date'][5:]} {h['holiday']}" for h in cal["holidays"]] + \
@@ -1266,7 +1267,8 @@ def build_agenda(t: "Tools", did: list[str], now: float | None = None) -> list[d
         hooks = []
     items.append({"task": "use a hook", "target": 1 if hooks else 0, "done": None,
                   "facts": "; ".join(hooks) or "nothing notable this week",
-                  "how": "work one into a shelf, a blurb, a cover or a pick (weather too)"})
+                  "how": "work one into a shelf, a blurb, a cover or a pick (weather too). The house doesn't count this one: "
+                         "say in your report what you did with it"})
     return items
 
 
