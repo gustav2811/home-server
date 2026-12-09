@@ -17,6 +17,7 @@ renders them to Telegram HTML plus an inline keyboard. Every piece of text is HT
 so model or log text can never become markup, and links survive only to our own approval host.
 """
 import html
+import http.client
 import json
 import os
 import re
@@ -25,7 +26,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SPOOL = Path(os.environ.get("CHAT_SPOOL", "/var/spool/home-server-devops-chat"))
@@ -76,9 +77,20 @@ HELP = ("Hi, I'm Marvin, your house steward. This chat is our one long conversat
         "/deny  refuse the pending root request\n"
         "/revoke  end root access now and stop running root commands\n"
         "/help  this list")
-CURATOR_HELP = ("Hi, I'm the curator. I programme the Jellyfin shelves every night and post what I changed here. "
+CURATOR_HELP = ("Hi, I'm Kino, the house curator. I programme the Jellyfin shelves every night and post what I changed here. "
                 "Tell me in plain words what you'd like different (\"less neon, more film noir\", \"no kids films in Ron's picks\") "
                 "and I'll rework tonight's programme. Use the buttons on my cards to delete, keep, request or revert.")
+# Profile texts: description (the empty chat's "What can this bot do?", up to 512) and short (the profile's About, 120).
+PROFILES = {
+    "marvin": ("Hi, I'm Marvin, the house steward of your home server. I keep an eye on it around the clock, fix what I "
+               "safely can, and tell you here what happened and whether anything is needed from you. Write to me any "
+               "time; /status gives a quick check and /help lists the rest.",
+               "House steward of your home server: keeps watch, fixes what it safely can, reports here."),
+    "curator": ("Hi, I'm Kino, the house curator of your Jellyfin library. Every night I programme the shelves, the covers "
+                "and everyone's picks, and post here what I changed. Tell me in plain words what you'd like different, "
+                "and use the buttons on my cards to keep, delete, request or revert.",
+                "House curator of your Jellyfin library: programmes the shelves every night."),
+}
 COMMANDS = {
     "marvin": [("status", "short server status"), ("home", "dashboard"), ("details", "last notification in full"),
                ("snooze", "only problems for 1h"), ("unsnooze", "back to normal"), ("stop", "kill the running session"),
@@ -283,6 +295,16 @@ class TelegramError(RuntimeError):
         self.desc = desc
 
 
+class _Transient(Exception):
+    """A failure worth retrying. sent: the request may have reached Telegram."""
+    def __init__(self, desc: str, sent: bool):
+        super().__init__(desc)
+        self.desc, self.sent = desc, sent
+
+
+RETRY_WAITS = (2, 5)
+
+
 class Telegram:
     def __init__(self, token: str):
         if not TOKEN.fullmatch(token):
@@ -295,15 +317,32 @@ class Telegram:
         self._opener = build_opener(NoRedirect)
 
     def call(self, method: str, http_timeout: float = 20, **params):
+        """One Bot API call. A dropped connection or a Telegram 5xx is retried twice (2 s, 5 s apart), except for
+        getUpdates (its poll loop backs off) and, past the connect stage, sendMessage (it may have gone through)."""
+        for wait in (*RETRY_WAITS, None):
+            try:
+                return self._call_once(method, http_timeout, params)
+            except _Transient as exc:
+                if wait is None or method == "getUpdates" or (exc.sent and method == "sendMessage"):
+                    raise TelegramError(method, exc.desc) from None
+                time.sleep(wait)
+
+    def _call_once(self, method: str, http_timeout: float, params: dict):
         req = Request(f"{self._base}/{method}", data=json.dumps(params).encode(), headers={"Content-Type": "application/json"})
         try:
             with self._opener.open(req, timeout=http_timeout) as resp:
                 data = json.loads(resp.read(4_000_000))
         except HTTPError as exc:  # never include the URL: it contains the token
+            if exc.code >= 500:
+                raise _Transient(f"HTTP {exc.code}", sent=True) from None
             try:
                 data = json.loads(exc.read(100_000))
             except Exception:
                 raise TelegramError(method, f"HTTP {exc.code}") from None
+        except URLError as exc:  # could not connect: nothing reached Telegram
+            raise _Transient(type(exc).__name__, sent=False) from None
+        except (OSError, http.client.HTTPException) as exc:  # timeout or reset mid-request
+            raise _Transient(type(exc).__name__, sent=True) from None
         except Exception as exc:
             raise TelegramError(method, type(exc).__name__) from None
         if not data.get("ok"):
@@ -431,12 +470,14 @@ class Gateway:
             except TelegramError as exc:
                 log(f"dashboard edit failed ({exc}); posting a new one")
         mid = self.send(agent, "Dashboard", blocks=view.get("blocks"), key="home", silent=True)
+        pinned = False
         if mid:
             try:
                 bot.call("pinChatMessage", chat_id=self.owner, message_id=mid, disable_notification=True)
+                pinned = True
             except TelegramError as exc:
                 log(f"dashboard not pinned: {exc}")
-        if mid and old and old != mid:
+        if pinned and old and old != mid:  # never drop the pinned one before its successor is pinned
             try:
                 bot.call("deleteMessage", chat_id=self.owner, message_id=old)
             except TelegramError:  # too old to delete (48 h): at least take it off the pin list
@@ -631,11 +672,17 @@ class Gateway:
             time.sleep(backoff)
 
     def set_commands(self) -> None:
+        """Each bot's command menu and profile texts, set on every start so they follow the code."""
         for agent, bot in self.bots.items():
-            try:
-                bot.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS[agent]])
-            except TelegramError as exc:
-                log(f"{agent}: command menu not set: {exc}")
+            calls = [("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS[agent]]})]
+            if agent in PROFILES:
+                desc, short = PROFILES[agent]
+                calls += [("setMyDescription", {"description": desc}), ("setMyShortDescription", {"short_description": short})]
+            for method, params in calls:
+                try:
+                    bot.call(method, **params)
+                except TelegramError as exc:
+                    log(f"{agent}: {method} failed: {exc}")
 
 
 def load_config() -> tuple[int, str | None]:

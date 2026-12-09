@@ -170,6 +170,22 @@ class Sending(unittest.TestCase):
         g.publish_home(cards.home_view(["stage 2"], None, [], [], False), fresh=True)
         self.assertEqual(g.bots["marvin"].methods()[-2:], ["deleteMessage", "unpinChatMessage"])
 
+    def test_old_dashboard_kept_when_the_new_one_cannot_be_pinned(self):
+        g = gateway(FakeBot(fail={"pinChatMessage": "URLError"}))
+        g.key_map["home"] = "marvin:5"
+        g.publish_home(cards.home_view(["stage 2"], None, [], [], False), fresh=True)
+        self.assertEqual(g.bots["marvin"].methods(), ["sendMessage", "pinChatMessage"])
+
+    def test_profiles_and_menus_set_for_each_bot(self):
+        g = gateway()
+        g.set_commands()
+        for agent in ("marvin", "curator"):
+            calls = dict(g.bots[agent].calls)
+            self.assertEqual(set(calls), {"setMyCommands", "setMyDescription", "setMyShortDescription"})
+            self.assertLessEqual(len(calls["setMyDescription"]["description"]), 512)
+            self.assertLessEqual(len(calls["setMyShortDescription"]["short_description"]), 120)
+        self.assertIn("Kino", dict(g.bots["curator"].calls)["setMyDescription"]["description"])
+
     def test_slack_era_state_is_dropped(self):
         (gw.STATE / "key_map.json").write_text(json.dumps({"cur-1": "1796743806.687369", "home": "marvin:5"}))
         (gw.STATE / "msg_map.json").write_text(json.dumps({"1795860037.352189": "cafe", "marvin:4": "beef"}))
