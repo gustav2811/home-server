@@ -1111,9 +1111,11 @@ def save_run(state: dict) -> None:
     tmp.replace(RUN)
 
 
-def spend(state: dict, cap: str, what: str) -> None:
-    """Every write goes through here: refused outside a run, in a dry run, and past its cap."""
+def spend(state: dict, cap: str, what: str, tag: str | None = None) -> None:
+    """Every write goes through here: refused outside a run, in a dry run, and past its cap.
+    `tag` records what kind of work it was, so `agenda` can count progress (in a dry run too)."""
     if state["read_only"]:
+        state.setdefault("did", []).append(tag or cap)
         state["changes"].append(f"(dry run) would {what}")
         save_run(state)
         raise Refused(f"dry run, nothing changed; noted that you would {what}")
@@ -1121,11 +1123,89 @@ def spend(state: dict, cap: str, what: str) -> None:
     if left <= 0:
         raise Refused(f"the {cap.replace('_', ' ')} limit for this run is used up")
     state["left"][cap] = left - 1
+    state.setdefault("did", []).append(tag or cap)
 
 
 def change(state: dict, line: str) -> None:
     state["changes"].append(line[:200])
     save_run(state)
+
+
+# ---------- the agenda ----------
+
+AGENDA_TAGS = {"covers": ("art",), "shelf covers": ("shelf_cover",), "rotate a shelf": ("shelf_retire",),
+               "refresh picks": ("playlists",), "suggest a request": ("requests",)}
+ROTATE_DAYS = 7
+PICKS_STALE_DAYS = 7
+
+
+def build_agenda(t: "Tools", did: list[str], now: float | None = None) -> list[dict]:
+    """The night's work list, computed from the library, the curator's records and its budgets, with progress.
+    Each item has a target (how many to do tonight), done (this run) and the facts behind it. The agent must
+    finish each item or say why not in its report; the launcher records the outcome per run."""
+    now = now or time.time()
+    cfg, conn = t.cfg, t.conn
+    count = lambda *tags: sum(1 for d in did if d in tags)
+    items = []
+    lib = t.lib()
+    bare = sorted((i for i in lib["movies"] + lib["series"] if t.art_state(i) == "none"),
+                  key=lambda i: i.get("DateCreated") or "", reverse=True)
+    items.append({"task": "covers", "target": min(cfg["art_per_night"], len(bare)), "done": count("art"),
+                  "facts": f"{len(bare)} titles have no art; newest first: " + ", ".join(i.get("Name") for i in bare[:12]),
+                  "how": "sets, preview (Read it), art; skip a title only when no set is good, and take the next one"})
+    shelves = [dict(r) for r in conn.execute("SELECT * FROM shelves")]
+    no_cover = [r["name"] for r in shelves if t.cover_state(r) == "none"]
+    items.append({"task": "shelf covers", "target": len(no_cover), "done": count("shelf_cover"),
+                  "facts": ", ".join(no_cover) or "every shelf of yours has a cover", "how": "cover-draft, Read it, shelf-cover"})
+    last_rotation = kv_get(conn, "last_rotation", 0) or 0
+    editorial = [r for r in shelves if r["kind"] == "editorial"]
+    old = sorted((r for r in editorial if now - (r.get("created") or now) >= ROTATE_DAYS * DAY), key=lambda r: r.get("created") or 0)
+    due = bool(old) and now - last_rotation >= (ROTATE_DAYS - 1) * DAY
+    items.append({"task": "rotate a shelf", "target": 1 if due else 0, "done": min(count("shelf_retire"), count("shelf_new")),
+                  "facts": (f"oldest editorial shelves: {', '.join(r['name'] for r in old[:4])}; check shelf-stats and retire or rework "
+                            "the weakest, then open a fresh one" if due else
+                            f"not due (editorial shelves rotate weekly; last {time.strftime('%d %b', time.localtime(last_rotation)) if last_rotation else 'never'})"),
+                  "how": "shelf-stats; retire the weakest; shelf a new idea; cover it"})
+    playlists = {r["user_id"]: r["updated"] for r in conn.execute("SELECT user_id, updated FROM playlists")}
+    stale = [u.get("Name") for u in lib["users"] if now - playlists.get(u["Id"], 0) >= PICKS_STALE_DAYS * DAY]
+    items.append({"task": "refresh picks", "target": len(stale), "done": count("playlists"),
+                  "facts": (f"Picked for You older than {PICKS_STALE_DAYS} days or missing for: {', '.join(stale)}" if stale
+                            else "every viewer's picks are under a week old"),
+                  "how": "pick-stats, history, habits, requests; playlist <userId> <ids>"})
+    asked = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='request' AND created > ?", (now - 7 * DAY,)).fetchone()[0]
+    gaps = 0
+    try:
+        gaps = sum(len(f["missing"]) for f in t.t_gaps().get("franchises", []))
+    except (Refused, URLError, OSError):
+        pass
+    want = 1 if gaps and not asked and (t.state or {}).get("left", {}).get("requests", 1) > 0 else 0
+    items.append({"task": "suggest a request", "target": want, "done": count("requests"),
+                  "facts": f"{gaps} released franchise parts missing; {asked} request(s) suggested this week",
+                  "how": "gaps, filmography, similar; propose-request the one the household would most enjoy"})
+    last = kv_get(conn, "last_run", {}) or {}
+    words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts", (last.get("ts", 0),))]
+    if words:
+        items.insert(0, {"task": "the owner's words", "target": len(words), "done": None,
+                         "facts": " | ".join(words)[:600], "how": "act on these first; say in your report what you changed for each"})
+    try:
+        cal = t.t_calendar("7")
+        hooks = [f"{h['date'][5:]} {h['holiday']}" for h in cal["holidays"]] + \
+                [f"{a['date'][5:]} {a['title']} turns {a['years']}" for a in cal["anniversaries"]] + \
+                [f"{b['date'][5:]} {b['name']} {b['turns']}" for b in cal["birthdays"][:4]]
+    except (Refused, URLError, OSError, KeyError):
+        hooks = []
+    items.append({"task": "use a hook", "target": 1 if hooks else 0, "done": None,
+                  "facts": "; ".join(hooks) or "nothing notable this week",
+                  "how": "work one into a shelf, a blurb, a cover or a pick (weather too)"})
+    return items
+
+
+def agenda_text(items: list[dict]) -> str:
+    lines = []
+    for it in items:
+        mark = f"{it['done']}/{it['target']}" if it["done"] is not None else f"target {it['target']}"
+        lines.append(f"- {it['task']} ({mark}): {it['facts']}. How: {it['how']}.")
+    return "\n".join(lines)
 
 
 # ---------- calendar helpers ----------
@@ -1240,7 +1320,7 @@ class Tools:
     def managed(self) -> dict[str, dict]:
         return {r["jf_id"]: dict(r) for r in self.conn.execute("SELECT * FROM shelves")}
 
-    def write(self, cap: str, what: str) -> dict:
+    def write(self, cap: str, what: str, tag: str | None = None) -> dict:
         if self.state is None:
             raise Refused("no curator run is active; writes happen only inside a run")
         chatting = self.state.get("mode") == "chat"
@@ -1249,7 +1329,7 @@ class Tools:
                           "covers change in a programme run, so use rework to ask for one")
         if not chatting and cap in CHAT_ONLY:
             raise Refused("that tool is only for a chat with the owner")
-        spend(self.state, cap, what)
+        spend(self.state, cap, what, tag)
         return self.state
 
     def chatting(self) -> bool:
@@ -1860,7 +1940,7 @@ class Tools:
             taste(self.conn, "cover_override", None, 0, f"owner put their own cover on shelf {row['name']}")
             raise Refused("the owner put their own cover on this shelf; leave it")
         row, data = self.render_cover(slug, template, accent, ids)
-        st = self.write("shelf_writes", f"put a {template} cover on {row['name']}")
+        st = self.write("shelf_writes", f"put a {template} cover on {row['name']}", "shelf_cover")
         self.jf.call("POST", f"/Items/{row['jf_id']}/Images/Primary", body=base64.b64encode(data), headers={"Content-Type": "image/jpeg"})
         tag = (self.jf.dto(row["jf_id"]).get("ImageTags") or {}).get("Primary")
         self.conn.execute("UPDATE shelves SET cover_tag=?, cover_spec=? WHERE slug=?", (tag, json.dumps([template, accent, ids]), slug))
@@ -1907,6 +1987,11 @@ class Tools:
             v["avg_sitting_min"] = round(v["minutes"] / v["plays"]) if v["plays"] else 0
         return out or "no plays recorded in that window yet"
 
+    # ----- tonight's agenda: the work list, and progress against it -----
+    def t_agenda(self):
+        """agenda: tonight's work list from the live state (cover backlog, shelves due a rotation or a cover, stale picks, franchise gaps, the owner's words, the week's hooks) with targets and what this run has done. Check it before you finish"""
+        return build_agenda(self, (self.state or {}).get("did", []))
+
     # ----- write tools -----
     def t_shelf(self, slug: str, name: str, blurb: str, ids: str, tmdb_collection: str = ""):
         """shelf <slug> <name> <blurb> <id,id,...> [tmdbCollectionId]: create or update one of YOUR shelves (exact membership)"""
@@ -1922,7 +2007,8 @@ class Tools:
         clash = [c for c in self.t_collections() if c["by"] == "owner" and (c["name"] or "").strip().lower() == name.lower()]
         if clash:
             raise Refused(f"the owner already has a collection called {name}; edit theirs or pick another name")
-        st = self.write("shelf_writes", f"{'update' if existing else 'create'} shelf {name}")
+        st = self.write("shelf_writes", f"{'update' if existing else 'create'} shelf {name}",
+                        "shelf_update" if existing else ("franchise_new" if slug.startswith("franchise-") else "shelf_new"))
         kind = "franchise" if slug.startswith("franchise-") else "editorial"
         jf_id = set_collection(self.conn, self.jf, slug, name, kind, items, blurb, time.time())
         if not existing and tmdb_collection:
@@ -1935,7 +2021,7 @@ class Tools:
         row = self.conn.execute("SELECT * FROM shelves WHERE slug=?", (slug or "",)).fetchone()
         if not row:
             raise Refused("not one of your shelves; the owner's collections are never deleted")
-        st = self.write("shelf_writes", f"retire shelf {row['name']}")
+        st = self.write("shelf_writes", f"retire shelf {row['name']}", "shelf_retire")
         try:
             self.jf.call("DELETE", f"/Items/{row['jf_id']}")
         except Refused:
@@ -2138,6 +2224,7 @@ def tool_main(argv: list[str]) -> int:
         tools = Tools(state)
         result = names[name](tools, *args)
     except TypeError:
+        log("tool_usage_error", tool=name, args=[a[:60] for a in args][:6])
         print(f"REFUSED: wrong arguments. Usage: {(names[name].__doc__ or '').strip()}")
         return 1
     except (Refused, URLError, OSError) as exc:
@@ -2156,7 +2243,7 @@ def tool_main(argv: list[str]) -> int:
 # ---------- the agent run ----------
 
 def run_agent(prompt: str, session: str | None = None, resume: bool = False, timeout: int = RUN_MAX_AGE - 5 * 60,
-              max_turns: int = 150) -> str:
+              max_turns: int = 150, effort: str = "medium") -> str:
     """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo, Read only on its desk.
     session/resume: Kino's chat continues one conversation; programme runs always start fresh."""
     import claude_auth
@@ -2167,7 +2254,7 @@ def run_agent(prompt: str, session: str | None = None, resume: bool = False, tim
     cmd = [*prefix, f"HOME={DESK.parent}", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin",
            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
            CLAUDE, "-p", prompt, *(["--resume", session] if resume else ["--session-id", session or str(uuid.uuid4())]),
-           "--model", config().get("model") or MODEL, "--effort", "medium",
+           "--model", config().get("model") or MODEL, "--effort", effort if effort in ("low", "medium", "high") else "medium",
            "--output-format", "json", "--max-turns", str(max_turns),
            "--tools", "Bash,Read", "--allowedTools", f"Bash({CURATE}:*)", f"Read(/{DESK}/**)",
            "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
@@ -2205,9 +2292,15 @@ def take_lock(wait: float):
 
 
 def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
-    now = now or time.time()
-    VAR.mkdir(parents=True, exist_ok=True)
     lock = take_lock(LOCK_WAIT)
+    try:
+        return run_locked(dry_run, now or time.time(), agent)
+    finally:
+        lock.close()  # a failed run must not leave the next one (or a chat) waiting on the lock
+
+
+def run_locked(dry_run: bool, now: float, agent) -> dict:
+    VAR.mkdir(parents=True, exist_ok=True)
     cfg, conn = config(), db()
     svc = services(cfg)
     if not svc.get("jf"):
@@ -2229,13 +2322,21 @@ def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     give_to_agent(DESK)
     mode = "DRY RUN: every write tool refuses and notes what you would have done" if dry_run else (
         "the owner asked for changes (see below)" if words else "the nightly programme")
+    try:
+        plan = build_agenda(Tools(state), [], now)
+    except (Refused, URLError, OSError) as exc:
+        plan = []
+        log("agenda_failed", error=str(exc)[:200])
     prompt = (f"{time.strftime('%A %d %B %Y, %H:%M', time.localtime(now))}. Mode: {mode}.\n"
               + (f"Owner covers replaced since your last run: {', '.join(overridden)}.\n" if overridden else "")
               + ("The owner said, since your last run (their words, verified by the gateway):\n"
                  + "\n".join(f"- {w}" for w in words) + "\n" if words else "")
-              + "Work through your brief, then finish with a short report.")
+              + ("\nTONIGHT'S AGENDA (from the live state; `curate agenda` shows it again with your progress):\n"
+                 + agenda_text(plan) + "\n\nWork through it. Before you finish, run `curate agenda`: every item must reach its "
+                 "target, or your report must say why not. Then write your report." if plan else
+                 "Work through your brief, then finish with a short report."))
     try:
-        report = (agent or run_agent)(prompt)
+        report = (agent or run_agent)(prompt, effort=cfg.get("effort") or "high")
     finally:
         state = active_run() or state
         RUN.unlink(missing_ok=True)
@@ -2248,7 +2349,14 @@ def run(dry_run: bool = False, now: float | None = None, agent=None) -> dict:
     if real or art or overridden:
         send(conn, *cards.curator_programme_card(state["note"], real, art, overridden,
                                                  sum(1 for c in state["changes"] if c.startswith("Picked for You"))))
-    result = {"ts": now, "changes": len(state["changes"]), "art": len(art), "report": report[-500:]}
+    did = state.get("did", [])
+    if any(d in ("shelf_retire", "shelf_new") for d in did):
+        kv_set(conn, "last_rotation", now)
+    outcome = [{"task": it["task"], "target": it["target"], "done": sum(1 for d in did if d in AGENDA_TAGS.get(it["task"], ()))}
+               for it in plan if it["done"] is not None]
+    history = (kv_get(conn, "run_history", []) or [])[-29:] + [{"ts": now, "agenda": outcome, "changes": len(state["changes"])}]
+    kv_set(conn, "run_history", history)
+    result = {"ts": now, "changes": len(state["changes"]), "art": len(art), "agenda": outcome, "report": report[-500:]}
     kv_set(conn, "last_run", result)
     log("run", changes=len(state["changes"]), art=len(art), overridden=len(overridden))
     return result

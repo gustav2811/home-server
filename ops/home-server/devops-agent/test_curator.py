@@ -527,7 +527,7 @@ class AgentRun(unittest.TestCase):
     def tearDown(self):
         self.patch.stop()
 
-    def agent(self, prompt):
+    def agent(self, prompt, **kw):
         self.prompt = prompt
         self.assertIsNotNone(c.active_run())
         curate("collections")
@@ -558,6 +558,68 @@ class AgentRun(unittest.TestCase):
         self.assertEqual(result["changes"][:2], ["(dry run) would create shelf Westeros", "(dry run) would set Ron's Picked for You"])
         self.assertEqual(self.net.called("POST", f"{JF}/Collections"), [])
         self.assertEqual(list((cr.SPOOL / "outbox").iterdir()), [])
+
+
+class Agenda(unittest.TestCase):
+    """Tonight's work list: computed from the live state, carried in the prompt, measured per run."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        c.RUN.unlink(missing_ok=True)
+
+    def items(self, did=(), now=None):
+        return {i["task"]: i for i in c.build_agenda(c.Tools(c.active_run()), list(did), now)}
+
+    def test_targets_come_from_the_state(self):
+        start_run()
+        a = self.items()
+        self.assertEqual(a["covers"]["target"], 6)  # 6 bare titles, budget 6
+        self.assertIn("Film a", a["covers"]["facts"])
+        self.assertEqual(a["refresh picks"]["target"], 1)  # Ron has no playlist yet
+        self.assertEqual(a["rotate a shelf"]["target"], 0)  # no shelves yet
+        self.assertEqual(self.items(["art", "art", "playlists"])["covers"]["done"], 2)
+
+    def test_rotation_is_weekly(self):
+        conn = c.db()
+        conn.execute("INSERT INTO shelves(slug, jf_id, name, kind, updated, created) VALUES('x', ?, 'Old Idea', 'editorial', 0, ?)",
+                     ("c" * 32, time.time() - 8 * 86400))
+        conn.commit()
+        start_run()
+        self.assertEqual(self.items()["rotate a shelf"]["target"], 1)
+        c.kv_set(conn, "last_rotation", time.time() - 2 * 86400)
+        self.assertEqual(self.items()["rotate a shelf"]["target"], 0)
+
+    def test_run_carries_the_agenda_and_records_the_outcome(self):
+        seen = {}
+        def agent(prompt, **kw):
+            seen["prompt"], seen["effort"] = prompt, kw.get("effort")
+            curate("playlist", "7" * 32, ",".join(["a" * 32, "b" * 32, "d" * 32]))
+            rc, out = curate("agenda")
+            seen["agenda"] = json.loads(out.splitlines()[1])
+            return "Agenda: covers 0/6, no good sets."
+        with patch.object(at, "quiet", return_value=False):
+            result = c.run(agent=agent)
+        self.assertIn("TONIGHT'S AGENDA", seen["prompt"])
+        self.assertIn("- covers (0/6)", seen["prompt"])
+        self.assertEqual(seen["effort"], "high")
+        picks = next(i for i in seen["agenda"] if i["task"] == "refresh picks")
+        self.assertEqual((picks["done"], picks["target"]), (1, 0))  # done during the run; the playlist is now fresh
+        outcome = {o["task"]: (o["done"], o["target"]) for o in result["agenda"]}
+        self.assertEqual(outcome["covers"], (0, 6))
+        self.assertEqual(outcome["refresh picks"], (1, 1))
+        self.assertEqual(c.kv_get(c.db(), "run_history")[-1]["agenda"], result["agenda"])
+
+    def test_usage_errors_are_logged(self):
+        curate("habits", "1", "2", "3")
+        self.assertIn('"tool_usage_error"', c.LOG.read_text())
 
 
 class Chat(unittest.TestCase):
