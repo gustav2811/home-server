@@ -72,6 +72,16 @@ class FreshAfterNewRunbook(unittest.TestCase):
         with patch.object(d, "runbook_version", return_value="v2"):
             self.assertIsNone(d.main_session(now))  # new tools: start over, with a recap
 
+    def test_a_conversation_from_before_the_check_is_refreshed_too(self):
+        d.MAIN_SESSION.write_text(json.dumps({"session": "sess-legacy", "started": time.time(), "messages": 3}))  # no runbook key
+        with patch.object(d, "runbook_version", return_value="v1"):
+            self.assertIsNone(d.main_session(time.time()))
+
+    def test_recap_says_the_runbook_wins(self):
+        with patch.object(d, "recap", return_value="[Wed 10:09] you: I still can't send pictures"):
+            prompt = d.owner_prompt(["chart please"], resumed=False)
+        self.assertIn("beats anything you said you couldn't do", prompt)
+
 
 class Interrupted(unittest.TestCase):
     def setUp(self):
