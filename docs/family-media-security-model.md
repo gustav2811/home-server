@@ -239,6 +239,14 @@ point such as a VPN on the Mac or an online port scanner):
       sent to the IP → the connection is dropped.
 - [ ] The admin account login at `watch` is **refused**. The same login with a
       forged header (`X-Forwarded-For: 192.168.10.5`) is also refused.
+- [ ] The edge password block can't be bypassed with a trailing character.
+      Each of these must return **403** (a 401 means the request reached
+      Jellyfin's login handler; see the 9 Dec 2026 pentest):
+      ```bash
+      for s in '' %20 %09 %2e; do curl -s -o /dev/null -w "%{http_code} $s\n" \
+        -XPOST -H 'Content-Type: application/json' -d '{}' \
+        "https://tv.klingbiel.org/Users/AuthenticateByName$s"; done
+      ```
 - [ ] Ten bad passwords → the source IP is banned (check `nft list set`).
 - [ ] `https://requests.klingbiel.org` with a Google account **not** on the
       list → Cloudflare denies it. With a listed one → Seerr sign-in.

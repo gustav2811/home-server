@@ -36,7 +36,12 @@ https://tv.klingbiel.org:8443 {
 	# Quick Connect, the admin uses the LAN or tailnet. Also no setup wizard and
 	# no forgot-password PIN flow. Jellyfin routes are case-insensitive and also
 	# answer under /emby/, so match case-insensitively anywhere in the path.
-	@blocked path_regexp blocked (?i)/(users/(authenticatebyname|[^/]+/authenticate|forgotpassword)|startup)(/|$)
+	# No trailing boundary: Jellyfin/ASP.NET ignores a trailing space or dot, so
+	# an anchored `(/|$)` let `/Users/AuthenticateByName%20` (or %09, %2e) slip
+	# past and reach the real login handler. Matching the token with any suffix
+	# closes that. QuickConnect (/QuickConnect/*, /Users/AuthenticateWithQuickConnect)
+	# and SSO (/sso/*) contain none of these tokens, so they stay open.
+	@blocked path_regexp blocked (?i)/(users/(authenticatebyname|[^/]+/authenticate|forgotpassword)|startup)
 	handle @blocked {
 		respond "Not available from the internet." 403
 	}
