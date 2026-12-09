@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [{"type": "command", "command": "sudo -n /opt/home-server-devops/bin/curate done-check", "timeout": 180}]
+      }
+    ]
+  }
+}

@@ -597,25 +597,47 @@ class Agenda(unittest.TestCase):
         c.kv_set(conn, "last_rotation", time.time() - 2 * 86400)
         self.assertEqual(self.items()["rotate a shelf"]["target"], 0)
 
-    def test_run_carries_the_agenda_and_records_the_outcome(self):
+    def test_user_turn_is_verified_text_only_and_the_agenda_comes_by_tool(self):
         seen = {}
+        c.taste(c.db(), "owner_words", None, 0, "more noir please")
         def agent(prompt, **kw):
-            seen["prompt"], seen["effort"] = prompt, kw.get("effort")
+            seen.update(prompt=prompt, effort=kw.get("effort"), settings=kw.get("settings"))
             curate("playlist", "7" * 32, ",".join(["a" * 32, "b" * 32, "d" * 32]))
-            rc, out = curate("agenda")
-            seen["agenda"] = json.loads(out.splitlines()[1])
+            seen["agenda"] = json.loads(curate("agenda")[1].splitlines()[1])["items"]
             return "Agenda: covers 0/6, no good sets."
         with patch.object(at, "quiet", return_value=False):
             result = c.run(agent=agent)
-        self.assertIn("TONIGHT'S AGENDA", seen["prompt"])
-        self.assertIn("- covers (0/6)", seen["prompt"])
-        self.assertEqual(seen["effort"], "high")
+        self.assertIn("more noir please", seen["prompt"])  # the owner's verified words stay in the user turn
+        self.assertIn("curate agenda", seen["prompt"])
+        self.assertNotIn("Film a", seen["prompt"])  # outside text (titles) never reaches the user turn
+        self.assertEqual((seen["effort"], seen["settings"]), ("high", c.RUN_SETTINGS))
         picks = next(i for i in seen["agenda"] if i["task"] == "refresh picks")
         self.assertEqual((picks["done"], picks["target"]), (1, 0))  # done during the run; the playlist is now fresh
         outcome = {o["task"]: (o["done"], o["target"]) for o in result["agenda"]}
         self.assertEqual(outcome["covers"], (0, 6))
         self.assertEqual(outcome["refresh picks"], (1, 1))
         self.assertEqual(c.kv_get(c.db(), "run_history")[-1]["agenda"], result["agenda"])
+
+    def test_done_check_sends_kino_back_until_done_or_skipped(self):
+        start_run()
+        first = c.done_check()
+        self.assertEqual(first["decision"], "block")
+        self.assertIn("covers: 0/6", first["reason"])
+        for task in ("covers", "refresh picks"):
+            self.assertEqual(curate("skip", task, "no good sets left for the bare titles tonight")[0], 0)
+        self.assertIn("task is one of", curate("skip", "nap", "tired")[1])
+        self.assertIsNone(c.done_check())  # everything short is skipped with a reason: Kino may stop
+        self.assertEqual(c.active_run()["bounces"], 1)
+
+    def test_done_check_never_traps_the_agent(self):
+        start_run()
+        self.assertIsNotNone(c.done_check())
+        self.assertIsNotNone(c.done_check())
+        self.assertIsNone(c.done_check())  # after two bounces the run may end; the gap stays in the record
+        c.RUN.unlink()
+        self.assertIsNone(c.done_check())  # no run (or a chat): nothing to check
+        rc, out = curate("done-check")
+        self.assertEqual((rc, out), (0, ""))
 
     def test_usage_errors_are_logged(self):
         curate("habits", "1", "2", "3")
