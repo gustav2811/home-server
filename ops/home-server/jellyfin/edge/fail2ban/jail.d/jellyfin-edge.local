@@ -1,0 +1,15 @@
+[jellyfin-edge]
+enabled = true
+backend = systemd
+journalmatch = CONTAINER_TAG=jellyfin-edge
+filter = jellyfin-edge
+action = jellyfin-edge-nft
+# Five refused requests in ten minutes bans for an hour; repeat offenders get
+# longer bans (bantime.increment), capped at a week.
+maxretry = 5
+findtime = 10m
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 7d
+# Never ban the house: hairpin traffic from the LAN arrives from the router.
+ignoreip = 127.0.0.1/8 ::1 192.168.10.0/24

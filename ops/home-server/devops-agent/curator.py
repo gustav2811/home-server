@@ -1060,6 +1060,8 @@ def chat_once(conn, rows: list, now: float, agent=None) -> bool:
     state = {"id": uuid.uuid4().hex[:8], "mode": "chat", "started": time.time(), "read_only": False, "changes": [], "note": "",
              "art_ids": [], "left": {"requests": max(0, cfg["chat_requests_per_day"] - used), "suggest": 6, "remember": 5, "rework": 1, "observe": 3}}
     save_run(state)
+    if DESK.is_symlink():  # the agent owns the desk's parent; never let root follow a link it left
+        DESK.unlink()
     DESK.mkdir(parents=True, mode=0o700, exist_ok=True)
     give_to_agent(DESK)
     session = chat_session(conn, now)
@@ -1152,7 +1154,37 @@ def give_to_agent(path: Path) -> None:
         agent = pwd.getpwnam(AGENT)
     except KeyError:
         return
-    os.chown(path, agent.pw_uid, agent.pw_gid)
+    os.chown(path, agent.pw_uid, agent.pw_gid, follow_symlinks=False)
+
+
+def to_desk(name: str, data: bytes) -> Path:
+    """Write one file onto the agent's desk, as root, without following anything the agent planted there.
+    The desk and its parent belong to the curator user, so a plain write (or chown) through DESK/name could be
+    redirected by a symlink to any file on the host: root would overwrite it and hand it to the agent."""
+    if not name or "/" in name or name.startswith("."):
+        raise Refused("bad desk file name")
+    DESK.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        dfd = os.open(DESK, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise Refused(f"the desk is not a plain directory: {exc}")
+    try:
+        try:
+            os.unlink(name, dir_fd=dfd)  # removes a planted symlink itself, never its target
+        except FileNotFoundError:
+            pass
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            if os.geteuid() == 0:
+                try:
+                    agent = pwd.getpwnam(AGENT)
+                    os.fchown(fh.fileno(), agent.pw_uid, agent.pw_gid)
+                except KeyError:
+                    pass
+    finally:
+        os.close(dfd)
+    return DESK / name
 
 
 def active_run() -> dict | None:
@@ -1511,7 +1543,6 @@ class Tools:
         item, sid = self.item(need_id(item_id)), need_int(set_id, "set")
         full = self.set_for(item, sid)
         ent = full.get("show") or full.get("movie") or {}
-        DESK.mkdir(parents=True, exist_ok=True)
         files = {}
         for slot in ("poster", "backdrop"):
             img = ent.get(slot)
@@ -1519,10 +1550,7 @@ class Tools:
                 continue
             status, _, data = http("GET", f"{MEDIUX_IMG}/assets/jpg/{img['id']}.jpg", raw=True)
             if status == 200 and data[:3] == b"\xff\xd8\xff":
-                path = DESK / f"{item['Id'][:8]}-{sid}-{slot}.jpg"
-                path.write_bytes(data)
-                give_to_agent(path)
-                files[slot] = str(path)
+                files[slot] = str(to_desk(f"{item['Id'][:8]}-{sid}-{slot}.jpg", data))
         seasons = ent.get("seasons") or []
         return {"set_id": sid, "creator": full["creator"]["username"], "files": files,
                 "holds": [k for k in ("poster", "backdrop", "logo") if ent.get(k)] +
@@ -2007,10 +2035,7 @@ class Tools:
         if self.state is None:
             raise Refused("no curator run is active")
         row, data = self.render_cover(slug, template, accent, ids)
-        DESK.mkdir(parents=True, exist_ok=True)
-        path = DESK / f"cover-{slug}-{template}-{accent}.jpg"
-        path.write_bytes(data)
-        give_to_agent(path)
+        path = to_desk(f"cover-{slug}-{template}-{accent}.jpg", data)
         return f"OK: draft at {path} (Read it before using shelf-cover with the same arguments)"
 
     def t_shelf_cover(self, slug: str, template: str, accent: str, ids: str):
@@ -2517,7 +2542,9 @@ def run_locked(dry_run: bool, now: float, agent) -> dict:
     left["requests"] = max(0, left["requests"] - used["request"])
     state = {"id": uuid.uuid4().hex[:8], "started": now, "read_only": dry_run, "left": left, "changes": [], "note": "", "art_ids": []}
     save_run(state)
-    if DESK.exists():
+    if DESK.is_symlink():
+        DESK.unlink()
+    elif DESK.exists():
         shutil.rmtree(DESK)
     DESK.mkdir(parents=True, mode=0o700)
     give_to_agent(DESK)

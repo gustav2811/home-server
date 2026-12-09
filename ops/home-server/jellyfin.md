@@ -225,11 +225,15 @@ Internet (South Africa only) → router TCP 443 → 192.168.10.78:8920
 **Edge rules.** Only `tv.klingbiel.org` is served (scans by IP get no
 certificate). Returns 403 for password login (`/Users/AuthenticateByName`,
 `/Users/{id}/Authenticate`), forgot-password and `/Startup`, case-insensitive and
-under any prefix such as `/emby/`. Serves `/privacy` for the Google OAuth consent
+under any prefix such as `/emby/`, and for any path containing whitespace or a
+control character. Each refusal is tagged `edge_block` in the access log;
+fail2ban (jail `jellyfin-edge`, [edge/fail2ban/](jellyfin/edge/fail2ban/))
+bans an IP after 5 in 10 minutes, for an hour and longer for repeat offenders,
+by adding it to the `f2b_v4` set in the edge's nft table. Serves `/privacy` for the Google OAuth consent
 screen. Jellyfin does **not** trust forwarded headers from the edge (it is not
 in `KnownProxies`), so every request through the edge is remote, even with a
 forged `X-Forwarded-For`. Real client IPs are in the edge log
-(`docker logs jellyfin-edge-edge-1`).
+(`docker logs jellyfin-edge-edge-1`, or `journalctl CONTAINER_TAG=jellyfin-edge`).
 
 **Jellyfin settings.** `EnableRemoteAccess` true. Only `gustav-admin` is an
 administrator, and it has per-user remote access off: admin works from the LAN

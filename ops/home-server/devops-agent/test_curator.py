@@ -330,6 +330,25 @@ class Covers(unittest.TestCase):
             img = Image.open(io.BytesIO(data))
             self.assertEqual((img.format, img.size), ("JPEG", (1000, 1500)), template)
 
+    def test_desk_writes_never_follow_a_planted_symlink(self):
+        # The desk belongs to the curator user; root must not write (or chown) through a link it left there.
+        start_run()
+        curate("shelf", "class-of-2002", "Class of 2002", "Party like it.", ",".join(["a" * 32, "b" * 32]))
+        victim = testenv.ROOT / "victim.txt"
+        victim.write_text("root-owned file")
+        c.DESK.mkdir(parents=True, exist_ok=True)
+        link = c.DESK / "cover-class-of-2002-mosaic-oxblood.jpg"
+        link.unlink(missing_ok=True)
+        link.symlink_to(victim)
+        rc, out = curate("cover-draft", "class-of-2002", "mosaic", "oxblood", ",".join(["a" * 32, "b" * 32]))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(victim.read_text(), "root-owned file")
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(link.read_bytes()[:3], b"\xff\xd8\xff")
+        for bad in ("", "../x.jpg", ".hidden"):
+            with self.assertRaises(c.Refused):
+                c.to_desk(bad, b"x")
+
     def test_draft_then_cover_only_on_own_shelves(self):
         start_run()
         curate("shelf", "class-of-2002", "Class of 2002", "Party like it.", ",".join(["a" * 32, "b" * 32]))

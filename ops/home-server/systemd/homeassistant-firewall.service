@@ -1,5 +1,5 @@
 [Unit]
-Description=Restrict Home Assistant access to the home LAN and Tailscale
+Description=Restrict Home Assistant and its camera WebRTC port to Tailscale and loopback
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target

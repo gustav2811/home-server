@@ -34,6 +34,12 @@ checked.
 
 ## Host firewall boundary
 
+> Changed after the 9 Dec 2026 pentest: Home Assistant (8123) and go2rtc
+> (18555) now accept only loopback and `tailscale0`, and the tailnet policy is
+> being narrowed so only owner devices reach the admin Serve ports. See
+> [the remediation record](../../docs/home-server-pentest-remediation-2026-12-09.md).
+> The text below is the 2026-11-09 snapshot.
+
 The host firewall state observed on 2026-11-09 was:
 
 - UFW active, default inbound deny, outbound allow and routed traffic deny.

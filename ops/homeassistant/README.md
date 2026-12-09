@@ -5,6 +5,7 @@ This folder holds the host backup job for the Home Assistant Container running o
 ## Network boundary and remote access
 
 - The `homeassistant` container uses host networking and listens on port `8123` on all host addresses.
+- **Tailnet only since the 9 Dec 2026 pentest** ([remediation](../../docs/home-server-pentest-remediation-2026-12-09.md)): `nftables/homeassistant.nft` accepts `8123` and go2rtc's WebRTC port `18555` (TCP/UDP) only on loopback and `tailscale0`, and drops them from the LAN, including IoT devices. Single LAN devices that truly need HA go in its `lan_allow_v4` set. Use the Serve URL at home too. HA login lockout (`ip_ban_enabled`, threshold 5) needs the Serve proxy trusted first; see the runbook. Notes below about LAN access describe the earlier state.
 - UFW is enabled with inbound deny and outbound allow. It permits the home LAN IPv4 subnet (`192.168.10.0/24`), home LAN IPv6 ULA/link-local traffic, and traffic arriving through `tailscale0`. Other inbound sources are denied.
 - The chosen Home Assistant name is `jarvis.household.klingbiel.org`; the deployed dashboard remains at `household.klingbiel.org`. The public DNS zone is hosted by Google Cloud DNS, but the current `gcloud` login needs reauthentication. A public record for `jarvis.household.klingbiel.org` does not exist.
 - Preferred internal URL: `http://jarvis.household.klingbiel.org:8123`, backed by a router local-DNS override and a DHCP reservation for the Lenovo. Neither router setting has been applied yet. Until then, `http://192.168.10.78:8123` works on the LAN.
