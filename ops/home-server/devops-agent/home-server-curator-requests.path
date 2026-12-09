@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the curator's request watcher when Seerr rings the doorbell
+
+[Path]
+PathExistsGlob=/var/spool/home-server-seerr-hook/kick
+Unit=home-server-curator-requests.service
+
+[Install]
+WantedBy=paths.target

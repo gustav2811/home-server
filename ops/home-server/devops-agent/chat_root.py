@@ -50,7 +50,7 @@ AGENTS = ("marvin", "curator")
 CURATOR_CHAT_COMMANDS = {"message", "curator"}  # all the curator's chat can ask for
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
             "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator"}
-CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert):[0-9]{1,9}$")
+CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert|approve|decline):[0-9]{1,9}$")
 CURATOR_WORDS = ("curator", "curate")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOTP_CODE = re.compile(r"^[0-9]{6}$")
@@ -371,7 +371,8 @@ def cmd_discard_note(arg: str) -> str:
 
 
 def cmd_curator(arg: str):
-    """A curator button: delete or keep a series, request or skip a film, revert a cover. Only the owner's tap gets here."""
+    """A curator button: delete or keep a series, request or skip a film, revert a cover, approve or decline a household
+    request. Only the owner's tap gets here."""
     import curator
     action, number = arg.split(":")
     try:

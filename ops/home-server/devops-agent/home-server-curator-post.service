@@ -1,5 +1,5 @@
 [Unit]
-Description=Curator: post the Slack cards held overnight
+Description=Curator: post the Telegram cards held overnight
 
 [Service]
 Type=oneshot

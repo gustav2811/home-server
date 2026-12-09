@@ -1,0 +1,14 @@
+[Unit]
+Description=Curator: post household Seerr requests to the curator's Telegram chat
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Clear the doorbell first, so a webhook that arrives during this run starts another run.
+ExecStartPre=/bin/rm -f /var/spool/home-server-seerr-hook/kick
+# Seerr sends the webhook as it saves the request; give the save a moment to land.
+ExecStartPre=/bin/sleep 3
+ExecStart=/usr/bin/python3 /opt/home-server-devops/bin/curator.py requests
+TimeoutStartSec=2min
+PrivateTmp=yes
+ProtectHome=yes

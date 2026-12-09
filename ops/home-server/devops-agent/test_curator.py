@@ -629,5 +629,141 @@ class Chat(unittest.TestCase):
         self.assertEqual(cr.load_index()[item["notif"]]["kind"], "curator")
 
 
+SEERR = "http://127.0.0.1:5055/api/v1"
+
+
+def seerr_req(rid, status=2, media=3, created="2026-12-09T10:00:00Z", kind="movie", tmdb=85, seasons=None):
+    return {"id": rid, "status": status, "type": kind, "is4k": False, "createdAt": created,
+            "media": {"tmdbId": tmdb, "status": media, "mediaType": kind},
+            "requestedBy": {"displayName": "Ron"}, "seasons": [{"seasonNumber": n} for n in (seasons or [])]}
+
+
+class Requests(unittest.TestCase):
+    """Household requests from Seerr: one card each in the curator's chat, edited as they move on."""
+
+    def setUp(self):
+        reset()
+        seerr = testenv.ROOT / "seerr.json"
+        seerr.write_text(json.dumps({"main": {"apiKey": "k"}}))
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "seerr_settings": str(seerr)}))
+        self.net = FakeNet()
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        self.rows = []
+        self.net.routes[("GET", f"{SEERR}/request?")] = lambda url, body: (200, {}, {"results": self.rows})
+        self.net.routes[("GET", f"{SEERR}/movie/")] = (200, {}, {"title": "Raiders of the Lost Ark", "releaseDate": "1981-06-12"})
+        self.net.routes[("GET", f"{SEERR}/tv/")] = (200, {}, {"name": "Slow Horses", "firstAirDate": "2022-04-01"})
+        self.start = time.mktime(time.strptime("2026-12-09 09:00", "%Y-%m-%d %H:%M"))
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def outbox(self):
+        items = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())]
+        for p in (cr.SPOOL / "outbox").iterdir():
+            p.unlink()
+        return items
+
+    def test_first_poll_only_takes_note(self):
+        self.rows = [seerr_req(56, created="2026-12-08T19:45:46Z")]
+        self.assertEqual(c.watch_requests(self.start)["sent"], 0)
+        self.assertEqual(self.outbox(), [])
+        self.rows[0]["media"]["status"] = 5
+        c.watch_requests(self.start + 120)
+        self.assertEqual(self.outbox(), [])  # an old request has no card to edit
+
+    def test_auto_approved_request_is_posted_then_edited(self):
+        c.watch_requests(self.start)
+        self.rows = [seerr_req(57, kind="tv", tmdb=95396, seasons=[1, 2])]
+        self.assertEqual(c.watch_requests(self.start + 120)["sent"], 1)
+        item, = self.outbox()
+        self.assertEqual((item["agent"], item["key"]), ("curator", "seerr-57"))
+        self.assertIn("Ron asked for Slow Horses (2022)", item["text"])
+        self.assertIn("Sonarr is fetching", item["text"])
+        self.assertFalse(any(b["type"] == "actions" for b in item["blocks"]))
+        self.assertIn("seasons 1, 2", json.dumps(item["blocks"]))
+        c.watch_requests(self.start + 240)
+        self.assertEqual(self.outbox(), [])  # nothing changed, nothing sent
+        self.rows[0]["media"]["status"] = 5
+        self.assertEqual(c.watch_requests(self.start + 360)["edited"], 1)
+        item, = self.outbox()
+        self.assertEqual((item["update_key"], item["silent"]), ("seerr-57", True))
+        self.assertIn("In Jellyfin now", item["text"])
+
+    def test_pending_request_gets_buttons_and_approve_calls_seerr(self):
+        c.watch_requests(self.start)
+        self.rows = [seerr_req(58, status=1, media=2)]
+        c.watch_requests(self.start + 120)
+        item, = self.outbox()
+        buttons = next(b for b in item["blocks"] if b["type"] == "actions")["elements"]
+        ids = [b["action_id"] for b in buttons]
+        pid = int(ids[0].rsplit("_", 1)[1])
+        self.assertEqual(ids, [f"cur_approve_{pid}", f"cur_decline_{pid}"])
+        for i in ids:
+            self.assertTrue(gw.CURATOR_ACTION.fullmatch(i))
+        self.assertEqual(item["key"], f"cur-{pid}")
+        state = {"status": 1}
+        self.net.routes[("GET", f"{SEERR}/request/58")] = lambda url, body: (200, {}, {**seerr_req(58, media=2), **state})
+
+        def approve(url, body):
+            state["status"] = 2
+            return 200, {}, {}
+        self.net.routes[("POST", f"{SEERR}/request/58/approve")] = approve
+        note, card = c.decide("approve", pid)
+        self.assertEqual(note, "Approved Raiders of the Lost Ark.")
+        self.assertIn("Radarr is fetching", card[0])
+        self.assertFalse(any(b["type"] == "actions" for b in card[1]))
+        self.assertEqual(len(self.net.called("POST", f"{SEERR}/request/58/approve")), 1)
+        self.assertIn("Already done", c.decide("approve", pid)[0])  # a second tap changes nothing
+        self.assertEqual(len(self.net.called("POST", f"{SEERR}/request/58/approve")), 1)
+
+    def test_request_handled_in_seerr_is_not_touched_again(self):
+        c.watch_requests(self.start)
+        self.rows = [seerr_req(59, status=1, media=2)]
+        c.watch_requests(self.start + 120)
+        pid = int(self.outbox()[0]["key"].split("-")[1])
+        self.net.routes[("GET", f"{SEERR}/request/59")] = (200, {}, seerr_req(59, status=3, media=2))
+        note, _ = c.decide("decline", pid)
+        self.assertIn("already handled", note)
+        self.assertEqual(self.net.called("POST", f"{SEERR}/request/59"), [])
+
+    def test_approved_in_seerr_closes_the_buttons(self):
+        c.watch_requests(self.start)
+        self.rows = [seerr_req(60, status=1, media=2)]
+        c.watch_requests(self.start + 120)
+        pid = int(self.outbox()[0]["key"].split("-")[1])
+        self.rows = [seerr_req(60, status=2, media=3)]
+        c.watch_requests(self.start + 240)
+        item, = self.outbox()
+        self.assertEqual(item["update_key"], f"cur-{pid}")
+        self.assertIn("Already done", c.decide("approve", pid)[0])
+
+    def test_webhook_setup_points_seerr_at_the_doorbell(self):
+        c.SEERR_HOOK_SECRET.write_text("t" * 43 + "\n")
+        saved = {"enabled": False, "types": 0, "options": {"webhookUrl": "", "jsonPayload": "e30="}}
+
+        def post(url, body):
+            saved.clear()
+            saved.update(body)
+            return 200, {}, body
+        self.net.routes[("GET", f"{SEERR}/settings/notifications/webhook")] = lambda url, body: (200, {}, dict(saved))
+        self.net.routes[("POST", f"{SEERR}/settings/notifications/webhook")] = post
+        url = "http://172.18.0.1:8791/seerr"
+        self.assertEqual(c.seerr_webhook(url)["types"], 222)
+        self.assertEqual((saved["enabled"], saved["options"]["webhookUrl"], saved["options"]["authHeader"]), (True, url, "Bearer " + "t" * 43))
+        for bad in ("http://192.168.10.78:8791/seerr", "https://example.com/seerr", "http://172.18.0.1:8791/other"):
+            with self.assertRaises(c.Refused):
+                c.seerr_webhook(bad)
+
+    def test_buttons_route_through_the_gateway(self):
+        g = fakegram.gateway()
+        for data in ("cur_approve_7|7", "cur_decline_7|7"):
+            g.on_update("curator", {"callback_query": fakegram.tap(data)}, time.time())
+        got = [json.loads(p.read_text())["arg"] for p in sorted((cr.SPOOL / "inbox").iterdir())]
+        self.assertEqual(got, ["approve:7", "decline:7"])
+        for p in sorted((cr.SPOOL / "inbox").iterdir()):
+            self.assertIsNotNone(cr.read_request(p, os.getuid()))
+
+
 if __name__ == "__main__":
     unittest.main()

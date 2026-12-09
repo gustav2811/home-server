@@ -14,8 +14,9 @@ Every night at 00:30 the curator programmes the Jellyfin library like a repertor
 | **Picked for You**: 8 to 15 unwatched films per viewer, from their history and favourites | A private playlist per Jellyfin user | Curator |
 | **Clear-out**: series nobody has opened in 120 days (or ever, once 60 days old), largest first, at most 3 a day | Card in the curator's Telegram chat: **Delete files** / **Keep** | **You.** Delete is permanent, after a "Delete for good?" message with its own **Delete** button |
 | **Requests**: trending films not on disk, at most 2 a day | Card in the curator's chat: **Request** / **Skip** | **You.** Request adds the film to Radarr and starts a search |
+| **Household requests** from Seerr (via Jellyfin Enhanced): one card per request, posted seconds after Seerr's webhook fires and edited in place as it moves on (approved → in Jellyfin, or declined or failed) | Card in the curator's chat; **Approve** / **Decline** only on a request waiting for approval | Seerr's rules (family requests are auto-approved). **You** for anything that waits |
 
-The cards from the night run are held until **07:35** (Marvin's quiet hours). They arrive in the curator's own Telegram chat (a separate bot from Marvin). Only you see it; viewers only see Jellyfin.
+Household request cards are not held; between 22:00 and 07:00 they arrive silently. The cards from the night run are held until **07:35** (Marvin's quiet hours). They arrive in the curator's own Telegram chat (a separate bot from Marvin). Only you see it; viewers only see Jellyfin.
 
 ## The feedback loop
 The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` and gives it to the editor every night:
@@ -67,6 +68,7 @@ The curator is an **agent loop**, built like Marvin. Rules are enforced in the t
 | --- | --- |
 | What it manages | `sudo -n /usr/bin/python3 /opt/home-server-devops/bin/curator.py status` |
 | Run now | `sudo -n systemctl start home-server-curator.service` |
+| Household requests | Seerr's webhook agent posts to `seerr_hook.py` (`home-server-seerr-hook.service`, its own unprivileged user, listening only on the `media-arr_default` gateway, port 8791). It checks the shared secret (`/etc/home-server-devops/seerr-hook.secret`, passed in as a systemd credential), ignores the payload and touches `/var/spool/home-server-seerr-hook/kick`. `home-server-curator-requests.path` then starts `curator.py requests` as root, which re-reads Seerr's API. A 15-minute timer catches anything a webhook missed. The first poll only notes requests that already exist. Re-point the webhook with `curator.py seerr-webhook <url>` (`install-chat.sh` does it). Pause with `sudo -n systemctl disable --now home-server-curator-requests.path home-server-curator-requests.timer` |
 | Try a tool | `sudo -n /opt/home-server-devops/bin/curate help` (reads work any time; writes only inside a run) |
 | Log | `/var/log/home-server-devops/curator.log`, `journalctl -u home-server-curator` |
 | Pause | `sudo -n systemctl disable --now home-server-curator.timer home-server-curator-post.timer` |

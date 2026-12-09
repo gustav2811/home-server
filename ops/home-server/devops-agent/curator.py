@@ -4,6 +4,9 @@
   curator.py run [--dry-run]   launch one curator agent run (timer, 00:30; or the owner's feedback)
   curator.py post              release chat cards held overnight (timer, 07:35)
   curator.py status            what the curator manages, as JSON
+  curator.py requests          post new Seerr requests to the curator's chat, update changed ones
+                               (started by Seerr's webhook through seerr_hook.py, plus a 15-minute safety timer)
+  curator.py seerr-webhook URL point Seerr's webhook agent at the doorbell (install-chat.sh)
   curate <tool> [args]         the agent's only tool (installed as /opt/home-server-devops/bin/curate,
                                run through sudo by the unprivileged curator user); `curate help` lists them
 
@@ -71,7 +74,7 @@ DEFAULTS = {
 }
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 JF_ID = re.compile(r"^[0-9a-f]{32}$")
-ACTION = re.compile(r"^(delete|keep|request|skip|revert):([0-9]{1,9})$")
+ACTION = re.compile(r"^(delete|keep|request|skip|revert|approve|decline):([0-9]{1,9})$")
 MAX_IMAGE = 25 * 1024 * 1024
 IMAGE_EXT = {"jpg", "jpeg", "png", "webp"}
 PLAN_TIMEOUT = 15 * 60
@@ -172,6 +175,7 @@ CREATE TABLE IF NOT EXISTS http_cache (url TEXT PRIMARY KEY, etag TEXT, body TEX
 CREATE TABLE IF NOT EXISTS held (id INTEGER PRIMARY KEY, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, fetched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS seerr_requests (id INTEGER PRIMARY KEY, stage TEXT NOT NULL, card_key TEXT, pid INTEGER, info TEXT, seen REAL NOT NULL);
 """
 
 
@@ -726,6 +730,23 @@ def decide(action: str, pid: int, now: float | None = None) -> tuple[str, tuple 
                                                 "minimumAvailability": "released", "addOptions": {"searchForMovie": True}})
             status, note = "requested", f"Requested {row['title']}. Radarr is searching for it now."
         taste(conn, "requested", None, 0, row["title"])
+    elif row["kind"] == "seerr_request" and action in ("approve", "decline"):
+        seerr = seerr_api(cfg)
+        rid = int(payload["request_id"])
+        current = seerr("GET", f"/request/{rid}")
+        if current.get("status") != 1:
+            status, note = "handled", f"{row['title']} was already handled in Seerr ({request_stage(current)})."
+        else:
+            seerr("POST", f"/request/{rid}/{action}")
+            current = seerr("GET", f"/request/{rid}")
+            status = "approved" if action == "approve" else "declined"
+            note = f"{'Approved' if action == 'approve' else 'Declined'} {row['title']}."
+        conn.execute("UPDATE proposals SET status=?, decided=?, note=? WHERE id=?", (status, now, note, pid))
+        conn.commit()
+        log("decided", id=pid, kind=row["kind"], action=action, status=status)
+        known = conn.execute("SELECT info FROM seerr_requests WHERE id=?", (rid,)).fetchone()
+        info = json.loads(known["info"]) if known and known["info"] else {"id": rid, "title": row["title"]}
+        return note, cards.seerr_request_card(info, request_stage(current))
     elif row["kind"] == "request" and action == "skip":
         status, note = "skipped", f"Skipped {row['title']}."
         taste(conn, "skipped_request", None, 0, row["title"])
@@ -779,6 +800,132 @@ def post_held() -> int:
     return len(rows)
 
 
+
+
+# ---------- household requests from Seerr, shown in the curator's chat ----------
+# A root timer (home-server-curator-requests) polls Seerr. Each new request becomes one card, edited in
+# place as it moves on (approved, in Jellyfin, declined). A request waiting for approval carries
+# Approve / Decline buttons; the tap takes the same owner-checked path as the other curator buttons.
+
+def seerr_api(cfg: dict):
+    try:
+        key = json.loads(Path(cfg.get("seerr_settings", "/var/lib/seerr/settings.json")).read_text())["main"]["apiKey"]
+    except (OSError, ValueError, KeyError):
+        raise Refused("Seerr is not reachable")
+    base = cfg.get("seerr_url", "http://127.0.0.1:5055").rstrip("/")
+
+    def call(method: str, path: str, params: dict | None = None, body: dict | None = None):
+        url = base + "/api/v1" + path + (("?" + urlencode(params)) if params else "")
+        status, _, data = http(method, url, {"X-Api-Key": key}, body if body is not None else ({} if method == "POST" else None))
+        ok(status, f"Seerr {method} {path}")
+        return data if isinstance(data, (dict, list)) else {}
+
+    return call
+
+
+def request_stage(r: dict) -> str:
+    """Seerr request status (1 pending, 2 approved, 3 declined, 4 failed, 5 completed) and media status (4 partly, 5 available)."""
+    status = r.get("status")
+    media = r.get("media") or {}
+    available = media.get("status4k" if r.get("is4k") else "status")
+    if status == 1:
+        return "pending"
+    if status == 3:
+        return "declined"
+    if status == 4:
+        return "failed"
+    if status == 5 or available == 5:
+        return "available"
+    if available == 4:
+        return "partial"
+    return "approved"
+
+
+def request_info(conn, seerr, r: dict) -> dict:
+    media = r.get("media") or {}
+    kind = "tv" if (r.get("type") or media.get("mediaType")) == "tv" else "movie"
+    tmdb = int(media.get("tmdbId") or 0)
+
+    def fetch():
+        d = seerr("GET", f"/{kind}/{tmdb}")
+        return {"title": d.get("title") or d.get("name"), "date": d.get("releaseDate") or d.get("firstAirDate")}
+    try:
+        meta = cached(conn, f"seerr-title:{kind}:{tmdb}", 90 * DAY, fetch) if tmdb else {}
+    except (Refused, URLError, OSError):
+        meta = {}
+    by = r.get("requestedBy") or {}
+    return {"id": int(r["id"]), "kind": kind, "tmdb": tmdb, "title": str(meta.get("title") or f"TMDB {tmdb}")[:120],
+            "year": str(meta.get("date") or "")[:4], "is4k": bool(r.get("is4k")),
+            "by": str(by.get("displayName") or by.get("jellyfinUsername") or by.get("username") or "Someone")[:40],
+            "seasons": sorted(int(s["seasonNumber"]) for s in (r.get("seasons") or []) if isinstance(s.get("seasonNumber"), int))}
+
+
+def watch_requests(now: float | None = None) -> dict:
+    """One poll: new requests become cards, changed ones are edited in place. The first poll only takes note."""
+    import chat_root
+    now = now or time.time()
+    conn = db()
+    seerr = seerr_api(config())
+    rows = seerr("GET", "/request", {"take": 50, "skip": 0, "sort": "modified", "filter": "all"}).get("results") or []
+    started = kv_get(conn, "seerr_watch_started")
+    if started is None:
+        kv_set(conn, "seerr_watch_started", now)
+    sent = edited = 0
+    for r in rows:
+        rid, stage = int(r["id"]), request_stage(r)
+        known = conn.execute("SELECT * FROM seerr_requests WHERE id=?", (rid,)).fetchone()
+        if known is None:
+            info = request_info(conn, seerr, r) if started is not None else None
+            old = started is None or parse_ts(r.get("createdAt")) < float(started)
+            if old or info is None:  # from before the watch began: remember it, no card
+                conn.execute("INSERT INTO seerr_requests(id, stage, seen) VALUES(?,?,?)", (rid, stage, now))
+                continue
+            pid = propose(conn, "seerr_request", str(rid), info["title"], {"request_id": rid}, info["by"], now) if stage == "pending" else None
+            key = f"cur-{pid}" if pid else f"seerr-{rid}"
+            text, blocks = cards.seerr_request_card(info, stage, pid)
+            nid = chat_root.register_notification(None, title=text[:100], kind="curator")
+            chat_root.queue_message(text, notif=nid, blocks=blocks, key=key, agent="curator", silent=attention.quiet(now))
+            conn.execute("INSERT INTO seerr_requests(id, stage, card_key, pid, info, seen) VALUES(?,?,?,?,?,?)",
+                         (rid, stage, key, pid, json.dumps(info), now))
+            sent += 1
+        elif known["stage"] != stage:
+            conn.execute("UPDATE seerr_requests SET stage=?, seen=? WHERE id=?", (stage, now, rid))
+            if known["pid"] and stage != "pending":  # approved or declined in Seerr itself: the buttons are done
+                conn.execute("UPDATE proposals SET status='handled', decided=?, note=? WHERE id=? AND status='open'",
+                             (now, f"{stage} in Seerr", known["pid"]))
+            if known["card_key"] and known["info"]:
+                text, blocks = cards.seerr_request_card(json.loads(known["info"]), stage)
+                chat_root.queue_message(text, blocks=blocks, update_key=known["card_key"], agent="curator", silent=True)
+                edited += 1
+        conn.commit()
+    conn.commit()
+    if sent or edited:
+        log("requests", sent=sent, edited=edited)
+    return {"seen": len(rows), "sent": sent, "edited": edited}
+
+
+# Seerr notification types (bitmask): pending 2, approved 4, available 8, failed 16, declined 64, auto-approved 128.
+SEERR_HOOK_TYPES = 2 | 4 | 8 | 16 | 64 | 128
+SEERR_HOOK_SECRET = ETC / "seerr-hook.secret"
+
+
+def seerr_webhook(url: str) -> dict:
+    """Point Seerr's webhook agent at the doorbell (seerr_hook.py). Idempotent; run by install-chat.sh."""
+    if not re.fullmatch(r"http://172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}/seerr", url):
+        raise Refused("the doorbell URL must be a Docker bridge address ending in /seerr")
+    secret = "".join(SEERR_HOOK_SECRET.read_text().split())
+    if len(secret) < 32:
+        raise Refused("the doorbell secret is missing or too short")
+    seerr = seerr_api(config())
+    current = seerr("GET", "/settings/notifications/webhook")
+    options = {**(current.get("options") or {}), "webhookUrl": url, "authHeader": f"Bearer {secret}",
+               "jsonPayload": '{"event": "{{event}}"}'}  # plain JSON text: Seerr's API base64-encodes it when storing
+    body = {**current, "enabled": True, "types": SEERR_HOOK_TYPES, "options": options}
+    seerr("POST", "/settings/notifications/webhook", body=body)
+    after = seerr("GET", "/settings/notifications/webhook")
+    if not after.get("enabled") or (after.get("options") or {}).get("webhookUrl") != url or after.get("types") != SEERR_HOOK_TYPES:
+        raise Refused("Seerr did not keep the webhook settings")
+    return {"enabled": True, "url": url, "types": SEERR_HOOK_TYPES}
 
 
 # ---------- run state: one agent run at a time ----------
@@ -1916,6 +2063,10 @@ def main(argv: list[str]) -> int:
             print(f"posted {post_held()} held card(s)")
         elif cmd == "status":
             print(json.dumps(status(), indent=2, default=str))
+        elif cmd == "requests":
+            print(json.dumps(watch_requests()))
+        elif cmd == "seerr-webhook" and len(argv) == 2:
+            print(json.dumps(seerr_webhook(argv[1])))
         elif cmd == "tool":
             return tool_main(argv[1:])
         else:

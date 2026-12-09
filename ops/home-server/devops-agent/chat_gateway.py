@@ -51,7 +51,7 @@ ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause
            "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "snooze_morning": "snooze",
            "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
 NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
-CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert)_([0-9]{1,9})$")
+CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert|approve|decline)_([0-9]{1,9})$")
 CALLBACK = re.compile(r"^(\??)([a-z_0-9]{1,40})(?:\|([a-z0-9:]{1,20}))?$")  # "?" = ask to confirm first
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
 SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home"}
