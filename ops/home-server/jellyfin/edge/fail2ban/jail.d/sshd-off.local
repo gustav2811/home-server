@@ -1,0 +1,5 @@
+# Ubuntu's fail2ban package enables an sshd jail by default. sshd here is
+# key-only, and a ban on a LAN or tailnet address could lock the owner out of
+# the recovery path, so fail2ban is used only for the Jellyfin edge.
+[sshd]
+enabled = false

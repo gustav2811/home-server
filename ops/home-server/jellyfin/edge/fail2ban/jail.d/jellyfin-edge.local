@@ -11,5 +11,6 @@ findtime = 10m
 bantime = 1h
 bantime.increment = true
 bantime.maxtime = 7d
-# Never ban the house: hairpin traffic from the LAN arrives from the router.
-ignoreip = 127.0.0.1/8 ::1 192.168.10.0/24
+# Never ban the house: hairpin traffic from the LAN arrives from the router,
+# and host-local tests reach the edge through Docker's bridge (172.16/12).
+ignoreip = 127.0.0.1/8 ::1 192.168.10.0/24 172.16.0.0/12
