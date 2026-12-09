@@ -240,6 +240,10 @@ class Media(unittest.TestCase):
         reset_elevation()
         ops.AGENT_HOME = Path(os.environ["OPS_VAR"]) / "agent-home"
         ops.AGENT_HOME.mkdir(exist_ok=True)
+        # The test root itself may sit under /tmp (it does on Linux), so give the scratch area its own folder
+        # or every "outside" file in the test root would count as allowed.
+        ops.SCRATCH = Path(os.environ["OPS_VAR"]) / "agent-scratch"
+        ops.SCRATCH.mkdir(exist_ok=True)
         Path(os.environ["OPS_VAR"], "state.json").unlink(missing_ok=True)
         for f in (cr.SPOOL / "media").glob("*") if (cr.SPOOL / "media").exists() else []:
             f.unlink()
