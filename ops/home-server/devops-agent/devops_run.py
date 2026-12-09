@@ -530,14 +530,24 @@ def write_log(mode: str, header: str, text: str) -> str:
     return logfile.name
 
 
+def runbook_version() -> str:
+    """A changed runbook means new tools or rules: a resumed conversation would keep the old picture of them."""
+    try:
+        return hashlib.sha256(Path(RUNBOOK).read_bytes()).hexdigest()[:16]
+    except OSError:
+        return ""
+
+
 def main_session(now: float) -> str | None:
-    """Marvin's ongoing chat session, unless it is due for a fresh start."""
+    """Marvin's ongoing chat session, unless it is due for a fresh start (age, length, or a new runbook)."""
     try:
         m = json.loads(MAIN_SESSION.read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(m.get("session"), str) or now - m.get("started", 0) > MAIN_MAX_AGE or m.get("messages", 0) >= MAIN_MAX_MESSAGES:
         return None
+    if m.get("runbook") and m["runbook"] != runbook_version():
+        return None  # fresh session with a recap of the chat, so he knows his current tools
     return m["session"]
 
 
@@ -547,7 +557,7 @@ def note_main_session(session: str, now: float) -> None:
     except (OSError, ValueError):
         m = {}
     if m.get("session") != session:
-        m = {"session": session, "started": now, "messages": 0}
+        m = {"session": session, "started": now, "messages": 0, "runbook": runbook_version()}
     m["messages"] = m.get("messages", 0) + 1
     m["last"] = now
     tmp = MAIN_SESSION.with_suffix(".tmp")
@@ -596,6 +606,7 @@ def handle_owner(payloads: list[dict], ids: list[int], now: float | None = None)
 def handle_resume(payload: dict, ids: list[int]) -> None:
     """Continue a run that paused on `ops exec` once the owner decided (the hook now allows or denies)."""
     origin, session = payload["origin"], payload["session"]
+    origin["resumed"] = True  # it waited for the owner: the result goes out as a new message
     progress = Progress("", state=origin["progress"]) if origin.get("progress") else None  # same card, carried on
     text, is_err, turns, session, deferred = run_in_session(None, session, origin["kind"], fresh_fallback=False, progress=progress)
     complete(origin, ids + origin.get("event_ids", []), text, is_err, turns, session, deferred, progress)
@@ -651,7 +662,7 @@ def post_report(origin: dict, ids: list[int], text: str, is_err: bool, turns, se
         if mode == "dream":
             label = "weekly tidy-up"
         prog, steps = origin.get("progress"), origin.get("steps")
-        if prog and bad:  # it needs the owner: collapse the progress card and send the result as a new (buzzing) message
+        if prog and (bad or finished_late(origin)):  # collapse the progress card and send the result as a new (buzzing) message
             p = Progress("", state=prog)
             p.flush(force=True, state="done")
             prog = None
@@ -663,6 +674,13 @@ def post_report(origin: dict, ids: list[int], text: str, is_err: bool, turns, se
     if mode == "alert" and codes:
         devops_events.record_outcome(codes, outcome, rep.get("SUMMARY", ""), nid, session)
     devops_events.finish(ids, "done", session, outcome)
+
+
+LATE_SECONDS = 45  # past this, the result is a new message (it notifies), not an edit of the working card
+
+
+def finished_late(origin: dict) -> bool:
+    return bool(origin.get("resumed")) or time.time() - float(origin.get("started", time.time())) > LATE_SECONDS
 
 
 def post_owner(origin: dict, ids: list[int], text: str, is_err: bool, turns, session: str) -> None:
@@ -682,7 +700,13 @@ def post_owner(origin: dict, ids: list[int], text: str, is_err: bool, turns, ses
     else:
         note_main_session(session, time.time())  # the chat's ongoing conversation
     fallback, blocks = cards.reply_blocks(reply[:11000], nid, origin.get("steps"))
-    prog = origin.get("progress")  # the "On it…" card becomes the answer
+    prog = origin.get("progress")
+    if prog and finished_late(origin):
+        # A long job (or one that waited for approval): the working card is far up the chat by now and an edit
+        # never notifies. Close it as "done" and send the result as a new message that buzzes.
+        Progress("", state=prog).flush(force=True, state="done")
+        prog = None
+    # A quick answer simply turns the "On it…" card into the reply.
     chat_root.queue_message(fallback, notif=nid, thread=None if prog else thread, blocks=blocks,
                             update_key=prog["key"] if prog else None)
     devops_events.attach_notif(session, nid)
@@ -695,6 +719,9 @@ def process(batch: list) -> None:
     ids = [r["id"] for r in batch]
     if first["kind"] in ("alert", "weekly", "dream"):
         handle_report(first["kind"], payload.get("codes", []), ids)
+    elif first["kind"] == "followup" and payload.get("interrupted"):
+        handle_report("followup", [], ids, session=payload.get("session"),
+                      prompt=INTERRUPTED + "\nEnd with the report in the runbook's exact format.\n" + context_block())
     elif first["kind"] == "followup":
         handle_report("followup", [], ids, session=payload.get("session"), reply_to=payload.get("notif"),
                       prompt=followup_prompt(payload.get("reason", "")))
@@ -702,6 +729,31 @@ def process(batch: list) -> None:
         handle_owner([json.loads(r["payload"]) for r in batch], ids)
     elif first["kind"] == "resume":
         handle_resume(payload, ids)
+
+
+INTERRUPTED = ("The run before this one stopped part-way: the server restarted or the worker died (if you had just run a "
+               "reboot, that was it). Its conversation is above. Check the state of what you were doing with `ops status` and your "
+               "own tools, finish it if that is safe and still within what the owner approved (root is gone: ask again if you need "
+               "it), and tell the owner plainly how it ended.")
+
+
+def recover_interrupted() -> int:
+    """Called with the session lock held. A run marker left behind means the run never finished (a reboot, a crash):
+    instead of replaying its event blindly, wake the same conversation to check and report."""
+    try:
+        run = json.loads(devops_events.CURRENT_RUN.read_text())
+    except (OSError, ValueError):
+        return 0
+    devops_events.clear_current_run()
+    session = run.get("session") if isinstance(run.get("session"), str) else None
+    stuck = devops_events.take_running()  # the interrupted event(s): done here, not retried
+    if session is None:
+        return len(stuck)
+    elevation.end_session(session)
+    kind = run.get("kind") or "owner"
+    devops_events.enqueue("followup", {"session": session, "reason": INTERRUPTED, "interrupted": True,
+                                       "notif": None, "was": kind})
+    return len(stuck)
 
 
 def work(max_events: int = MAX_EVENTS_PER_WORK) -> int:
@@ -712,6 +764,7 @@ def work(max_events: int = MAX_EVENTS_PER_WORK) -> int:
         except OSError:
             print("worker already running")
             return 0
+        recover_interrupted()
         for row in devops_events.recover_stale():
             notify(f"[Marvin] FAILED: {row['kind']} event", "The worker crashed twice on this event; it was dropped. See the journal.", 4)
         for _ in range(max_events):
@@ -775,8 +828,8 @@ def dispatch(now: float) -> int:
         else:
             print(f"not launching: {key}")
     save_state(state)
-    if devops_events.pending_count():
-        start_worker()
+    if devops_events.pending_count() or devops_events.CURRENT_RUN.exists() and not chat_root.session_running():
+        start_worker()  # pending work, or a run that was cut off (e.g. by a reboot) and needs its follow-up
     return 0
 
 
