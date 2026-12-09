@@ -49,7 +49,7 @@ THREAD_ID = re.compile(r"^[0-9]{1,12}$")  # a Telegram message ID the answer rep
 AGENTS = ("marvin", "curator")
 CURATOR_CHAT_COMMANDS = {"message", "curator", "kino_requests", "kino_new", "kino_memory"}  # all the curator's chat can ask for
 COMMANDS = {"status", "details", "stop", "pause", "resume", "message", "forget", "approve", "deny", "revoke", "home",
-            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "curator", "kino_requests", "kino_new", "kino_memory", "notebook", "enrolfaceid"}
+            "snooze", "unsnooze", "feedback", "keep_note", "discard_note", "forget_note", "curator", "kino_requests", "kino_new", "kino_memory", "notebook", "memory", "enrolfaceid"}
 CURATOR_ARG = re.compile(r"^(delete|keep|request|skip|revert|approve|decline|forget):[0-9]{1,9}$")
 CURATOR_WORDS = ("curator", "curate")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
@@ -389,11 +389,29 @@ def decide_note(arg: str, keep: bool) -> str:
 
 
 def cmd_keep_note(arg: str) -> str:
-    return decide_note(arg, True)
+    return "That one is already kept. I keep what I verify now; tap Forget if you'd rather I didn't."
+
+
+def cmd_forget_note(arg: str) -> str:
+    """Forget on one of Marvin's notes (a fact he verified, or one of your preferences)."""
+    try:
+        row = devops_events.forget_any(int(arg))
+    except devops_events.Refused as exc:
+        return f"Nothing changed: {exc}."
+    if row["status"] not in ("active", "proposed"):
+        return "That one was already gone."
+    return f"Forgotten: {row['text'][:150]}"
+
+
+def cmd_memory(_: str):
+    """/memory in Marvin's chat: your preferences and his verified facts, each with Forget (no AI)."""
+    import cards
+    rows = devops_events.memory_rows()
+    return cards.marvin_memory_card(rows[:40], len(rows))
 
 
 def cmd_discard_note(arg: str) -> str:
-    return decide_note(arg, False)
+    return cmd_forget_note(arg)  # an old Keep/Discard card still in the chat
 
 
 def cmd_curator(arg: str):
@@ -468,7 +486,7 @@ def cmd_revoke(_: str) -> str:
 HANDLERS = {"status": cmd_status, "details": cmd_details, "stop": cmd_stop, "pause": cmd_pause, "resume": cmd_resume,
             "forget": cmd_forget, "approve": cmd_approve, "deny": cmd_deny, "revoke": cmd_revoke, "home": cmd_home,
             "snooze": cmd_snooze, "unsnooze": cmd_unsnooze, "feedback": cmd_feedback,
-            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note, "curator": cmd_curator,
+            "keep_note": cmd_keep_note, "discard_note": cmd_discard_note, "forget_note": cmd_forget_note, "memory": cmd_memory, "curator": cmd_curator,
             "kino_requests": cmd_kino_requests, "kino_new": cmd_kino_new, "kino_memory": cmd_kino_memory, "notebook": cmd_notebook, "enrolfaceid": cmd_enrolfaceid}
 
 
@@ -509,7 +527,7 @@ def read_request(path: Path, gateway_uid: int) -> dict | None:
     elif req["cmd"] == "curator":
         if not CURATOR_ARG.fullmatch(arg):
             return None
-    elif req["cmd"] in ("keep_note", "discard_note"):
+    elif req["cmd"] in ("keep_note", "discard_note", "forget_note"):
         if not re.fullmatch(r"[0-9]{1,9}", arg):
             return None
     elif arg and not (req["cmd"] == "details" and NOTIF_ID.fullmatch(arg)):
@@ -553,7 +571,7 @@ def drain_inbox(gateway_uid: int) -> int:
             queue_message(reply[0], silent=True, thread=req["thread"], blocks=reply[1], agent=req["agent"])
         elif reply:  # answer in the chat it was asked in, as a reply if the owner replied to something
             queue_message(reply, silent=True, thread=req["thread"], agent=req["agent"])
-        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget", "snooze", "unsnooze", "keep_note", "discard_note"):
+        if req["cmd"] in ("pause", "resume", "revoke", "approve", "deny", "forget", "snooze", "unsnooze", "keep_note", "discard_note", "forget_note"):
             try:
                 publish_home()
             except Exception:

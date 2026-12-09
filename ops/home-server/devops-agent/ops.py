@@ -8,7 +8,8 @@ Subcommands: status, logs, restart, prune-disk, show-compose, edit-compose, roll
 and read-only collector-status, sentry-issues, cloudflare-workers, cloudflare-queues (tokens never leave root),
 and follow-up, remember, forget-note, which keep agent state (see devops_events.py),
 and exec, which runs one root command only under a valid owner approval (see elevation.py),
-and history, propose-note, retire-note: Marvin's memory (history is read-only; notes need the owner's Keep).
+and history, note, confirm-note, unlearn-note: Marvin's memory (history is read-only; facts are kept at once with
+their evidence, fade unless confirmed, and the owner can Forget any of them).
 """
 import fcntl
 import json
@@ -991,49 +992,76 @@ def cmd_history(*words: str) -> int:
     return 0
 
 
-def cmd_propose_note(text: str, basis: str) -> int:
-    """Propose a verified fact about the house. It is remembered only if the owner taps Keep."""
+def cmd_note(kind: str, subject: str, text: str, evidence: str) -> int:
+    """Keep a fact you verified about the house, a service or a disk. No approval: it is kept at once, fades after
+    90 days unless you confirm it, and the owner sees it with a Forget button."""
     import devops_events
     try:
-        nid = devops_events.propose_note(text, basis)
+        nid, new = devops_events.note_fact(kind, "" if subject in ("-", "house") else subject, text, evidence)
     except devops_events.Refused as exc:
         raise Refusal(str(exc)) from None
-    log("propose-note", note=nid)
-    _announce_proposal(nid)
-    print(f"proposed as house note #{nid}; the owner decides whether to keep it")
+    log("note", note=nid, new=new)
+    if new:
+        _announce_fact(nid)
+    print(f"kept as fact #{nid}" if new else f"already known as fact #{nid}; confirmed")
     return 0
 
 
-def cmd_retire_note(number: str, reason: str) -> int:
-    """Propose retiring a kept house note that is no longer true. The owner decides."""
+def cmd_confirm_note(number: str, evidence: str) -> int:
+    """The evidence still shows one of your facts: it stays for another 90 days."""
     import devops_events
     if not number.isdigit():
         raise Refusal("note number must be a number")
     try:
-        nid = devops_events.propose_note(f"Retire house note #{number}", reason, kind="retire", target=int(number))
+        devops_events.confirm_fact(int(number), evidence)
     except devops_events.Refused as exc:
         raise Refusal(str(exc)) from None
-    log("retire-note", note=number, proposal=nid)
-    _announce_proposal(nid)
-    print(f"proposed retiring house note #{number}; the owner decides")
+    log("confirm-note", note=number)
+    print(f"fact #{number} confirmed")
     return 0
 
 
-def _announce_proposal(nid: int) -> None:
+def cmd_unlearn_note(number: str, reason: str) -> int:
+    """Drop one of your facts that is no longer true. The owner's notes are theirs."""
+    import devops_events
+    if not number.isdigit():
+        raise Refusal("note number must be a number")
+    try:
+        devops_events.unlearn_fact(int(number), reason)
+    except devops_events.Refused as exc:
+        raise Refusal(str(exc)) from None
+    log("unlearn-note", note=number)
+    print(f"fact #{number} unlearned")
+    return 0
+
+
+def cmd_propose_note(text: str, basis: str) -> int:
+    """Old name for `note house - "<fact>" "<evidence>"`."""
+    return cmd_note("house", "-", text, basis)
+
+
+def cmd_retire_note(number: str, reason: str) -> int:
+    """Old name for `unlearn-note`."""
+    return cmd_unlearn_note(number, reason)
+
+
+def _announce_fact(nid: int) -> None:
+    """Show the owner what Marvin now believes, with Forget. Informational: held during quiet hours or a snooze."""
     try:
         import attention
         import cards
         import chat_root
         import devops_events
-        row = next(r for r in devops_events.house_notes("proposed") if r["id"] == nid)
+        row = next(r for r in devops_events.memory_rows() if r["id"] == nid)
         if attention.holding():
-            attention.hold("[Marvin] a house note to review (Home tab)", None)
+            attention.hold(f"[Marvin] noted: {row['text'][:80]}", None)
         else:
-            text, blocks = cards.note_proposal_card(dict(row))
+            text, blocks = cards.note_proposal_card({"id": nid, "text": row["text"], "basis": row["evidence"], "kind": "add",
+                                                     "subject": row["name"]})
             chat_root.queue_message(text, blocks=blocks, silent=True)
         chat_root.publish_home()
     except Exception:
-        pass  # the proposal is stored; the Home tab shows it either way
+        pass  # the fact is stored; the dashboard and /memory show it either way
 
 
 COMMANDS = {
@@ -1060,6 +1088,9 @@ COMMANDS = {
     "docker": (cmd_docker, 1, 2),
     "stack": (cmd_stack, 2, 2),
     "history": (cmd_history, 1, 5),
+    "note": (cmd_note, 4, 4),
+    "confirm-note": (cmd_confirm_note, 2, 2),
+    "unlearn-note": (cmd_unlearn_note, 2, 2),
     "propose-note": (cmd_propose_note, 2, 2),
     "retire-note": (cmd_retire_note, 2, 2),
 }

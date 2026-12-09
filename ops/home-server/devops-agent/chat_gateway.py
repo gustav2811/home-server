@@ -55,11 +55,11 @@ MD_LINK = re.compile(r"\[([^\]]{0,200})\]\((https?://[^)\s]{1,500})\)")
 ACTIONS = {"details": "details", "stop": "stop", "deny": "deny", "pause": "pause", "resume": "resume",
            "revoke": "revoke", "status": "status", "home": "home", "snooze": "snooze", "snooze_morning": "snooze",
            "unsnooze": "unsnooze", "feedback_up": "feedback", "feedback_down": "feedback"}
-NOTE_ACTION = re.compile(r"^(keep|discard)_note_([0-9]{1,9})$")
+NOTE_ACTION = re.compile(r"^(keep|discard|forget)_note_([0-9]{1,9})$")
 CURATOR_ACTION = re.compile(r"^cur_(delete|keep|request|skip|revert|approve|decline|forget)_([0-9]{1,9})$")
 CALLBACK = re.compile(r"^(\??)([a-z_0-9]{1,40})(?:\|([a-z0-9:]{1,20}))?$")  # "?" = ask to confirm first
 DETAIL_WORDS = {"details", "detail", "logs", "log", "more"}
-SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home", "notebook", "enrolfaceid"}
+SIMPLE = {"status", "stop", "pause", "resume", "forget", "deny", "revoke", "unsnooze", "home", "notebook", "memory", "enrolfaceid"}
 SNOOZE_ARG = re.compile(r"^(?:([1-9]|1[0-2])h|morning|tomorrow)$")
 FEEDBACK = re.compile(r"^(up|down):[0-9a-f]{4}$")
 TOASTS = {"feedback_up": "Thanks! Noted 👍", "feedback_down": "Thanks for telling me. I'll take that into account 👎"}
@@ -105,7 +105,7 @@ PROFILES = {
                 "House curator of your Jellyfin library: picks, requests and the shelves, every night."),
 }
 COMMANDS = {
-    "marvin": [("status", "short server status"), ("home", "dashboard"), ("notebook", "what I remember"),
+    "marvin": [("status", "short server status"), ("home", "dashboard"), ("memory", "what I remember"), ("notebook", "my engineering notebook"),
                ("details", "last notification in full"),
                ("snooze", "only problems for 1h"), ("unsnooze", "back to normal"), ("stop", "kill the running session"),
                ("pause", "kill switch"), ("resume", "alerts back on"), ("deny", "refuse the root request"),

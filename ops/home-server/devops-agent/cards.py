@@ -223,24 +223,38 @@ def progress_card(title: str, steps: list[dict], elapsed: float, state: str = "w
 # ---------- memory (phase D) ----------
 
 def note_buttons(note_id: int) -> dict:
-    # the note number is part of each action_id, so several proposals can sit on one Home view
-    return {"type": "actions", "elements": [button("Keep", f"keep_note_{note_id}", str(note_id), "primary"),
-                                            button("Discard", f"discard_note_{note_id}", str(note_id))]}
+    # the note number is part of each action_id, so several notes can sit on one Home view
+    return {"type": "actions", "elements": [button("Forget", f"forget_note_{note_id}", str(note_id))]}
 
 
 def note_line(row: dict) -> str:
-    if row.get("kind") == "retire":
-        return f"Retire house note #{row.get('target')}: {row.get('basis')}"
-    return f"{row.get('text')}  _(basis: {row.get('basis')})_"
+    about = f"*{row['subject']}:* " if row.get("subject") and row.get("subject") != "the house" else ""
+    return f"{about}{row.get('text')}" + (f"  _(how I know: {row.get('basis')})_" if row.get("basis") else "")
 
 
 def note_proposal_card(row: dict) -> tuple[str, list]:
-    title = "📝 May I forget this?" if row.get("kind") == "retire" else "📝 May I remember this?"
-    return f"{title} {row.get('text', '')}"[:200], [
+    """A fact Marvin just verified and kept. No approval needed; Forget drops it."""
+    title = "📝 Noted"
+    return f"{title}: {row.get('text', '')}"[:200], [
         {"type": "section", "text": md(f"*{title}*\n{note_line(row)}")},
         note_buttons(row["id"]),
-        context(f"proposal #{row['id']}", "I only remember house facts you keep; review them on my dashboard (/home)"),
+        context(f"fact #{row['id']}", "kept for 90 days unless I see it again; /memory lists everything I keep"),
     ]
+
+
+def marvin_memory_card(rows: list[dict], total: int) -> tuple[str, list]:
+    """/memory in Marvin's chat: your preferences and his verified facts, each with Forget (no AI)."""
+    if not rows:
+        return "I don't keep any notes yet.", [{"type": "section", "text": md("🧠 I don't keep any notes yet.")}]
+    blocks = [{"type": "header", "text": plain("🧠 What I remember")}]
+    for r in rows:
+        mine = r["source"] == "agent"
+        about = f"*{r['name']}:* " if r.get("name") and r["name"] != "the house" else ""
+        line = ("👀 " if mine else "📌 ") + about + r["text"] + (f"\n_{r['evidence']}_" if mine and r.get("evidence") else "")
+        blocks.append({"type": "section", "text": md(line), "accessory": button("Forget", f"forget_note_{r['id']}", str(r["id"]))})
+    blocks.append(context("📌 you told me · 👀 I verified (fades after 90 days unless I see it again)",
+                          f"and {total - len(rows)} more" if total > len(rows) else ""))
+    return f"🧠 {total} thing(s) I remember", blocks[:50]
 
 
 # ---------- the curator ----------

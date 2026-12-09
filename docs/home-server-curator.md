@@ -27,7 +27,7 @@ The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` a
 - The editor writes short taste notes each night from all of the above.
 
 ## What Kino remembers
-Notes about **viewers**, **titles**, **creators** and **the house**, in `curator.db` (`memory` table):
+Kino uses the shared agent memory (`agent_memory.py`, also Marvin's) with its own store; nothing is shared between them. Notes about **viewers**, **titles**, **creators** and **the house**, in `curator.db` (`memory` table):
 - 📌 **Your notes:** what you tell Kino in chat, kept in your words and tied to a viewer or title ("no horror for Ron"). They never fade. Kino follows them wherever they apply, for example in that viewer's picks.
 - 👀 **Kino's observations:** things it verified in the data, each with its evidence ("Cara finishes romcoms within two days", "no English subtitles on this file"). They fade after 30 days unless the data shows them again. Kino can retire its own observations but never yours.
 - **Where notes appear:** at the point of use (a viewer's history, a title's details, a creator's sets), not in every prompt. `curate recall` lists everything.
