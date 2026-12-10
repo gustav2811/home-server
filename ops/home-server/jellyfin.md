@@ -244,7 +244,15 @@ saved into the (read-only) media folders.
 
 **SSO.** Cloudflare Access SaaS OIDC app "Klingbiel TV" (Google + one-time PIN,
 policy `Family` = email allowlist). Jellyfin plugin SSO-Auth **K0lin 5.1.1**,
-pinned (auto-update off in its `meta.json`). Provider `cloudflare`: username
+pinned (auto-update off in its `meta.json`). Since 10 Dec the installed
+`SSO-Auth.dll` is v5.1.1 **plus upstream PR #80** (k0lin/jellyfin-plugin-sso,
+"use NativeShell device ID on the SSO callback page"), built locally with the
+.NET 10 SDK: without it the Jellyfin Android app hangs on "Logging in..."
+after Google sign-in, because the callback page waits for `_deviceId2`, which
+only browsers write. The original DLL is in
+`/var/backups/sso-android-fix-2026-12-10/`. When upgrading the plugin, check
+that PR #80 (or an equivalent fix) is in the release, or reapply it.
+Provider `cloudflare`: username
 claim `email`, `DoNotLoadProfile` on (Cloudflare's userinfo has no `sub`),
 `SchemeOverride` https, no admin roles, so an SSO login always removes admin.
 `CanonicalLinks` map each allowlisted email to its pre-created account, so
