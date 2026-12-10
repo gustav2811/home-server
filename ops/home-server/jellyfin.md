@@ -266,8 +266,15 @@ the curator, and nothing in the payload is trusted (see
 [the curator doc](../../docs/home-server-curator.md)). Seerr's other
 notification agents stay off, and ntfy is for critical alerts only.
 
-**Delete requests.** Family ask for a deletion with Jellyfin Enhanced's Report
-issue button: type Other, with "delete" in the message. The curator turns it
+**Delete requests.** Film and series pages in the web client (and the Android
+app) have a **Delete** button: one tap, then a confirm. It is
+[delete-button.js](jellyfin/delete-button.js), injected for signed-in users by the
+JavaScript Injector plugin (4.2.0.0, n00bcodr repository) and installed with
+`sudo python3 install-delete-button.py` (run it, restart Jellyfin, run it again;
+`--remove` takes the script out). The button files the same Seerr issue as
+Jellyfin Enhanced's Report issue (type Other, with "delete" in the message),
+which also still works. Native apps (Swiftfin, Wholphin) don't run injected
+scripts, so they only have Report issue where it exists. The curator turns it
 into a Telegram card and has Seerr delete the title 24 hours later unless the
 owner taps Keep (see [the curator doc](../../docs/home-server-curator.md)).
 Jellyfin itself still cannot delete: the media folders are read-only to it.
