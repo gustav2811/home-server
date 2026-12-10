@@ -4,6 +4,7 @@
   curator.py run [--dry-run]   launch one curator agent run (timer, 00:30; or the owner's feedback)
   curator.py post              release chat cards held overnight (timer, 07:35)
   curator.py status            what the curator manages, as JSON
+  curator.py top-ten           rebuild "Top 10 Films" and "Top 10 Series" now (the nightly run does it first, by rule)
   curator.py chat              answer what the owner wrote in Kino's chat (home-server-curator-chat.service)
   curator.py requests          post new Seerr requests to the curator's chat, update changed ones
                                (started by Seerr's webhook through seerr_hook.py, plus a 15-minute safety timer)
@@ -699,6 +700,118 @@ def set_collection(conn, jf: Jellyfin, slug: str, name: str, kind: str, items: l
     return jf_id
 
 
+# ---------- Top 10 (deterministic, no model) ----------
+# Two ranked collections, "Top 10 Films" and "Top 10 Series", shown on Home as Collection Sections rows (in the
+# collection's own order) with rank numerals from the home script. Rebuilt every night by a fixed rule, outside
+# the shelves table so Kino's shelf tools never retire or rename them. (Home Screen Sections' own Top Ten row is
+# not registered in 3.0.4, so we don't depend on it.)
+TOP_TEN = {"movies": "Top 10 Films", "series": "Top 10 Series"}
+TOP_TEN_BLURB = "What the house has been watching this month, and what the world is watching that we already have."
+TOP_TEN_WINDOW = 30 * DAY
+TOP_TEN_COVER = {"movies": "The films the house is watching this month.", "series": "The series the house is watching this month."}
+TOP_TEN_ACCENT = {"movies": "oxblood", "series": "midnight"}
+
+
+def top_ten_ranking(movies: list[dict], series: list[dict], histories: dict, trending_movies: list[dict],
+                    trending_tv: list[dict], now: float, n: int = 10) -> dict:
+    """Pure: {"movies": [ids], "series": [ids], "why": {id: text}}, best first.
+
+    Score = 3 per viewer who played or started it in the last 30 days (episodes count for their series)
+          + up to 10 for this week's TMDB trending rank (only titles we have)
+    Ties and the rest of the ten: highest community rating among titles added in the last year, then newest."""
+    def tmdb(i):
+        return str((i.get("ProviderIds") or {}).get("Tmdb") or "")
+
+    viewers: dict[str, set] = {}
+    for uid, h in histories.items():
+        for i in (h.get("played") or []) + (h.get("resumable") or []):
+            last = parse_ts((i.get("UserData") or {}).get("LastPlayedDate"))
+            if now - last <= TOP_TEN_WINDOW:
+                viewers.setdefault(i.get("SeriesId") or i["Id"], set()).add(uid)
+
+    def rank(items: list[dict], trending: list[dict]) -> tuple[list[str], dict]:
+        by_tmdb = {tmdb(i): i["Id"] for i in items if tmdb(i)}
+        bonus: dict[str, float] = {}
+        for pos, t in enumerate(trending[:20]):
+            iid = by_tmdb.get(str(t.get("id")))
+            if iid and iid not in bonus:
+                bonus[iid] = 10 - pos / 2
+        why, scored = {}, []
+        for i in items:
+            iid, v = i["Id"], len(viewers.get(i["Id"], ()))
+            score = 3 * v + bonus.get(iid, 0)
+            if score:
+                parts = ([f"{v} viewer{'s' if v != 1 else ''} this month"] if v else []) + (["trending this week"] if iid in bonus else [])
+                why[iid] = ", ".join(parts)
+            added = parse_ts(i.get("DateCreated"))
+            fresh = now - added <= 365 * DAY
+            scored.append((score, (i.get("CommunityRating") or 0) if fresh else 0, added, iid))
+        scored.sort(reverse=True)
+        return [s[3] for s in scored[:n]], why
+
+    m, why_m = rank(movies, trending_movies)
+    s, why_s = rank(series, trending_tv)
+    return {"movies": m, "series": s, "why": {**why_m, **why_s}}
+
+
+def ranked_collection(conn, jf: Jellyfin, key: str, name: str, wanted: list[str], blurb: str) -> tuple[str, bool]:
+    """Keep collection `name` holding exactly `wanted`, in that order. Its id lives in kv `key`. -> (id, changed)"""
+    jf_id = kv_get(conn, key)
+    if jf_id:
+        try:
+            jf.dto(jf_id)
+        except Refused:
+            jf_id = None  # deleted in Jellyfin: find or recreate
+    if not jf_id:
+        same = [c for c in jf.items(Recursive="true", IncludeItemTypes="BoxSet") if c.get("Name") == name]
+        jf_id = same[0]["Id"] if same else jf.call("POST", "/Collections", {"Name": name, "IsLocked": "true"})["Id"]
+    current = [i["Id"] for i in jf.items(ParentId=jf_id)]
+    if current != wanted:  # rank order is the collection's own order, so rebuild rather than patch
+        if current:
+            jf.call("DELETE", f"/Collections/{jf_id}/Items", {"Ids": ",".join(current)})
+        if wanted:
+            jf.call("POST", f"/Collections/{jf_id}/Items", {"Ids": ",".join(wanted)})
+    try:
+        dto = jf.dto(jf_id)
+        if dto.get("DisplayOrder") != "Default" or dto.get("Overview") != blurb or dto.get("Name") != name:
+            dto.update({"Name": name, "DisplayOrder": "Default", "Overview": blurb, "LockData": True})
+            jf.call("POST", f"/Items/{jf_id}", body=dto)
+    except (Refused, URLError, OSError):
+        pass
+    kv_set(conn, key, jf_id)
+    return jf_id, current != wanted
+
+
+def update_top_ten(conn, jf: Jellyfin, tmdb_token: str | None, now: float) -> dict:
+    """Rebuild "Top 10 Films" and "Top 10 Series" in rank order. Idempotent."""
+    lib = library(jf)
+    histories = {u["Id"]: watch_history(jf, u["Id"]) for u in lib["users"]}
+    trending = {"movie": [], "tv": []}
+    if tmdb_token:
+        for kind in trending:
+            try:
+                trending[kind] = (tmdb_get(tmdb_token, f"/trending/{kind}/week") or {}).get("results") or []
+            except (Refused, URLError, OSError) as exc:
+                log("top_ten_tmdb_failed", kind=kind, error=str(exc)[:200])
+    ranked = top_ten_ranking(lib["movies"], lib["series"], histories, trending["movie"], trending["tv"], now)
+    result = {"ts": now, "ranked_by_rule": sum(1 for i in ranked["movies"] + ranked["series"] if i in ranked["why"])}
+    for kind, name in TOP_TEN.items():
+        if not ranked[kind]:
+            continue
+        jf_id, changed = ranked_collection(conn, jf, f"top10:{kind}", name, ranked[kind], TOP_TEN_BLURB)
+        result[kind] = {"jf_id": jf_id, "count": len(ranked[kind]), "changed": changed}
+        try:
+            has_cover = bool((jf.dto(jf_id).get("ImageTags") or {}).get("Primary"))
+        except Refused:
+            has_cover = True
+        if changed or not has_cover:   # the cover shows the current top nine, so it follows the ranking
+            result[kind]["cover"] = house_cover(jf, jf_id, name, TOP_TEN_COVER[kind], ranked[kind], TOP_TEN_ACCENT[kind])
+    result["playlist_covers"] = cover_missing_playlists(conn, jf)
+    kv_set(conn, "top_ten", result)
+    log("top_ten", **{k: v for k, v in result.items() if k != "ts"})
+    return result
+
+
 def shelf_art(conn, jf: Jellyfin, jf_id: str, tmdb_collection: int) -> None:
     """Franchise shelves get a MediUX collection poster (uploaded to Jellyfin; collections live in its config)."""
     try:
@@ -722,7 +835,32 @@ def shelf_art(conn, jf: Jellyfin, jf_id: str, tmdb_collection: int) -> None:
         log("shelf_art_skipped", error=str(exc)[:120])
 
 
-def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], now: float) -> None:
+def item_image(jf: Jellyfin, item_id: str, kind: str = "Primary", width: int = 500) -> bytes | None:
+    st, _, data = http("GET", f"{jf.url}/Items/{item_id}/Images/{kind}?" + urlencode({"maxWidth": width, "quality": 85}), jf.h, raw=True)
+    return data if st == 200 and data else None
+
+
+def house_cover(jf: Jellyfin, jf_id: str, title: str, text: str, ids: list[str], accent: str) -> bool:
+    """Put a house-style mosaic cover (shelf_covers, like Kino's shelves) on a collection or playlist we own.
+    Without it Jellyfin squeezes four portrait posters into a square collage. Best effort: False if it can't."""
+    try:
+        import shelf_covers  # needs Pillow
+        posters = [p for p in (item_image(jf, i) for i in ids[:9]) if p]
+        if not posters:
+            return False
+        data = shelf_covers.render("mosaic", title, text, posters=posters, accent=accent)
+        jf.call("POST", f"/Items/{jf_id}/Images/Primary", body=base64.b64encode(data), headers={"Content-Type": "image/jpeg"})
+        return True
+    except (ImportError, Refused, URLError, OSError, ValueError) as exc:
+        log("house_cover_failed", title=title, error=str(exc)[:160])
+        return False
+
+
+def picks_cover(jf: Jellyfin, jf_id: str, viewer: str, items: list[str]) -> bool:
+    return house_cover(jf, jf_id, "Picked for You", f"Chosen for {viewer} by Kino, from what you watch and love.", items, "forest")
+
+
+def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], now: float, viewer: str = "") -> None:
     row = conn.execute("SELECT * FROM playlists WHERE user_id=?", (user_id,)).fetchone()
     if row:
         try:
@@ -732,6 +870,26 @@ def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], 
     created = jf.call("POST", "/Playlists", body={"Name": name, "Ids": items, "UserId": user_id, "MediaType": "Video", "IsPublic": False})
     conn.execute("INSERT OR REPLACE INTO playlists(user_id, jf_id, updated) VALUES(?,?,?)", (user_id, created["Id"], now))
     conn.commit()
+    if viewer and picks_cover(jf, created["Id"], viewer, items):
+        kv_set(conn, f"cover:{created['Id']}", True)
+
+
+def cover_missing_playlists(conn, jf: Jellyfin) -> int:
+    """Picked for You playlists without a cover of ours (made before covers existed) get one. -> how many.
+    Jellyfin's own collage also counts as a Primary image, so ours are remembered in kv, not read from the tags."""
+    names = {u["Id"]: u.get("Name") or "you" for u in jf.call("GET", "/Users") or []}
+    done = 0
+    for row in conn.execute("SELECT user_id, jf_id FROM playlists").fetchall():
+        if kv_get(conn, f"cover:{row['jf_id']}"):
+            continue
+        try:
+            items = [i["Id"] for i in (jf.call("GET", f"/Playlists/{row['jf_id']}/Items", {"userId": row["user_id"]}) or {}).get("Items") or []]
+        except Refused:
+            continue
+        if picks_cover(jf, row["jf_id"], names.get(row["user_id"], "you"), items):
+            kv_set(conn, f"cover:{row['jf_id']}", True)
+            done += 1
+    return done
 
 
 # ---------- proposals (decided only by the owner's tap) ----------
@@ -2422,7 +2580,7 @@ class Tools:
             raise Refused("give at least 3 titles")
         self.ids_exist(items)
         st = self.write("playlists", f"set {user.get('Name')}'s Picked for You")
-        set_playlist(self.conn, self.jf, user_id, self.cfg["playlist_name"], items, time.time())
+        set_playlist(self.conn, self.jf, user_id, self.cfg["playlist_name"], items, time.time(), viewer=user.get("Name") or "you")
         change(st, f"Picked for You for {user.get('Name')}: {len(items)} titles")
         return f"OK: {len(items)} titles for {user.get('Name')}"
 
@@ -2687,6 +2845,11 @@ def run_locked(dry_run: bool, now: float, agent) -> dict:
     if not svc.get("jf"):
         raise Refused("no Jellyfin API key in /etc/home-server-devops/curator/jellyfin.token")
     overridden = [] if dry_run else detect_overrides(conn, svc["jf"], cfg)
+    if not dry_run:
+        try:  # by rule, before Kino starts; a failure here must not cost the night's programme
+            update_top_ten(conn, svc["jf"], svc.get("tmdb"), now)
+        except (Refused, URLError, OSError) as exc:
+            log("top_ten_failed", error=str(exc)[:200])
     last = kv_get(conn, "last_run", {}) or {}
     words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts",
                                              (last.get("ts", 0),))]
@@ -2768,6 +2931,15 @@ def main(argv: list[str]) -> int:
     try:
         if cmd == "run":
             print(json.dumps(run(dry_run="--dry-run" in argv[1:]), indent=2, default=str))
+        elif cmd == "top-ten":  # the nightly run does this too; this is for now
+            lock = take_lock(LOCK_WAIT)
+            try:
+                svc = services(config())
+                if not svc.get("jf"):
+                    raise Refused("no Jellyfin API key in /etc/home-server-devops/curator/jellyfin.token")
+                print(json.dumps(update_top_ten(db(), svc["jf"], svc.get("tmdb"), time.time()), default=str))
+            finally:
+                lock.close()
         elif cmd == "post":
             print(f"posted {post_held()} held card(s)")
         elif cmd == "status":

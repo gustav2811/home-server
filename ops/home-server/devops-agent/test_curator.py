@@ -1101,5 +1101,85 @@ class DeleteRequests(unittest.TestCase):
         self.assertTrue(any("more than 1 delete requests today" in t for t in texts))
 
 
+class TopTen(unittest.TestCase):
+    """The "Top Ten" collection: a fixed rule, rebuilt in rank order, never a shelf."""
+    NOW = 1_800_000_000.0
+
+    @staticmethod
+    def iso(ts):
+        return time.strftime("%Y-%m-%dT%H:%M:%S.0000000Z", time.gmtime(ts))
+
+    def lib(self):
+        movies = [{"Id": f"m{i}", "Name": f"Film {i}", "ProviderIds": {"Tmdb": str(100 + i)}, "CommunityRating": i,
+                   "DateCreated": self.iso(self.NOW - (400 if i < 5 else 10) * c.DAY)} for i in range(15)]
+        series = [{"Id": f"s{i}", "Name": f"Show {i}", "ProviderIds": {"Tmdb": str(900 + i)}, "CommunityRating": 5,
+                   "DateCreated": self.iso(self.NOW - 30 * c.DAY)} for i in range(3)]
+        return movies, series
+
+    def test_ranking_rule(self):
+        movies, series = self.lib()
+        recent, old = self.iso(self.NOW - 2 * c.DAY), self.iso(self.NOW - 60 * c.DAY)
+        histories = {
+            "u1": {"played": [{"Id": "m1", "UserData": {"LastPlayedDate": recent}},
+                              {"Id": "e1", "SeriesId": "s2", "UserData": {"LastPlayedDate": recent}},
+                              {"Id": "m2", "UserData": {"LastPlayedDate": old}}], "resumable": []},
+            "u2": {"played": [], "resumable": [{"Id": "m1", "UserData": {"LastPlayedDate": recent}}]},
+        }
+        trending = [{"id": 103}, {"id": 999999}, {"id": 101}]  # 999999 is not on disk: ignored
+        r = c.top_ten_ranking(movies, series, histories, trending, [], self.NOW)
+        self.assertEqual(r["movies"][:2], ["m1", "m3"])  # 2 viewers + trending beats trending alone
+        self.assertNotIn("m2", r["movies"][:3])          # watched 60 days ago: no house credit
+        self.assertEqual(len(r["movies"]), 10)          # filled to ten
+        self.assertEqual(r["movies"][2], "m14")         # then the best-rated fresh film
+        self.assertEqual(r["series"][0], "s2")          # episodes count for their series
+        self.assertIn("2 viewers this month", r["why"]["m1"])
+
+    def test_rebuilds_collections_in_order_and_stays_out_of_shelves(self):
+        movies, series = self.lib()
+        calls = []
+        colls = {"top-films": {"Name": "Top 10 Films", "items": ["m9", "m1"], "DisplayOrder": "PremiereDate"}}
+
+        class FakeJf:
+            def items(self, **p):
+                if p.get("ParentId"):
+                    return [{"Id": i} for i in colls[p["ParentId"]]["items"]]
+                if p.get("IncludeItemTypes") == "BoxSet":
+                    return [{"Id": k, "Name": v["Name"]} for k, v in colls.items()]
+                if p.get("userId"):
+                    return []
+                return movies if p.get("IncludeItemTypes") == "Movie" else series
+
+            def call(self, method, path, params=None, body=None):
+                calls.append((method, path, params, body))
+                if path == "/Users":
+                    return [{"Id": "u1", "Policy": {}}]
+                if path == "/Collections":
+                    colls["new-series"] = {"Name": params["Name"], "items": []}
+                    return {"Id": "new-series"}
+                cid = path.split("/")[2]
+                if method == "DELETE":
+                    colls[cid]["items"] = [i for i in colls[cid]["items"] if i not in params["Ids"].split(",")]
+                elif path.startswith("/Collections"):
+                    colls[cid]["items"] += params["Ids"].split(",")
+                elif path.startswith("/Items/"):
+                    colls[cid].update({k: body[k] for k in ("Name", "DisplayOrder", "Overview")})
+                return {}
+
+            def dto(self, item_id):
+                return {k: v for k, v in colls[item_id].items() if k != "items"}
+
+        conn = c.db()
+        out = c.update_top_ten(conn, FakeJf(), None, self.NOW)
+        self.assertEqual(out["movies"]["jf_id"], "top-films")                   # found by name, reused
+        self.assertEqual(colls["top-films"]["items"][:3], ["m14", "m13", "m12"])  # no plays or trending: best-rated fresh first
+        self.assertEqual(colls["new-series"]["Name"], "Top 10 Series")
+        self.assertEqual(colls["new-series"]["items"], ["s2", "s1", "s0"])
+        self.assertEqual({v["DisplayOrder"] for v in colls.values()}, {"Default"})  # keep our order, not release date
+        self.assertIsNone(conn.execute("SELECT 1 FROM shelves WHERE name LIKE 'Top 10%'").fetchone())
+        n = len(calls)
+        c.update_top_ten(conn, FakeJf(), None, self.NOW)                       # same ranking: nothing rewritten
+        self.assertFalse([x for x in calls[n:] if x[0] == "DELETE" or (x[0] == "POST" and x[1] != "/Users")])
+
+
 if __name__ == "__main__":
     unittest.main()

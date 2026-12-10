@@ -244,7 +244,15 @@ saved into the (read-only) media folders.
 
 **SSO.** Cloudflare Access SaaS OIDC app "Klingbiel TV" (Google + one-time PIN,
 policy `Family` = email allowlist). Jellyfin plugin SSO-Auth **K0lin 5.1.1**,
-pinned (auto-update off in its `meta.json`). Provider `cloudflare`: username
+pinned (auto-update off in its `meta.json`). Since 10 Dec the installed
+`SSO-Auth.dll` is v5.1.1 **plus upstream PR #80** (k0lin/jellyfin-plugin-sso,
+"use NativeShell device ID on the SSO callback page"), built locally with the
+.NET 10 SDK: without it the Jellyfin Android app hangs on "Logging in..."
+after Google sign-in, because the callback page waits for `_deviceId2`, which
+only browsers write. The original DLL is in
+`/var/backups/sso-android-fix-2026-12-10/`. When upgrading the plugin, check
+that PR #80 (or an equivalent fix) is in the release, or reapply it.
+Provider `cloudflare`: username
 claim `email`, `DoNotLoadProfile` on (Cloudflare's userinfo has no `sub`),
 `SchemeOverride` https, no admin roles, so an SSO login always removes admin.
 `CanonicalLinks` map each allowlisted email to its pre-created account, so
@@ -265,6 +273,28 @@ Decline buttons. Seerr's webhook agent posts to a local doorbell, which triggers
 the curator, and nothing in the payload is trusted (see
 [the curator doc](../../docs/home-server-curator.md)). Seerr's other
 notification agents stay off, and ntfy is for critical alerts only.
+
+**Home.** Netflix-style rows from Home Screen Sections 3.0.4 + Collection Sections
+2.3.11, on for everyone: Continue Watching / Next Up, Picked for You (each viewer's
+curator playlist), Top 10 Series / Films (curator collections, rebuilt nightly by
+rule, `curator.py top-ten`), Because You Watched, new films and series, staff picks,
+Hidden Gems, Collections, My Media. The editorial theme, billboard and the Harry
+Potter event (countdown, house colours, Sorting Hat, Snitch, snow, Lumos; 24 Dec
+to 7 Feb) are [home/klingbiel-home.js](jellyfin/home/klingbiel-home.js), injected
+by the JavaScript Injector; who gets them is baked in by
+[install-home.py](jellyfin/install-home.py) (`--rollout <user ids>` or `all`,
+`--rows-everyone`, `--event-early <ids>`, `--remove`; released with `--rollout all` on
+10 Dec). It also installs [home/klingbiel-signin.js](jellyfin/home/klingbiel-signin.js)
+for signed-out visitors: on `tv.klingbiel.org` only, the sign-in page hides the
+username/password form (the edge refuses it anyway) and leads with Sign in with
+Google and Quick Connect. The event's HBO art is fetched onto the edge by
+[edge/fetch-event-art.sh](jellyfin/edge/fetch-event-art.sh) and is not in the repo.
+Gotchas: new Collection Sections rows and changed admin-locked rows need a Jellyfin
+restart; HSS's per-user on/off switch is ignored on Jellyfin 12 (it calls
+`userSettings.getData()`), so only the global switch counts; HSS's own Top Ten row
+is not registered in 3.0.4; for repeatable rows (Because You Watched, Genre)
+"lower/upper limit" is how many copies of the row to show, not items. Preview
+another moment in a browser with `localStorage['kt-now'] = '2026-12-24T20:00+02:00'`.
 
 **Delete requests.** Film and series pages in the web client (and the Android
 app) have a **Delete** button: one tap, then a confirm. It is

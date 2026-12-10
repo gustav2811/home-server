@@ -55,6 +55,22 @@ https://tv.klingbiel.org:8443 {
 		respond "Not available from the internet." 403
 	}
 
+	# TV launcher (docs/family-tv-client-plan.md). TV web apps are installed
+	# pointing here, so what this path serves can change without touching the
+	# TV. /tv/probe records a device-capability probe in this access log (the
+	# data is in the query string) and returns nothing.
+	handle /tv/probe {
+		log_append tv_probe 1
+		respond 204
+	}
+	redir /tv /tv/ 308
+	handle /tv/* {
+		header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		header Cache-Control "no-cache"
+		root * /srv/www
+		file_server
+	}
+
 	handle /privacy {
 		root * /srv/www
 		rewrite * /privacy.html

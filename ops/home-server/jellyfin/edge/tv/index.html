@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klingbiel TV</title>
+<!--
+  Launcher for TV web apps (installed on VIDAA as https://tv.klingbiel.org/tv/).
+  Version 1: probe the device once, then open Jellyfin's web client in TV mode.
+  Later versions of this URL become our own TV client, so the TV never needs
+  reinstalling. See docs/family-tv-client-plan.md.
+-->
+<link rel="stylesheet" href="tv.css">
+</head>
+<body>
+<main id="boot" class="boot">
+  <h1>Klingbiel TV</h1>
+  <p id="status">Starting…</p>
+</main>
+<main id="probe" class="probe" hidden>
+  <h1>Setting up this TV</h1>
+  <p>Press each button on the remote once: arrows, OK, Back, Play/Pause,
+     Fast-forward, Rewind, the colour buttons, Home.</p>
+  <ol id="keys" class="keys"></ol>
+  <p class="hint">When done, press <strong>OK</strong> three times in a row to continue.</p>
+  <pre id="caps" class="caps"></pre>
+</main>
+<script src="tv.js"></script>
+</body>
+</html>
