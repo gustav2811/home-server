@@ -283,7 +283,11 @@ Potter event (countdown, house colours, Sorting Hat, Snitch, snow, Lumos; 24 Dec
 to 7 Feb) are [home/klingbiel-home.js](jellyfin/home/klingbiel-home.js), injected
 by the JavaScript Injector; who gets them is baked in by
 [install-home.py](jellyfin/install-home.py) (`--rollout <user ids>` or `all`,
-`--rows-everyone`, `--remove`). The event's HBO art is fetched onto the edge by
+`--rows-everyone`, `--event-early <ids>`, `--remove`; released with `--rollout all` on
+10 Dec). It also installs [home/klingbiel-signin.js](jellyfin/home/klingbiel-signin.js)
+for signed-out visitors: on `tv.klingbiel.org` only, the sign-in page hides the
+username/password form (the edge refuses it anyway) and leads with Sign in with
+Google and Quick Connect. The event's HBO art is fetched onto the edge by
 [edge/fetch-event-art.sh](jellyfin/edge/fetch-event-art.sh) and is not in the repo.
 Gotchas: new Collection Sections rows and changed admin-locked rows need a Jellyfin
 restart; HSS's per-user on/off switch is ignored on Jellyfin 12 (it calls

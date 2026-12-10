@@ -32,6 +32,9 @@ import curator  # noqa: E402
 JSI = "f5a34f7b-2e8a-4e6a-a722-3a216a81b374"            # JavaScript Injector
 NAME = "Klingbiel: Home"
 SCRIPT = Path(__file__).with_name("home") / "klingbiel-home.js"
+# Served to everyone, signed in or not: on tv.klingbiel.org it hides the password form the edge refuses anyway.
+SIGNIN_NAME = "Klingbiel: Sign-in page"
+SIGNIN = Path(__file__).with_name("home") / "klingbiel-signin.js"
 PICKS_ID = "KinoPickedForYou"
 # Collection Sections rows we own: the viewer's curator playlist, and the curator's ranked Top 10 lists
 # (curator.py top-ten; Home Screen Sections' own Top Ten row is not registered in 3.0.4).
@@ -72,9 +75,10 @@ def plugin_id(jf, name):
 
 def set_script(jf, rollout, early=()):
     cfg = jf.call("GET", f"/Plugins/{JSI}/Configuration")
-    scripts = [s for s in cfg.get("CustomJavaScripts") or [] if s.get("Name") != NAME]
+    scripts = [s for s in cfg.get("CustomJavaScripts") or [] if s.get("Name") not in (NAME, SIGNIN_NAME)]
     body = None
     if rollout is not None:
+        scripts.append({"Name": SIGNIN_NAME, "Script": SIGNIN.read_text(), "Src": "", "Enabled": True, "RequiresAuthentication": False})
         body = SCRIPT.read_text().replace("'__ROLLOUT__'", json.dumps(rollout if rollout == "all" else json.dumps(rollout)))
         body = body.replace("'__EARLY__'", json.dumps(json.dumps(list(early))))
         scripts.append({"Name": NAME, "Script": body, "Src": "", "Enabled": True, "RequiresAuthentication": True})
@@ -84,7 +88,9 @@ def set_script(jf, rollout, early=()):
     if rollout is None:
         print(f"script: {'removed' if not mine else 'STILL THERE'}")
         return not mine
-    ok = len(mine) == 1 and mine[0].get("Script") == body and mine[0].get("RequiresAuthentication")
+    signin = [s for s in jf.call("GET", f"/Plugins/{JSI}/Configuration").get("CustomJavaScripts") or [] if s.get("Name") == SIGNIN_NAME]
+    ok = (len(mine) == 1 and mine[0].get("Script") == body and mine[0].get("RequiresAuthentication")
+          and len(signin) == 1 and signin[0].get("Script") == SIGNIN.read_text() and not signin[0].get("RequiresAuthentication"))
     print(f"script: {'in place' if ok else 'NOT saved as sent'} (rollout {rollout if rollout == 'all' else len(rollout)} users)")
     return ok
 
