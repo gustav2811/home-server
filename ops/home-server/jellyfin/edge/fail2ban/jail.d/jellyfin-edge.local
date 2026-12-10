@@ -1,0 +1,19 @@
+[jellyfin-edge]
+enabled = true
+backend = systemd
+journalmatch = CONTAINER_TAG=jellyfin-edge
+filter = jellyfin-edge
+action = jellyfin-edge-nft
+# Five refused requests in ten minutes bans for an hour; repeat offenders get
+# longer bans (bantime.increment), capped at a week.
+maxretry = 5
+findtime = 10m
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 7d
+# Never ban the house. Devices at home that use tv.klingbiel.org hairpin
+# through the router and arrive with the home's own public IP, which is what
+# tv.klingbiel.org resolves to (kept current by the edge's dynamic DNS);
+# fail2ban resolves the name on each check. Host-local tests arrive from
+# Docker's bridge (172.16/12).
+ignoreip = 127.0.0.1/8 ::1 192.168.10.0/24 172.16.0.0/12 tv.klingbiel.org

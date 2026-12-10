@@ -10,6 +10,8 @@ Type=oneshot
 ExecStart=/usr/sbin/nft -f /etc/nftables.d/jellyfin-edge.nft
 # Fill the set from the cached list; a missing cache leaves it empty (closed).
 ExecStartPost=-/usr/local/libexec/jellyfin-edge-geo-update --cache
+# Reloading the table empties the fail2ban ban set; let fail2ban re-add active bans.
+ExecStartPost=-/bin/systemctl --no-block try-restart fail2ban.service
 ExecStop=/usr/sbin/nft delete table inet jellyfin_edge
 RemainAfterExit=yes
 

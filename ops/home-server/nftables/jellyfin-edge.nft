@@ -12,6 +12,14 @@ table inet jellyfin_edge {
     auto-merge
   }
 
+  # fail2ban bans (jail jellyfin-edge, action jellyfin-edge-nft). Elements carry
+  # their own timeout. Reloading this file empties it; fail2ban re-adds
+  # active bans when it restarts.
+  set f2b_v4 {
+    type ipv4_addr
+    flags timeout
+  }
+
   # Manual extras outside the ZA list (for example a family member abroad).
   set allow_v4 {
     type ipv4_addr
@@ -26,6 +34,7 @@ table inet jellyfin_edge {
   }
 
   chain edge {
+    ip saddr @f2b_v4 counter drop
     ip saddr @allow_v4 counter accept
     ip saddr @za_v4 counter accept
     counter drop

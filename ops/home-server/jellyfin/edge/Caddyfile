@@ -42,7 +42,16 @@ https://tv.klingbiel.org:8443 {
 	# closes that. QuickConnect (/QuickConnect/*, /Users/AuthenticateWithQuickConnect)
 	# and SSO (/sso/*) contain none of these tokens, so they stay open.
 	@blocked path_regexp blocked (?i)/(users/(authenticatebyname|[^/]+/authenticate|forgotpassword)|startup)
+	# No real Jellyfin route has whitespace or a control character in its path
+	# (IDs, not names, are in the path). Refusing them outright closes the whole
+	# trailing-%20/%09/%00 class for any future rule, not just the ones above.
+	@malformed path_regexp malformed [\x00-\x20\x7f]
 	handle @blocked {
+		log_append edge_block 1
+		respond "Not available from the internet." 403
+	}
+	handle @malformed {
+		log_append edge_block 1
 		respond "Not available from the internet." 403
 	}
 

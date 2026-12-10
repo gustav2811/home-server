@@ -30,10 +30,11 @@ services:
     mem_limit: 256m
     cpus: "1.0"
     logging:
-      driver: local
+      # journald, so fail2ban (jail jellyfin-edge) reads the access log directly;
+      # `docker logs` still works. Retention follows the host journal limits.
+      driver: journald
       options:
-        max-size: 20m
-        max-file: "5"
+        tag: jellyfin-edge
 
 networks:
   jellyfin:
