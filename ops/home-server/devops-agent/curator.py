@@ -708,6 +708,8 @@ def set_collection(conn, jf: Jellyfin, slug: str, name: str, kind: str, items: l
 TOP_TEN = {"movies": "Top 10 Films", "series": "Top 10 Series"}
 TOP_TEN_BLURB = "What the house has been watching this month, and what the world is watching that we already have."
 TOP_TEN_WINDOW = 30 * DAY
+TOP_TEN_COVER = {"movies": "The films the house is watching this month.", "series": "The series the house is watching this month."}
+TOP_TEN_ACCENT = {"movies": "oxblood", "series": "midnight"}
 
 
 def top_ten_ranking(movies: list[dict], series: list[dict], histories: dict, trending_movies: list[dict],
@@ -798,6 +800,13 @@ def update_top_ten(conn, jf: Jellyfin, tmdb_token: str | None, now: float) -> di
             continue
         jf_id, changed = ranked_collection(conn, jf, f"top10:{kind}", name, ranked[kind], TOP_TEN_BLURB)
         result[kind] = {"jf_id": jf_id, "count": len(ranked[kind]), "changed": changed}
+        try:
+            has_cover = bool((jf.dto(jf_id).get("ImageTags") or {}).get("Primary"))
+        except Refused:
+            has_cover = True
+        if changed or not has_cover:   # the cover shows the current top nine, so it follows the ranking
+            result[kind]["cover"] = house_cover(jf, jf_id, name, TOP_TEN_COVER[kind], ranked[kind], TOP_TEN_ACCENT[kind])
+    result["playlist_covers"] = cover_missing_playlists(conn, jf)
     kv_set(conn, "top_ten", result)
     log("top_ten", **{k: v for k, v in result.items() if k != "ts"})
     return result
@@ -826,7 +835,32 @@ def shelf_art(conn, jf: Jellyfin, jf_id: str, tmdb_collection: int) -> None:
         log("shelf_art_skipped", error=str(exc)[:120])
 
 
-def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], now: float) -> None:
+def item_image(jf: Jellyfin, item_id: str, kind: str = "Primary", width: int = 500) -> bytes | None:
+    st, _, data = http("GET", f"{jf.url}/Items/{item_id}/Images/{kind}?" + urlencode({"maxWidth": width, "quality": 85}), jf.h, raw=True)
+    return data if st == 200 and data else None
+
+
+def house_cover(jf: Jellyfin, jf_id: str, title: str, text: str, ids: list[str], accent: str) -> bool:
+    """Put a house-style mosaic cover (shelf_covers, like Kino's shelves) on a collection or playlist we own.
+    Without it Jellyfin squeezes four portrait posters into a square collage. Best effort: False if it can't."""
+    try:
+        import shelf_covers  # needs Pillow
+        posters = [p for p in (item_image(jf, i) for i in ids[:9]) if p]
+        if not posters:
+            return False
+        data = shelf_covers.render("mosaic", title, text, posters=posters, accent=accent)
+        jf.call("POST", f"/Items/{jf_id}/Images/Primary", body=base64.b64encode(data), headers={"Content-Type": "image/jpeg"})
+        return True
+    except (ImportError, Refused, URLError, OSError, ValueError) as exc:
+        log("house_cover_failed", title=title, error=str(exc)[:160])
+        return False
+
+
+def picks_cover(jf: Jellyfin, jf_id: str, viewer: str, items: list[str]) -> bool:
+    return house_cover(jf, jf_id, "Picked for You", f"Chosen for {viewer} by Kino, from what you watch and love.", items, "forest")
+
+
+def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], now: float, viewer: str = "") -> None:
     row = conn.execute("SELECT * FROM playlists WHERE user_id=?", (user_id,)).fetchone()
     if row:
         try:
@@ -836,6 +870,26 @@ def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], 
     created = jf.call("POST", "/Playlists", body={"Name": name, "Ids": items, "UserId": user_id, "MediaType": "Video", "IsPublic": False})
     conn.execute("INSERT OR REPLACE INTO playlists(user_id, jf_id, updated) VALUES(?,?,?)", (user_id, created["Id"], now))
     conn.commit()
+    if viewer and picks_cover(jf, created["Id"], viewer, items):
+        kv_set(conn, f"cover:{created['Id']}", True)
+
+
+def cover_missing_playlists(conn, jf: Jellyfin) -> int:
+    """Picked for You playlists without a cover of ours (made before covers existed) get one. -> how many.
+    Jellyfin's own collage also counts as a Primary image, so ours are remembered in kv, not read from the tags."""
+    names = {u["Id"]: u.get("Name") or "you" for u in jf.call("GET", "/Users") or []}
+    done = 0
+    for row in conn.execute("SELECT user_id, jf_id FROM playlists").fetchall():
+        if kv_get(conn, f"cover:{row['jf_id']}"):
+            continue
+        try:
+            items = [i["Id"] for i in (jf.call("GET", f"/Playlists/{row['jf_id']}/Items", {"userId": row["user_id"]}) or {}).get("Items") or []]
+        except Refused:
+            continue
+        if picks_cover(jf, row["jf_id"], names.get(row["user_id"], "you"), items):
+            kv_set(conn, f"cover:{row['jf_id']}", True)
+            done += 1
+    return done
 
 
 # ---------- proposals (decided only by the owner's tap) ----------
@@ -2526,7 +2580,7 @@ class Tools:
             raise Refused("give at least 3 titles")
         self.ids_exist(items)
         st = self.write("playlists", f"set {user.get('Name')}'s Picked for You")
-        set_playlist(self.conn, self.jf, user_id, self.cfg["playlist_name"], items, time.time())
+        set_playlist(self.conn, self.jf, user_id, self.cfg["playlist_name"], items, time.time(), viewer=user.get("Name") or "you")
         change(st, f"Picked for You for {user.get('Name')}: {len(items)} titles")
         return f"OK: {len(items)} titles for {user.get('Name')}"
 

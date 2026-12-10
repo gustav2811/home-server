@@ -37,8 +37,9 @@
         snowFrom: Date.UTC(2026, 11, 23, 22, 0),
         snowUntil: Date.UTC(2026, 11, 26, 22, 0),      // through Boxing Day
         until: Date.UTC(2027, 1, 7, 22, 0),            // end of finale day, SAST
-        // HBO key art for the countdown, served by the edge (edge/fetch-event-art.sh; not in the repo).
-        art: { backdrop: '/tv/event/hp-backdrop.jpg', logo: '/tv/event/hp-logo.png' },
+        // HBO key art for the countdown, served by the public edge (edge/fetch-event-art.sh; not in the repo).
+        // Absolute, so it also loads when Jellyfin is opened on the tailnet address, which bypasses the edge.
+        art: { backdrop: 'https://tv.klingbiel.org/tv/event/hp-backdrop.jpg', logo: 'https://tv.klingbiel.org/tv/event/hp-logo.png' },
     };
     const HOUSES = [
         { name: 'Gryffindor', accent: '#e3b341', ink: '#1d0b06', deep: '#6e1a1a', motto: 'Their daring, nerve and chivalry set Gryffindors apart.' },
@@ -122,10 +123,13 @@ html.kt-theme .emby-tab-button-active, html.kt-theme .emby-tab-button.emby-butto
 html.kt-theme .nameContainer .itemName { font-family: var(--kt-serif) !important; font-weight: 600 !important; }
 
 /* Billboard. */
-.kt-billboard { position: relative; margin: 0 0 1.6em; min-height: clamp(300px, 56vh, 640px);
+.kt-billboard { position: relative; margin: 0 0 1.6em; min-height: calc(clamp(300px, 56vh, 640px) + var(--kt-tuck, 0px));
   border-radius: 0 0 var(--kt-radius) var(--kt-radius); overflow: hidden; background: var(--kt-bg-2);
   color: var(--kt-text); isolation: isolate; }
-.layout-tv .kt-billboard, .layout-desktop .kt-billboard { margin-top: -1em; }
+/* The billboard runs up under the header, Netflix-style; the header fades to see-through over it. */
+html.kt-theme.kt-over-billboard .skinHeader:not(.semiTransparent) {
+  background: linear-gradient(180deg, rgba(18,16,14,.88) 0%, rgba(18,16,14,.35) 70%, rgba(18,16,14,0) 100%) !important;
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none !important; transition: background .25s ease; }
 .kt-slide { position: absolute; inset: 0; opacity: 0; transition: opacity .9s ease; }
 .kt-slide.is-active { opacity: 1; z-index: 1; }
 .kt-slide-bg { position: absolute; inset: 0; background-size: cover; background-position: center 22%; transform: scale(1.02); }
@@ -155,7 +159,7 @@ html.kt-theme .nameContainer .itemName { font-family: var(--kt-serif) !important
 .kt-dot { width: 26px; height: 4px; border-radius: 2px; border: 0; padding: 0; background: rgba(239,231,218,.3); cursor: pointer; }
 .kt-dot.is-active { background: var(--kt-accent); }
 @media (max-width: 600px) {
-  .kt-billboard { min-height: 62vh; }
+  .kt-billboard { min-height: calc(62vh + var(--kt-tuck, 0px)); }
   .kt-slide::after { background: linear-gradient(0deg, var(--kt-bg) 8%, rgba(18,16,14,.55) 55%, rgba(18,16,14,.1) 100%); }
   .kt-copy { bottom: 44px; } .kt-dots { left: 16px; right: auto; bottom: 18px; }
 }
@@ -533,6 +537,31 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
         return root;
     }
 
+    // Pull the billboard up so it starts at the very top of the window, behind the header, and make the
+    // header see-through while the billboard is under it.
+    function tuckUnderHeader(billboard) {
+        const fit = () => {
+            if (!billboard.isConnected) return;
+            const current = parseFloat(billboard.style.marginTop) || 0;
+            const top = billboard.getBoundingClientRect().top + window.scrollY;
+            if (Math.abs(top) > 1) billboard.style.marginTop = `${current - top}px`;
+            billboard.style.setProperty('--kt-tuck', `${-(parseFloat(billboard.style.marginTop) || 0)}px`);   // grow by what is now behind the header
+        };
+        fit();
+        setTimeout(fit, 400);   // the header and tabs can settle after first paint
+        if (!window.__ktHeaderWatch) {
+            window.__ktHeaderWatch = true;
+            const update = () => {
+                const b = document.querySelector('.homePage:not(.hide) .kt-billboard');
+                const over = !!b && b.getBoundingClientRect().bottom > 90;
+                document.documentElement.classList.toggle('kt-over-billboard', over);
+            };
+            window.addEventListener('scroll', update, { passive: true });
+            window.addEventListener('hashchange', () => setTimeout(update, 300));
+            setInterval(update, 1500);
+        }
+    }
+
     // ---------------------------------------------------------------- event features
     function toast(text, ms) {
         document.querySelectorAll('.kt-toast').forEach(t => t.remove());
@@ -731,6 +760,7 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
             if (here.parentNode.querySelector(':scope > .kt-billboard')) return;
             const billboard = buildBillboard(cache.slides);
             here.parentNode.insertBefore(billboard, here);
+            tuckUnderHeader(billboard);
             snow(billboard);
             snitch(billboard, uid);
         } finally {
