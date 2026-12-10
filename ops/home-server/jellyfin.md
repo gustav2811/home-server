@@ -274,6 +274,24 @@ the curator, and nothing in the payload is trusted (see
 [the curator doc](../../docs/home-server-curator.md)). Seerr's other
 notification agents stay off, and ntfy is for critical alerts only.
 
+**Home.** Netflix-style rows from Home Screen Sections 3.0.4 + Collection Sections
+2.3.11, on for everyone: Continue Watching / Next Up, Picked for You (each viewer's
+curator playlist), Top 10 Series / Films (curator collections, rebuilt nightly by
+rule, `curator.py top-ten`), Because You Watched, new films and series, staff picks,
+Hidden Gems, Collections, My Media. The editorial theme, billboard and the Harry
+Potter event (countdown, house colours, Sorting Hat, Snitch, snow, Lumos; 24 Dec
+to 7 Feb) are [home/klingbiel-home.js](jellyfin/home/klingbiel-home.js), injected
+by the JavaScript Injector; who gets them is baked in by
+[install-home.py](jellyfin/install-home.py) (`--rollout <user ids>` or `all`,
+`--rows-everyone`, `--remove`). The event's HBO art is fetched onto the edge by
+[edge/fetch-event-art.sh](jellyfin/edge/fetch-event-art.sh) and is not in the repo.
+Gotchas: new Collection Sections rows and changed admin-locked rows need a Jellyfin
+restart; HSS's per-user on/off switch is ignored on Jellyfin 12 (it calls
+`userSettings.getData()`), so only the global switch counts; HSS's own Top Ten row
+is not registered in 3.0.4; for repeatable rows (Because You Watched, Genre)
+"lower/upper limit" is how many copies of the row to show, not items. Preview
+another moment in a browser with `localStorage['kt-now'] = '2026-12-24T20:00+02:00'`.
+
 **Delete requests.** Film and series pages in the web client (and the Android
 app) have a **Delete** button: one tap, then a confirm. It is
 [delete-button.js](jellyfin/delete-button.js), injected for signed-in users by the
