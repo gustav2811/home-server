@@ -17,6 +17,8 @@
     window.__klingbielHome = true;
 
     const ROLLOUT = '__ROLLOUT__';
+    // Users who get the whole event now, before its dates (review). Filled in by install-home.py --event-early.
+    const EARLY = '__EARLY__';
     const PICKS = 'Picked for You';
     const SLIDES = 7;
     const ROTATE_MS = 9000;
@@ -540,7 +542,13 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
         setTimeout(() => t.remove(), ms || 3500);
     }
 
-    function eventThemeOn() { return between(EVENT.themeFrom, EVENT.until); }
+    let viewer = null;   // the signed-in user id, set on every mount
+    function early() {
+        if (!viewer) return false;
+        try { return JSON.parse(EARLY).map(x => x.replace(/-/g, '').toLowerCase()).includes(viewer.replace(/-/g, '').toLowerCase()); }
+        catch (e) { return false; }
+    }
+    function eventThemeOn() { return (early() && now() < EVENT.until) || between(EVENT.themeFrom, EVENT.until); }
 
     function applyEvent(uid) {
         const root = document.documentElement;
@@ -614,7 +622,7 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
     }
 
     function snow(billboard) {
-        if (reduceMotion || !between(EVENT.snowFrom, EVENT.snowUntil)) return;
+        if (reduceMotion || !((early() && now() < EVENT.until) || between(EVENT.snowFrom, EVENT.snowUntil))) return;
         const layer = el('div', 'kt-snow');
         for (let i = 0; i < 42; i++) {
             const f = el('i');
@@ -633,7 +641,8 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
     function snitch(billboard, uid) {
         if (reduceMotion || !eventThemeOn()) return;
         const lastKey = `kt-snitch-last-${uid}`;
-        if (now() - Number(store(lastKey) || 0) < 10 * 60000 || Math.random() > 1 / 6) return;
+        const gap = early() ? 2 * 60000 : 10 * 60000, odds = early() ? 1 / 2 : 1 / 6;   // reviewers see it more often
+        if (now() - Number(store(lastKey) || 0) < gap || Math.random() > odds) return;
         store(lastKey, String(now()));
         setTimeout(() => {
             if (!billboard.isConnected) return;
@@ -697,6 +706,7 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
     async function mount() {
         const uid = userId();
         if (!uid || !enabledFor(uid)) return;
+        viewer = uid;
         applyTheme();
         markTopTen();
         if (cache && cache.uid === uid) wizardRow(cache.event);

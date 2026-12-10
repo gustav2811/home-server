@@ -4,6 +4,7 @@
     install-home.py --rollout <userId>[,<userId>...]   theme + billboard for these users only (testing)
     install-home.py --rollout <ids> --rows-everyone     same, but the new rows for everyone
     install-home.py --rollout all                       everyone
+    install-home.py ... --event-early <userId>[,...]    these users get the whole Harry Potter event now (review)
     install-home.py --remove                            take the script out, rows back to Jellyfin's home
 
 What it sets (idempotent, prints a diff-like summary):
@@ -69,12 +70,13 @@ def plugin_id(jf, name):
     raise SystemExit(f"{name} is not installed")
 
 
-def set_script(jf, rollout):
+def set_script(jf, rollout, early=()):
     cfg = jf.call("GET", f"/Plugins/{JSI}/Configuration")
     scripts = [s for s in cfg.get("CustomJavaScripts") or [] if s.get("Name") != NAME]
     body = None
     if rollout is not None:
         body = SCRIPT.read_text().replace("'__ROLLOUT__'", json.dumps(rollout if rollout == "all" else json.dumps(rollout)))
+        body = body.replace("'__EARLY__'", json.dumps(json.dumps(list(early))))
         scripts.append({"Name": NAME, "Script": body, "Src": "", "Enabled": True, "RequiresAuthentication": True})
     cfg["CustomJavaScripts"] = scripts
     jf.call("POST", f"/Plugins/{JSI}/Configuration", body=cfg)
@@ -155,7 +157,15 @@ def main(argv):
         if unknown:
             print(f"unknown user ids: {unknown}", file=sys.stderr)
             return 2
-    ok = set_script(jf, rollout)
+    early = []
+    if "--event-early" in argv:
+        early = [x.replace("-", "").lower() for x in argv[argv.index("--event-early") + 1].split(",") if x]
+        if [x for x in early if x not in users]:
+            print(f"unknown user ids in --event-early: {early}", file=sys.stderr)
+            return 2
+    ok = set_script(jf, rollout, early)
+    if early:
+        print(f"event early access: {len(early)} user(s)")
     restart = set_cs_rows(jf)
     set_rows(jf, enabled_globally=(rollout == "all" or "--rows-everyone" in argv))
     if rollout != "all":
