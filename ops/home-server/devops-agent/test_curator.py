@@ -957,7 +957,7 @@ class Requests(unittest.TestCase):
         self.net.routes[("GET", f"{SEERR}/settings/notifications/webhook")] = lambda url, body: (200, {}, dict(saved))
         self.net.routes[("POST", f"{SEERR}/settings/notifications/webhook")] = post
         url = "http://172.18.0.1:8791/seerr"
-        self.assertEqual(c.seerr_webhook(url)["types"], 222)
+        self.assertEqual(c.seerr_webhook(url)["types"], 222 + 256 + 1024)  # requests, plus issue created and resolved
         self.assertEqual((saved["enabled"], saved["options"]["webhookUrl"], saved["options"]["authHeader"]), (True, url, "Bearer " + "t" * 43))
         for bad in ("http://192.168.10.78:8791/seerr", "https://example.com/seerr", "http://172.18.0.1:8791/other"):
             with self.assertRaises(c.Refused):
@@ -971,6 +971,134 @@ class Requests(unittest.TestCase):
         self.assertEqual(got, ["approve:7", "decline:7"])
         for p in sorted((cr.SPOOL / "inbox").iterdir()):
             self.assertIsNotNone(cr.read_request(p, os.getuid()))
+
+
+AUTO, PLAIN = 32 | 128 | 4194304, 32 | 4194304  # request + auto-approve + create issues; request + create issues
+
+
+def seerr_issue(iid, msg="please delete this", kind="movie", perms=AUTO, itype=4, status=1, created="2026-12-09T10:00:00Z",
+                media_id=12, tmdb=85, season=0):
+    return {"id": iid, "issueType": itype, "status": status, "problemSeason": season, "createdAt": created,
+            "media": {"id": media_id, "tmdbId": tmdb, "mediaType": kind},
+            "createdBy": {"displayName": "Anna", "permissions": perms},
+            "comments": [{"id": 900 + iid, "message": msg}]}
+
+
+class DeleteRequests(unittest.TestCase):
+    """A Seerr issue that says "delete": a card, then Seerr deletes it after the grace period unless the owner keeps it."""
+
+    def setUp(self):
+        reset()
+        seerr = testenv.ROOT / "seerr.json"
+        seerr.write_text(json.dumps({"main": {"apiKey": "k"}}))
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "seerr_settings": str(seerr)}))
+        self.net = FakeNet()
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        self.issues = {}
+        self.net.routes[("GET", f"{SEERR}/issue?")] = lambda url, body: (
+            200, {}, {"results": [i for i in self.issues.values() if i["status"] == 1]})
+        self.net.routes[("GET", f"{SEERR}/issue/")] = lambda url, body: (200, {}, self.issues[int(url.rsplit("/", 1)[1])])
+        self.net.routes[("POST", f"{SEERR}/issue/")] = (200, {}, {})
+        self.net.routes[("DELETE", f"{SEERR}/media/")] = (204, {}, b"")
+        self.net.routes[("POST", f"{JF}/Library/Refresh")] = (204, {}, b"")
+        self.net.routes[("GET", f"{SEERR}/movie/")] = (200, {}, {"title": "Raiders of the Lost Ark", "releaseDate": "1981-06-12"})
+        self.net.routes[("GET", f"{SEERR}/tv/")] = (200, {}, {"name": "Slow Horses", "firstAirDate": "2022-04-01"})
+        self.start = time.mktime(time.strptime("2026-12-09 09:00", "%Y-%m-%d %H:%M"))
+        c.watch_issues(self.start)  # the first poll only takes note
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def outbox(self):
+        items = [json.loads(p.read_text()) for p in sorted((cr.SPOOL / "outbox").iterdir())]
+        for p in (cr.SPOOL / "outbox").iterdir():
+            p.unlink()
+        return items
+
+    def card(self):
+        item, = self.outbox()
+        ids = [b["action_id"] for b in next(b for b in item["blocks"] if b["type"] == "actions")["elements"]]
+        return item, int(ids[0].rsplit("_", 1)[1]), ids
+
+    def test_old_and_other_issues_get_no_card(self):
+        self.issues = {1: seerr_issue(1, created="2026-12-08T10:00:00Z"), 2: seerr_issue(2, msg="no sound in episode 3"),
+                       3: seerr_issue(3, itype=2), 4: seerr_issue(4, msg="the subtitles are deleted")}
+        self.assertEqual(c.watch_issues(self.start + 120)["sent"], 0)  # old; no keyword; not type Other; "deleted" is not "delete"
+        self.assertEqual(self.outbox(), [])
+        self.assertEqual(self.net.called("DELETE", SEERR), [])
+
+    def test_auto_approve_user_deletes_after_grace_through_seerr(self):
+        self.issues = {5: seerr_issue(5)}
+        self.assertEqual(c.watch_issues(self.start + 120)["sent"], 1)
+        item, pid, ids = self.card()
+        self.assertIn("Anna asked to delete Raiders of the Lost Ark (1981)", item["text"])
+        self.assertIn("unless you tap Keep", item["text"])
+        self.assertEqual(ids, [f"cur_keep_{pid}", f"cur_delete_{pid}"])
+        for i in ids:
+            self.assertTrue(gw.CURATOR_ACTION.fullmatch(i))
+        c.watch_issues(self.start + 3600)
+        self.assertEqual(self.net.called("DELETE", SEERR), [])  # not yet due
+        self.assertEqual(c.watch_issues(self.start + 120 + 24 * 3600)["done"], 1)
+        self.assertEqual(self.net.called("DELETE", SEERR), [f"{SEERR}/media/12/file"])
+        self.assertEqual(self.net.called("POST", f"{SEERR}/issue/5"), [f"{SEERR}/issue/5/comment", f"{SEERR}/issue/5/resolved"])
+        item, = self.outbox()
+        self.assertEqual(item["update_key"], f"cur-{pid}")
+        self.assertIn("Deleted Raiders of the Lost Ark (1981), as Anna asked", item["text"])
+        self.assertIn("Already done", c.decide("delete", pid)[0])
+        self.assertEqual(len(self.net.called("DELETE", SEERR)), 1)
+
+    def test_keep_stops_the_timer_and_answers_in_seerr(self):
+        self.issues = {6: seerr_issue(6, msg="Remove please")}
+        c.watch_issues(self.start + 120)
+        _, pid, _ = self.card()
+        note, _ = c.decide("keep", pid, self.start + 600)
+        self.assertIn("Keeping Raiders", note)
+        self.assertEqual(self.net.called("POST", f"{SEERR}/issue/6"), [f"{SEERR}/issue/6/comment", f"{SEERR}/issue/6/resolved"])
+        self.issues[6]["status"] = 2
+        c.watch_issues(self.start + 2 * c.DAY)
+        self.assertEqual(self.net.called("DELETE", SEERR), [])
+
+    def test_user_without_auto_approve_waits_for_the_owner(self):
+        self.issues = {7: seerr_issue(7, perms=PLAIN)}
+        c.watch_issues(self.start + 120)
+        item, pid, ids = self.card()
+        self.assertIn("can't delete without your OK", item["text"])
+        self.assertEqual(ids, [f"cur_keep_{pid}", f"cur_delete_{pid}"])
+        c.watch_issues(self.start + 3 * c.DAY)
+        self.assertEqual(self.net.called("DELETE", SEERR), [])
+        note, _ = c.decide("delete", pid, self.start + 3 * c.DAY)
+        self.assertIn("Deleted Raiders", note)
+        self.assertEqual(self.net.called("DELETE", SEERR), [f"{SEERR}/media/12/file"])
+
+    def test_season_request_waits_for_the_owner(self):
+        self.issues = {8: seerr_issue(8, kind="tv", tmdb=95396, season=2, msg="delete season 2")}
+        c.watch_issues(self.start + 120)
+        item, _, _ = self.card()
+        self.assertIn("whole series", item["text"])
+        c.watch_issues(self.start + 3 * c.DAY)
+        self.assertEqual(self.net.called("DELETE", SEERR), [])
+
+    def test_withdrawn_or_changed_issue_deletes_nothing(self):
+        self.issues = {9: seerr_issue(9), 10: seerr_issue(10, media_id=13)}
+        c.watch_issues(self.start + 120)
+        self.outbox()
+        self.issues[9]["status"] = 2  # Anna closed it herself
+        self.issues[10]["media"]["id"] = 99  # now points somewhere else
+        c.watch_issues(self.start + 2 * c.DAY)
+        self.assertEqual(self.net.called("DELETE", SEERR), [])
+        item, = self.outbox()
+        self.assertIn("closed in Seerr", item["text"])
+        with self.assertRaises(c.Refused):
+            c.seerr_delete(c.db(), c.config(), "X", {"issue_id": 10, "media_id": 13, "tmdb_id": 85})
+
+    def test_daily_cap_sends_the_rest_to_the_owner(self):
+        c.CONFIG.write_text(json.dumps({**json.loads(c.CONFIG.read_text()), "issue_deletes_per_day": 1}))
+        self.issues = {11: seerr_issue(11, media_id=21), 12: seerr_issue(12, media_id=22)}
+        c.watch_issues(self.start + 120)
+        texts = sorted(i["text"] for i in self.outbox())
+        self.assertTrue(any("unless you tap Keep" in t for t in texts))
+        self.assertTrue(any("more than 1 delete requests today" in t for t in texts))
 
 
 if __name__ == "__main__":

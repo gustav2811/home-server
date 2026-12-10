@@ -75,6 +75,9 @@ DEFAULTS = {
     "owner_edits_per_run": 10, "observations_per_run": 8, "shelf_writes_per_run": 30, "playlists_per_run": 12,
     # Kino's chat: messages a day, Request cards a day from chat, and the public Jellyfin URL for "Open in Jellyfin"
     "chat_per_day": 40, "chat_requests_per_day": 5, "jellyfin_public_url": None,
+    # Delete requests (a Seerr issue that says "delete"): hours before an auto-approve user's request is carried out,
+    # and how many a day may go ahead without the owner's tap
+    "issue_delete_grace_hours": 24, "issue_deletes_per_day": 5,
 }
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 JF_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -182,6 +185,7 @@ CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, fetched REAL
 CREATE TABLE IF NOT EXISTS chat_queue (id INTEGER PRIMARY KEY, ts REAL NOT NULL, text TEXT NOT NULL, thread TEXT, about TEXT);
 CREATE TABLE IF NOT EXISTS chat_log (id INTEGER PRIMARY KEY, ts REAL NOT NULL, owner TEXT NOT NULL, reply TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS seerr_requests (id INTEGER PRIMARY KEY, stage TEXT NOT NULL, card_key TEXT, pid INTEGER, info TEXT, seen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS seerr_issues (id INTEGER PRIMARY KEY, pid INTEGER, seen REAL NOT NULL);
 """
 
 
@@ -811,6 +815,11 @@ def decide(action: str, pid: int, now: float | None = None) -> tuple[str, tuple 
         known = conn.execute("SELECT info FROM seerr_requests WHERE id=?", (rid,)).fetchone()
         info = json.loads(known["info"]) if known and known["info"] else {"id": rid, "title": row["title"]}
         return note, cards.seerr_request_card(info, request_stage(current))
+    elif row["kind"] == "seerr_delete" and action == "delete":
+        status, note = seerr_delete(conn, cfg, row["title"], payload)
+    elif row["kind"] == "seerr_delete" and action == "keep":
+        issue_reply(seerr_api(cfg), int(payload["issue_id"]), "We're keeping this one for now.")
+        status, note = "kept", f"Keeping {row['title']}. I've told {payload.get('by') or 'them'} in Seerr."
     elif row["kind"] == "request" and action == "skip":
         status, note = "skipped", f"Skipped {row['title']}."
         taste(conn, "skipped_request", None, 0, row["title"])
@@ -911,11 +920,8 @@ def request_stage(r: dict) -> str:
     return "approved"
 
 
-def request_info(conn, seerr, r: dict) -> dict:
-    media = r.get("media") or {}
-    kind = "tv" if (r.get("type") or media.get("mediaType")) == "tv" else "movie"
-    tmdb = int(media.get("tmdbId") or 0)
-
+def seerr_title(conn, seerr, kind: str, tmdb: int) -> dict:
+    """Title and year from Seerr's own TMDB lookup (never from what a household member typed)."""
     def fetch():
         d = seerr("GET", f"/{kind}/{tmdb}")
         return {"title": d.get("title") or d.get("name"), "date": d.get("releaseDate") or d.get("firstAirDate")}
@@ -923,10 +929,20 @@ def request_info(conn, seerr, r: dict) -> dict:
         meta = cached(conn, f"seerr-title:{kind}:{tmdb}", 90 * DAY, fetch) if tmdb else {}
     except (Refused, URLError, OSError):
         meta = {}
-    by = r.get("requestedBy") or {}
-    return {"id": int(r["id"]), "kind": kind, "tmdb": tmdb, "title": str(meta.get("title") or f"TMDB {tmdb}")[:120],
-            "year": str(meta.get("date") or "")[:4], "is4k": bool(r.get("is4k")),
-            "by": str(by.get("displayName") or by.get("jellyfinUsername") or by.get("username") or "Someone")[:40],
+    return {"title": str(meta.get("title") or f"TMDB {tmdb}")[:120], "year": str(meta.get("date") or "")[:4]}
+
+
+def seerr_user(u: dict | None) -> str:
+    u = u or {}
+    return str(u.get("displayName") or u.get("jellyfinUsername") or u.get("username") or "Someone")[:40]
+
+
+def request_info(conn, seerr, r: dict) -> dict:
+    media = r.get("media") or {}
+    kind = "tv" if (r.get("type") or media.get("mediaType")) == "tv" else "movie"
+    tmdb = int(media.get("tmdbId") or 0)
+    return {"id": int(r["id"]), "kind": kind, "tmdb": tmdb, **seerr_title(conn, seerr, kind, tmdb), "is4k": bool(r.get("is4k")),
+            "by": seerr_user(r.get("requestedBy")),
             "seasons": sorted(int(s["seasonNumber"]) for s in (r.get("seasons") or []) if isinstance(s.get("seasonNumber"), int))}
 
 
@@ -972,6 +988,144 @@ def watch_requests(now: float | None = None) -> dict:
     if sent or edited:
         log("requests", sent=sent, edited=edited)
     return {"seen": len(rows), "sent": sent, "edited": edited}
+
+
+# ---------- delete requests: a Seerr issue that says "delete" ----------
+# Jellyfin Enhanced's Report issue button files a Seerr issue. An open issue of type Other whose message
+# says delete (or remove) is a request to delete that title. From anyone Seerr lets auto-approve requests,
+# it is carried out after a grace period unless the owner taps Keep; from anyone else, it waits for the owner's
+# Delete. Seerr itself does the delete (DELETE /media/{id}/file: Radarr or Sonarr removes the title and its
+# files, without an import exclusion, and Seerr marks it Deleted so it can be requested again). The issue is
+# then resolved with a comment, so the reporter sees the answer. The message is only matched for the
+# keyword; the title shown on the card comes from Seerr's own TMDB lookup.
+
+SEERR_ISSUE_OTHER = 4
+SEERR_ISSUE_OPEN = 1
+SEERR_PERM_ADMIN, SEERR_PERM_AUTO_APPROVE = 2, 128
+SEERR_PERM_AUTO_APPROVE_KIND = {"movie": 256, "tv": 512}
+DELETE_WORDS = re.compile(r"\b(delete|remove|verwyder)\b", re.I)
+
+
+def issue_message(issue: dict) -> str:
+    """The text typed with the issue: Seerr stores it as the issue's first comment."""
+    comments = sorted((x for x in issue.get("comments") or [] if isinstance(x, dict)), key=lambda x: int(x.get("id") or 0))
+    return str(comments[0].get("message") or "") if comments else ""
+
+
+def is_delete_request(issue: dict) -> bool:
+    return issue.get("issueType") == SEERR_ISSUE_OTHER and bool(DELETE_WORDS.search(issue_message(issue)[:2000]))
+
+
+def can_auto_delete(user: dict | None, kind: str) -> bool:
+    perms = int((user or {}).get("permissions") or 0)
+    return bool(perms & (SEERR_PERM_ADMIN | SEERR_PERM_AUTO_APPROVE | SEERR_PERM_AUTO_APPROVE_KIND[kind]))
+
+
+def issue_info(conn, seerr, issue: dict) -> dict:
+    media = issue.get("media") or {}
+    kind = "tv" if media.get("mediaType") == "tv" else "movie"
+    tmdb = int(media.get("tmdbId") or 0)
+    return {"issue": int(issue["id"]), "media_id": int(media.get("id") or 0), "kind": kind, "tmdb": tmdb,
+            **seerr_title(conn, seerr, kind, tmdb), "by": seerr_user(issue.get("createdBy")),
+            "season": int(issue.get("problemSeason") or 0) if kind == "tv" else 0}
+
+
+def seerr_delete(conn, cfg: dict, title: str, payload: dict) -> tuple[str, str]:
+    """Carry out a delete request through Seerr. Re-reads the issue first: withdrawn or changed means nothing is deleted."""
+    seerr = seerr_api(cfg)
+    iid = int(payload["issue_id"])
+    issue = seerr("GET", f"/issue/{iid}")
+    if issue.get("status") != SEERR_ISSUE_OPEN:
+        return "withdrawn", f"The request to delete {title} was withdrawn in Seerr, so I've left it."
+    media = issue.get("media") or {}
+    if int(media.get("id") or 0) != int(payload["media_id"]) or int(media.get("tmdbId") or 0) != int(payload["tmdb_id"]):
+        raise Refused("the issue now points at a different title; nothing deleted")
+    seerr("DELETE", f"/media/{int(payload['media_id'])}/file")
+    issue_reply(seerr, iid, "Deleted. You can ask for it again in Jellyfin any time.")
+    jf = services(cfg).get("jf")
+    if jf:
+        try:
+            jf.call("POST", "/Library/Refresh")
+        except (Refused, URLError, OSError):
+            pass
+    taste(conn, "deleted_on_request", None, 0, title)
+    return "deleted", f"Deleted {title}, as {payload.get('by') or 'the household'} asked."
+
+
+def issue_reply(seerr, iid: int, message: str) -> None:
+    """Answer the reporter in Seerr (Jellyfin Enhanced shows it) and close the issue. Best effort: the decision stands."""
+    try:
+        seerr("POST", f"/issue/{iid}/comment", body={"message": message})
+        seerr("POST", f"/issue/{iid}/resolved")
+    except (Refused, URLError, OSError) as exc:
+        log("issue_reply_failed", issue=iid, error=str(exc)[:200])
+
+
+def watch_issues(now: float | None = None) -> dict:
+    """One poll: new delete requests become cards; due ones are carried out; withdrawn ones are closed."""
+    import chat_root
+    now = now or time.time()
+    cfg = config()
+    conn = db()
+    seerr = seerr_api(cfg)
+    rows = seerr("GET", "/issue", {"take": 50, "skip": 0, "sort": "added", "filter": "open"}).get("results") or []
+    started = kv_get(conn, "seerr_issues_started")
+    if started is None:
+        kv_set(conn, "seerr_issues_started", now)
+    sent = done = 0
+    for issue in rows:
+        iid = int(issue["id"])
+        if conn.execute("SELECT 1 FROM seerr_issues WHERE id=?", (iid,)).fetchone():
+            continue
+        conn.execute("INSERT INTO seerr_issues(id, seen) VALUES(?,?)", (iid, now))
+        conn.commit()
+        if started is None or parse_ts(issue.get("createdAt")) < float(started) or not is_delete_request(issue):
+            continue
+        info = issue_info(conn, seerr, issue)
+        if not info["media_id"] or not info["tmdb"]:
+            continue
+        auto_today = conn.execute("SELECT COUNT(*) FROM proposals WHERE kind='seerr_delete' AND reason LIKE 'auto:%' AND created > ?",
+                                  (now - DAY,)).fetchone()[0]
+        why = ""
+        if not can_auto_delete(issue.get("createdBy"), info["kind"]):
+            why = f"{info['by']} can't delete without your OK."
+        elif info["season"]:
+            why = f"{info['by']} mentioned season {info['season']}, but Seerr can only delete the whole series."
+        elif auto_today >= int(cfg["issue_deletes_per_day"]):
+            why = f"That's more than {cfg['issue_deletes_per_day']} delete requests today, so this one waits for you."
+        due = None if why else now + float(cfg["issue_delete_grace_hours"]) * 3600
+        payload = {"issue_id": iid, "media_id": info["media_id"], "tmdb_id": info["tmdb"], "kind": info["kind"], "by": info["by"], "due": due}
+        title = info["title"] + (f" ({info['year']})" if info["year"] else "")
+        pid = propose(conn, "seerr_delete", str(iid), title, payload, f"{'owner' if why else 'auto'}: {info['by']}", now)
+        text, blocks = cards.seerr_delete_card(info, pid, due, why)
+        nid = chat_root.register_notification(None, title=text[:100], kind="curator")
+        chat_root.queue_message(text, notif=nid, blocks=blocks, key=f"cur-{pid}", agent="curator", silent=attention.quiet(now))
+        conn.execute("UPDATE seerr_issues SET pid=? WHERE id=?", (pid, iid))
+        conn.commit()
+        sent += 1
+    for row in conn.execute("SELECT * FROM proposals WHERE kind='seerr_delete' AND status='open'").fetchall():
+        payload = json.loads(row["payload"])
+        try:
+            if now - row["created"] > 14 * DAY:
+                status, note = "expired", f"Nobody decided on deleting {row['title']} in two weeks, so I've left it."
+            elif seerr("GET", f"/issue/{int(payload['issue_id'])}").get("status") != SEERR_ISSUE_OPEN:
+                status, note = "withdrawn", f"The request to delete {row['title']} was closed in Seerr, so I've left it."
+            elif payload.get("due") and now >= float(payload["due"]):
+                status, note = seerr_delete(conn, cfg, row["title"], payload)
+            else:
+                continue
+        except (Refused, URLError, OSError) as exc:  # Seerr down or the title changed: try again next poll, never guess
+            log("issue_delete_failed", id=row["id"], error=str(exc)[:300])
+            continue
+        conn.execute("UPDATE proposals SET status=?, decided=?, note=? WHERE id=? AND status='open'", (status, now, note, row["id"]))
+        conn.commit()
+        log("decided", id=row["id"], kind="seerr_delete", action="timer", status=status)
+        text, blocks = cards.curator_decided_card(row["title"], status, note)
+        chat_root.queue_message(text, blocks=blocks, update_key=f"cur-{row['id']}", agent="curator", silent=True)
+        done += 1
+    if sent or done:
+        log("issues", sent=sent, done=done)
+    return {"seen": len(rows), "sent": sent, "done": done}
 
 
 # ---------- Kino's chat: the owner talks to the curator ----------
@@ -1114,8 +1268,9 @@ def new_card(days: int = 14, limit: int = 12) -> tuple[str, list]:
     return cards.kino_new_card(rows[:limit], len(rows), days, tools.cfg.get("jellyfin_public_url"))
 
 
-# Seerr notification types (bitmask): pending 2, approved 4, available 8, failed 16, declined 64, auto-approved 128.
-SEERR_HOOK_TYPES = 2 | 4 | 8 | 16 | 64 | 128
+# Seerr notification types (bitmask): pending 2, approved 4, available 8, failed 16, declined 64, auto-approved 128,
+# issue created 256 (a delete request), issue resolved 1024 (withdrawn).
+SEERR_HOOK_TYPES = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 1024
 SEERR_HOOK_SECRET = ETC / "seerr-hook.secret"
 
 
@@ -2619,8 +2774,17 @@ def main(argv: list[str]) -> int:
             print(json.dumps(status(), indent=2, default=str))
         elif cmd == "chat":
             print(f"answered {chat()} message(s)")
-        elif cmd == "requests":
-            print(json.dumps(watch_requests()))
+        elif cmd == "requests":  # requests and delete requests: one failing must not stop the other
+            out, failed = {}, None
+            for name, watch in (("requests", watch_requests), ("issues", watch_issues)):
+                try:
+                    out[name] = watch()
+                except (Refused, URLError, OSError) as exc:
+                    log("failed", cmd=name, error=str(exc)[:300])
+                    out[name], failed = f"failed: {exc}", exc
+            print(json.dumps(out))
+            if failed:
+                raise failed
         elif cmd == "seerr-webhook" and len(argv) == 2:
             print(json.dumps(seerr_webhook(argv[1])))
         elif cmd == "tool":

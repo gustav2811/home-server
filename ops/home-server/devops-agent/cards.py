@@ -292,7 +292,7 @@ def curator_request_card(pid: int, r: dict) -> tuple[str, list]:
 
 
 def curator_decided_card(title: str, status: str, note: str) -> tuple[str, list]:
-    emoji = {"deleted": "🗑️", "kept": "📼", "requested": "🎟️", "skipped": "➖"}.get(status, "✔️")
+    emoji = {"deleted": "🗑️", "kept": "📼", "requested": "🎟️", "skipped": "➖", "withdrawn": "↩️", "expired": "⌛"}.get(status, "✔️")
     return f"{emoji} {note}"[:200], [{"type": "section", "text": md(f"{emoji} {note}")}, context(clock(), "curator")]
 
 
@@ -344,6 +344,28 @@ def seerr_request_card(info: dict, stage: str, pid: int | None = None) -> tuple[
         blocks.append({"type": "actions", "elements": [button("Approve", f"cur_approve_{pid}", str(pid), "primary"),
                                                        button("Decline", f"cur_decline_{pid}", str(pid))]})
     return f"{title}. {words}"[:200], blocks
+
+
+def seerr_delete_card(info: dict, pid: int, due: float | None, why: str = "") -> tuple[str, list]:
+    """A household delete request (a Seerr issue saying "delete"). With a due time it goes ahead unless the owner keeps it."""
+    series = info.get("kind") == "tv"
+    what = info.get("title") or "something"
+    if info.get("year"):
+        what += f" ({info['year']})"
+    title = f"🗑️ {info.get('by') or 'Someone'} asked to delete {what}"
+    if due:
+        when = time.strftime("%a %H:%M", time.localtime(due))
+        words = f"It goes {when} unless you tap Keep."
+    else:
+        words = f"{why} Delete or keep?".strip()
+    confirm = {"title": plain("Delete now?"), "confirm": plain("Delete"), "deny": plain("Cancel"), "style": "danger",
+               "text": md(f"Seerr removes *{what}*{' (every season)' if series else ''} and its files. It can be requested again.")}
+    return f"{title}. {words}"[:200], [
+        {"type": "section", "text": md(f"*{title}*\n{words}")},
+        context("the whole series" if series else "film", f"Seerr issue {int(info.get('issue') or 0)}"),
+        {"type": "actions", "elements": [button("Keep", f"cur_keep_{pid}", str(pid), "primary"),
+                                         button("Delete now" if due else "Delete", f"cur_delete_{pid}", str(pid), "danger", confirm=confirm)]},
+    ]
 
 
 # ---------- Kino's chat ----------

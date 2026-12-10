@@ -266,6 +266,12 @@ the curator, and nothing in the payload is trusted (see
 [the curator doc](../../docs/home-server-curator.md)). Seerr's other
 notification agents stay off, and ntfy is for critical alerts only.
 
+**Delete requests.** Family ask for a deletion with Jellyfin Enhanced's Report
+issue button: type Other, with "delete" in the message. The curator turns it
+into a Telegram card and has Seerr delete the title 24 hours later unless the
+owner taps Keep (see [the curator doc](../../docs/home-server-curator.md)).
+Jellyfin itself still cannot delete: the media folders are read-only to it.
+
 ### Runbook
 
 - **Admin API access:** create a temporary key in Dashboard → API Keys, keep
