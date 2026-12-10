@@ -55,8 +55,10 @@ ROWS = [
     ("BecauseYouWatched", "Portrait", True, (1, 3)),
     ("RecentlyAddedMovies", "Portrait", True, (0, 1)),
     ("RecentlyAddedShows", "Portrait", True, (0, 1)),
-    ("GustavSunday", "Portrait", False, (0, 1)),
-    ("GustavMusicals", "Portrait", False, (0, 1)),
+    # Staff picks: three rows Kino fills with a shelf each (curator.py staff-pick / sync_staff_picks writes them).
+    ("KinoStaffPick1", "Portrait", True, (0, 1)),
+    ("KinoStaffPick2", "Portrait", True, (0, 1)),
+    ("KinoStaffPick3", "Portrait", True, (0, 1)),
     ("GustavHarryPotter", "Portrait", False, (0, 1)),
     ("HiddenGems", "Portrait", True, (0, 1)),
     ("CollectionsSection", "Portrait", False, (0, 1)),
