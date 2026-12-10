@@ -10,8 +10,8 @@ Every night at 00:30 the curator programmes the Jellyfin library like a repertor
 | **Covers** from [Mediux](https://mediux.io): up to 6 titles a night, new arrivals first | Beside the media files (`poster`, `backdrop`, `logo`, season posters, episode title cards) | Curator, full freedom. Your covers are never replaced |
 | **Editorial shelves**: themed and era shelves ("Class of 1999", "Heists With Heart"), 1 or 2 rotated a week | Jellyfin collections | Curator |
 | **Franchise shelves**: TMDB film franchises as seeds; the curator can rename, merge, add series, or create its own (Game of Thrones and A Knight of the Seven Kingdoms make "Westeros") | Jellyfin collections, with Mediux collection art when built from a TMDB franchise | Curator |
-| **Popular Now**: this week's TMDB trending films that are already on disk | Jellyfin collection | Automatic |
-| **Picked for You**: 8 to 15 unwatched films per viewer, from their history and favourites | A private playlist per Jellyfin user | Curator |
+| **Top 10 Films / Top 10 Series**: what the house watched in the last 30 days plus TMDB trending titles on disk, rebuilt by a fixed rule before Kino starts (`curator.py top-ten` runs it now), with house-style covers. Shown as Home rows with rank numerals | Jellyfin collections | Automatic (Kino can't change them) |
+| **Picked for You**: 8 to 15 unwatched titles per viewer, from their history and favourites. The first few open that viewer's Home billboard | A private playlist per Jellyfin user (house-style cover added automatically), shown as a Home row | Curator |
 | **Clear-out**: series nobody has opened in 120 days (or ever, once 60 days old), largest first, at most 3 a day | Card in the curator's Telegram chat: **Delete files** / **Keep** | **You.** Delete is permanent, after a "Delete for good?" message with its own **Delete** button |
 | **Requests**: trending films not on disk, at most 2 a day | Card in the curator's chat: **Request** / **Skip** | **You.** Request adds the film to Radarr and starts a search |
 | **Household requests** from Seerr (via Jellyfin Enhanced): one card per request, posted seconds after Seerr's webhook fires and edited in place as it moves on (approved → in Jellyfin, or declined or failed) | Card in the curator's chat; **Approve** / **Decline** only on a request waiting for approval | Seerr's rules (family requests are auto-approved). **You** for anything that waits |
@@ -76,7 +76,7 @@ The curator is an **agent loop**, built like Marvin. Rules are enforced in the t
    ssh -t home-server 'sudo install -d -m 0700 /etc/home-server-devops/curator && sudo sh -c "umask 077; cat > /etc/home-server-devops/curator/jellyfin.token"'
    ```
    Paste the key, press Enter, then Ctrl-D.
-2. **TMDB read token** (optional; enables Popular Now, requests and franchise seeds): themoviedb.org → Settings → API → *API Read Access Token*. Same command, file `tmdb.token`.
+2. **TMDB read token** (optional; enables the trending part of Top 10, requests and franchise seeds): themoviedb.org → Settings → API → *API Read Access Token*. Same command, file `tmdb.token`.
 3. **Install** from a staged copy of `ops/home-server/devops-agent/` (unlock sudo first): `sudo ./install-chat.sh`. It creates the `home-server-curator` user, installs the units, and enables both timers once `jellyfin.token` exists.
 4. **Dry run** before the first night. It shows the plan and touches nothing in Jellyfin or on disk:
    ```bash
