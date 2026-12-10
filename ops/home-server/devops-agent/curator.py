@@ -835,6 +835,11 @@ def shelf_art(conn, jf: Jellyfin, jf_id: str, tmdb_collection: int) -> None:
         log("shelf_art_skipped", error=str(exc)[:120])
 
 
+def hero_ready(item: dict) -> bool:
+    """Can this title open the Home billboard? It needs a backdrop; a logo makes it look right."""
+    return bool(item.get("BackdropImageTags")) and "Logo" in (item.get("ImageTags") or {})
+
+
 def item_image(jf: Jellyfin, item_id: str, kind: str = "Primary", width: int = 500) -> bytes | None:
     st, _, data = http("GET", f"{jf.url}/Items/{item_id}/Images/{kind}?" + urlencode({"maxWidth": width, "quality": 85}), jf.h, raw=True)
     return data if st == 200 and data else None
@@ -1748,12 +1753,12 @@ class Tools:
 
     # ----- read tools -----
     def t_library(self, kind: str = "all"):
-        """library [movie|series|all]: every title, with its art state (owner, curator-applied, none)"""
+        """library [movie|series|all]: every title, with its art state (owner, curator-applied, none) and `hero` (it has a backdrop and a logo, so it can open a billboard)"""
         lib = self.lib()
         rows = (lib["movies"] if kind in ("movie", "all") else []) + (lib["series"] if kind in ("series", "all") else [])
         return [{"id": i["Id"], "type": i.get("Type"), "title": i.get("Name"), "year": i.get("ProductionYear"),
                  "genres": (i.get("Genres") or [])[:4], "rating": i.get("CommunityRating"), "cert": i.get("OfficialRating"),
-                 "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i)} for i in rows]
+                 "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i), "hero": hero_ready(i)} for i in rows]
 
     def t_item(self, item_id: str):
         """item <id>: one title in full: overview, tagline, studios, provider IDs, art state"""
@@ -1764,7 +1769,7 @@ class Tools:
                 "rating": i.get("CommunityRating"), "cert": i.get("OfficialRating"),
                 "runtime_min": round((i.get("RunTimeTicks") or 0) / 6e8), "provider_ids": i.get("ProviderIds"),
                 "status": i.get("Status"), "added": (i.get("DateCreated") or "")[:10], "art": self.art_state(i),
-                "notes": notes_for(self.conn, "title", i["Id"])}
+                "hero": hero_ready(i), "notes": notes_for(self.conn, "title", i["Id"])}
 
     def t_collections(self):
         """collections: every Jellyfin collection, whose it is (yours or the owner's) and its size"""
