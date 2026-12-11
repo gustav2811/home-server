@@ -124,7 +124,8 @@ def set_rows(jf, enabled_globally, restore=False):
             out.append(s)
         for sid, s in existing.items():
             if sid not in {r[0] for r in ROWS}:
-                out.append(dict(s, Enabled=False, OrderIndex=len(out) + 1))
+                # locked off too: a viewer's saved settings would otherwise keep an old row on their Home
+                out.append(dict(s, Enabled=False, AllowUserOverride=False, OrderIndex=len(out) + 1))
         cfg["SectionSettings"] = out
     cfg["Enabled"] = enabled_globally
     cfg["AllowUserOverride"] = True
