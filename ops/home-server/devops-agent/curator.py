@@ -409,6 +409,51 @@ def mediux_lookup(conn, family: str, provider: str, key: str) -> int | None:
     return value or None
 
 
+MEDIUX_IMG_CACHE = VAR / "mediux-img"   # MediUX image ids never change content, so each is fetched once
+
+
+def mediux_image(img: dict | None) -> bytes | None:
+    """A MediUX image as JPEG bytes, from the disk cache or fetched once (their rules: cache, never poll, back off)."""
+    if not img or not re.fullmatch(r"[0-9a-f-]{36}", str(img.get("id") or "")):
+        return None
+    path = MEDIUX_IMG_CACHE / f"{img['id']}.jpg"
+    if path.is_file():
+        return path.read_bytes()
+    status, _, data = http("GET", f"{MEDIUX_IMG}/assets/jpg/{img['id']}.jpg", raw=True, timeout=60)
+    if status in (429, 503):
+        raise Refused("MediUX asked us to back off; look again later")
+    if status != 200 or not data or data[:3] != b"\xff\xd8\xff":
+        return None
+    MEDIUX_IMG_CACHE.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return data
+
+
+def set_holds(full: dict | None) -> list[str]:
+    """What a full MediUX movie/show set contains, in words."""
+    ent = (full or {}).get("show") or (full or {}).get("movie") or {}
+    out = [k for k in ("poster", "backdrop", "logo") if ent.get(k)]
+    seasons = [x for x in ent.get("seasons") or [] if x.get("poster")]
+    cards_ = sum(1 for x in ent.get("seasons") or [] for e in x.get("episodes") or [] if e.get("titlecard"))
+    return out + ([f"{len(seasons)} season posters"] if seasons else []) + ([f"{cards_} title cards"] if cards_ else [])
+
+
+def tmdb_collection(conn, token: str | None, tmdb_movie: str) -> tuple[int | None, str | None]:
+    """The TMDB collection a film belongs to (cached in the tmdb table)."""
+    row = conn.execute("SELECT collection_id, collection_name FROM tmdb WHERE tmdb_id=?", (int(tmdb_movie),)).fetchone()
+    if row:
+        return row["collection_id"], row["collection_name"]
+    if not token:
+        return None, None
+    col = (tmdb_get(token, f"/movie/{int(tmdb_movie)}") or {}).get("belongs_to_collection") or {}
+    conn.execute("INSERT OR REPLACE INTO tmdb(tmdb_id, collection_id, collection_name, fetched) VALUES(?,?,?,?)",
+                 (int(tmdb_movie), col.get("id"), col.get("name"), time.time()))
+    conn.commit()
+    return col.get("id"), col.get("name")
+
+
 # ---------- library facts ----------
 
 def host_path(cfg: dict, path: str | None) -> Path | None:
@@ -1913,8 +1958,16 @@ class Tools:
         notes = {}
         for r in memory_rows(self.conn, "creator"):
             notes.setdefault(r["subject"], []).append(r["text"])
+        holds = {}
+        for s in sets[:8]:   # what the top sets contain, so a set without a poster is plain before any preview
+            try:
+                holds[s["id"]] = set_holds(mediux(self.conn, f"/{'show-set' if family == 'shows' else 'movie-set'}/{s['id']}"))
+            except (Refused, URLError, OSError):
+                pass
         return {"title_notes": [n["note"] for n in notes_for(self.conn, "title", item["Id"])],
                 "sets": [{"set_id": s["id"], "creator": s["creator"]["username"], "your_score_for_creator": prof.get(s["creator"]["username"], 0),
+                          **({"holds": holds[s["id"]]} if s["id"] in holds else {}),
+                          **({"no_poster": True} if s["id"] in holds and "poster" not in holds[s["id"]] else {}),
                           "creator_notes": notes.get(s["creator"]["username"].lower(), [])[:4],
                           "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]}
 
@@ -2002,6 +2055,86 @@ class Tools:
         data = cs.home_sheet(user.get("Name") or "viewer", slides, rows)
         return {"file": str(to_desk(f"home-{user['Id'][:8]}.jpg", data)), "viewer": user.get("Name"),
                 "billboard_slides": len(slides), "picks_without_backdrop": sum(1 for p in unwatched[:5] if not p.get("BackdropImageTags"))}
+
+    def t_look_sets(self, item_id: str):
+        """look-sets <id>: SEE every MediUX set for a title side by side (poster, backdrop, creator, downloads, what it holds) next to its art now. The editor's lightbox: compare here, then `art`. Read the printed file"""
+        cs = self.look_ready()
+        item = self.item(need_id(item_id))
+        family, mid = self.mediux_id(item)
+        if not mid:
+            raise Refused("MediUX doesn't know this title")
+        prof = taste_profile(self.conn)["creators"]
+        sets = mediux(self.conn, f"/{family}/{mid}/sets") or []
+        sets.sort(key=lambda x: (prof.get(x["creator"]["username"], 0), x.get("downloadAverage") or 0), reverse=True)
+        cells = []
+        for x in sets[:9]:
+            full = mediux(self.conn, f"/{'show-set' if family == 'shows' else 'movie-set'}/{x['id']}") or {}
+            ent = full.get("show") or full.get("movie") or {}
+            who = x["creator"]["username"]
+            cells.append({"label": f"set {x['id']} \u00b7 {who}", "sub": f"{x.get('downloadCount') or 0} downloads \u00b7 your score for {who}: {prof.get(who, 0)}",
+                          "poster": mediux_image(ent.get("poster")), "backdrop": mediux_image(ent.get("backdrop")), "holds": set_holds(full)})
+        data = cs.sets_sheet(item.get("Name") or "?", self.image(item["Id"], "Primary", 500),
+                             self.image(item["Id"], "Backdrop", 900) if item.get("BackdropImageTags") else None, cells)
+        return {"file": str(to_desk(f"sets-{item['Id'][:8]}.jpg", data)), "title": item.get("Name"), "sets_shown": len(cells),
+                "sets_total": len(sets)}
+
+    def t_look_franchise(self, collection: str):
+        """look-franchise <slug | collection id | exact name>: SEE every MediUX collection set for a film franchise as rows of posters across the films, under what the collection shows now: which creator makes the whole series match, and where the gaps are. Read the printed file"""
+        cs = self.look_ready()
+        jf_id, name = self.find_collection(collection)
+        films = [m for m in self.jf.items(ParentId=jf_id) if m.get("Type") == "Movie"]
+        lib = {m["Id"]: m for m in self.lib()["movies"]}
+        films = sorted((lib.get(m["Id"], m) for m in films), key=lambda m: (m.get("PremiereDate") or "", m.get("ProductionYear") or 0))
+        tmdb_ids = [str((m.get("ProviderIds") or {}).get("Tmdb") or "") for m in films]
+        if not films:
+            raise Refused("no films in that collection (series franchises: use look-sets on each)")
+        counts: dict[int, int] = {}
+        for t in tmdb_ids:
+            if t.isdigit():
+                cid, _ = tmdb_collection(self.conn, self.svc.get("tmdb"), t)
+                if cid:
+                    counts[cid] = counts.get(cid, 0) + 1
+        if not counts:
+            raise Refused("TMDB has no franchise for these films (or no TMDB token)")
+        tmdb_col = max(counts, key=counts.get)
+        mid = mediux_lookup(self.conn, "collections", "tmdb", str(tmdb_col))
+        sets = (mediux(self.conn, f"/collections/{mid}/sets") or []) if mid else []
+        prof = taste_profile(self.conn)["creators"]
+        sets.sort(key=lambda x: (prof.get(x["creator"]["username"], 0), x.get("downloadAverage") or 0), reverse=True)
+        rows = [("NOW ON KLINGBIEL TV", [self.image(m["Id"], "Primary", 300) for m in films])]
+        listed = []
+        for x in sets[:7]:
+            full = mediux(self.conn, f"/collection-set/{x['id']}") or {}
+            by_film = {str(m.get("id")): m.get("poster") for m in (full.get("collection") or {}).get("movies") or []}
+            who = x["creator"]["username"]
+            rows.append((f"{who} \u00b7 {x.get('title') or 'set ' + str(x['id'])} \u00b7 {x.get('downloadCount') or 0} dl \u00b7 score {prof.get(who, 0)}",
+                         [mediux_image(by_film.get(t)) for t in tmdb_ids]))
+            listed.append({"collection_set": x["id"], "creator": who, "covers": sum(1 for t in tmdb_ids if by_film.get(t)), "of": len(films)})
+        data = cs.franchise_sheet(name, [m.get("Name") or "?" for m in films], rows)
+        return {"file": str(to_desk(f"franchise-{jf_id[:8]}.jpg", data)), "collection": name, "films": len(films),
+                "collection_sets": listed, "note": "a collection set is one creator's whole franchise; to use one, `art` each film with that creator's movie set (`sets <id>`)"}
+
+    def t_look_creator(self, username: str):
+        """look-creator <username>: SEE a MediUX creator's recent work as a poster grid (OURS = a title we own), to learn their style before you trust or try them. Read the printed file"""
+        cs = self.look_ready()
+        if not re.fullmatch(r"[a-z0-9_.-]{2,40}", (username or "").lower()):
+            raise Refused("give a MediUX username")
+        u = username.lower()
+        prof = mediux(self.conn, f"/users/{u}")
+        if not prof:
+            raise Refused("no such creator")
+        index = self.mediux_index()
+        tiles = []
+        for kind, family, one in (("movie-sets", "movies", "movie-set"), ("show-sets", "shows", "show-set")):
+            for x in (mediux(self.conn, f"/users/{u}/sets/{kind}/pages/1") or [])[:10]:
+                ent = x.get("entity") or {}
+                full = mediux(self.conn, f"/{one}/{x['id']}") or {}
+                poster = ((full.get("movie") or full.get("show") or {}).get("poster"))
+                ours = bool(index.get(f"{family}/{ent.get('id')}"))
+                tiles.append((("OURS \u00b7 " if ours else "") + (ent.get("title") or f"set {x['id']}"), mediux_image(poster)))
+        score = taste_profile(self.conn)["creators"].get(prof.get("username"), 0)
+        data = cs.portfolio_sheet(f"{prof.get('username')}: recent work", f"your score {score} \u00b7 {prof.get('downloadCount') or 0} downloads \u00b7 gold OURS = a title we own", tiles)
+        return {"file": str(to_desk(f"creator-{u[:20]}.jpg", data)), "creator": prof.get("username"), "posters": len(tiles)}
 
     def t_preview(self, item_id: str, set_id: str):
         """preview <id> <setId>: put the set's poster (and backdrop) on your desk; then Read the paths printed"""

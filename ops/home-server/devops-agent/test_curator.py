@@ -1134,6 +1134,44 @@ class Eyes(unittest.TestCase):
             self.assertTrue(data.startswith(b"\xff\xd8\xff"))
             self.assertGreater(Image.open(io.BytesIO(data)).width, 400)
 
+    def test_set_holds(self):
+        show = {"show": {"poster": {"id": "x"}, "backdrop": None, "logo": None,
+                         "seasons": [{"poster": {"id": "s1"}, "episodes": [{"titlecard": {"id": "t"}}, {"titlecard": None}]}]}}
+        self.assertEqual(c.set_holds(show), ["poster", "1 season posters", "1 title cards"])
+        self.assertEqual(c.set_holds({"movie": {"backdrop": {"id": "b"}}}), ["backdrop"])  # the Chamber of Secrets case
+        self.assertEqual(c.set_holds(None), [])
+
+    def test_lightbox_sheets_render(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        import contact_sheets as cs
+
+        def jpg(w, h):
+            out = io.BytesIO()
+            Image.new("RGB", (w, h), (90, 60, 30)).save(out, "JPEG")
+            return out.getvalue()
+        p, b = jpg(200, 300), jpg(640, 360)
+        sets = [{"label": "set 1 · a", "sub": "3 downloads", "poster": p, "backdrop": b, "holds": ["poster", "backdrop"]},
+                {"label": "set 2 · b", "sub": "", "poster": None, "backdrop": b, "holds": ["backdrop"]}]
+        for data in (cs.sets_sheet("Film", p, None, sets),
+                     cs.franchise_sheet("Saga", ["One", "Two", "Three"], [("NOW", [p, None, p]), ("creator · set", [p, p, None])]),
+                     cs.portfolio_sheet("someone", "score 2", [("OURS \u00b7 Ours", p), ("Theirs", None)])):
+            self.assertTrue(data.startswith(b"\xff\xd8\xff"))
+
+    def test_mediux_images_are_fetched_once(self):
+        reset()
+        net = FakeNet()
+        net.routes[("GET", "https://img.mediux.io/assets/jpg/")] = (200, {}, b"\xff\xd8\xffimage")
+        with patch.object(c, "http", net):
+            img = {"id": "6d5b60e2-ad28-4e03-8dcf-dddbcbdec4fc"}
+            self.assertEqual(c.mediux_image(img), b"\xff\xd8\xffimage")
+            self.assertEqual(c.mediux_image(img), b"\xff\xd8\xffimage")
+            self.assertEqual(len(net.calls), 1)                          # the second came from disk
+            self.assertIsNone(c.mediux_image({"id": "../../etc/passwd"}))  # only real MediUX ids
+            self.assertEqual(len(net.calls), 1)
+
     def test_looking_needs_a_desk(self):
         reset()
         c.RUN.unlink(missing_ok=True)
