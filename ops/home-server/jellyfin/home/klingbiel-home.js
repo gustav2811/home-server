@@ -266,8 +266,18 @@ html.kt-lumos::after { content: ""; position: fixed; inset: 0; z-index: 99990; p
         const lists = await getJSON(`Users/${uid}/Items?IncludeItemTypes=Playlist&Recursive=true&Fields=DateCreated`);
         const mine = (lists.Items || []).filter(p => p.Name === PICKS);
         if (!mine.length) return [];
-        const res = await getJSON(`Playlists/${mine[0].Id}/Items?UserId=${uid}&Fields=${FIELDS}${IMAGES}&Limit=24`);
-        return usable(res.Items).map(i => ({ item: i, kicker: 'Picked for you' }));
+        const res = await getJSON(`Playlists/${mine[0].Id}/Items?UserId=${uid}&Fields=${FIELDS}${IMAGES}&Limit=200`);
+        // A series in a playlist comes back as its episodes: fold them back into the series, keeping pick order.
+        const order = [], seen = new Set();
+        for (const i of res.Items || []) {
+            const id = i.Type === 'Episode' && i.SeriesId ? i.SeriesId : i.Id;
+            if (!seen.has(id)) { seen.add(id); order.push(id); }
+        }
+        const fetched = order.length
+            ? await getJSON(`Users/${uid}/Items?Ids=${order.slice(0, 24).join(',')}&Fields=${FIELDS}${IMAGES}`) : { Items: [] };
+        const byId = new Map((fetched.Items || []).map(i => [i.Id, i]));
+        const items = order.slice(0, 24).map(id => byId.get(id)).filter(Boolean);
+        return usable(items).map(i => ({ item: i, kicker: 'Picked for you' }));
     }
 
     async function newestShelf(uid) {

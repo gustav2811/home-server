@@ -6,6 +6,7 @@
   curator.py status            what the curator manages, as JSON
   curator.py top-ten           rebuild "Top 10 Films" and "Top 10 Series" now (the nightly run does it first, by rule)
   curator.py staff-picks       sync the three Staff Picks rows on Home with Kino's choices (also before and after each run)
+  curator.py refresh-art <id>  make Jellyfin re-read a title's images from disk (after the owner drops in a poster.*)
   curator.py chat              answer what the owner wrote in Kino's chat (home-server-curator-chat.service)
   curator.py requests          post new Seerr requests to the curator's chat, update changed ones
                                (started by Seerr's webhook through seerr_hook.py, plus a 15-minute safety timer)
@@ -835,6 +836,17 @@ def shelf_art(conn, jf: Jellyfin, jf_id: str, tmdb_collection: int) -> None:
         conn.commit()
     except (Refused, URLError, OSError) as exc:
         log("shelf_art_skipped", error=str(exc)[:120])
+
+
+def art_slots(row, folder: Path) -> list[str]:
+    """What an applied art row really wrote (not backups): the title's own poster, backdrop and logo (files in its
+    folder), then season posters and episode title cards (files elsewhere)."""
+    paths = [Path(e["path"]) for e in json.loads(row["files"]) if e.get("path")]
+    own = {p.stem.lower() for p in paths if p.parent == folder}
+    out = [k for k in ("poster", "backdrop", "logo") if k in own]
+    seasons = sum(1 for p in paths if p.parent != folder and p.stem.lower() == "poster")
+    cards_ = sum(1 for p in paths if p.stem.lower().endswith("-thumb"))
+    return out + ([f"{seasons} season poster(s)"] if seasons else []) + ([f"{cards_} episode title card(s)"] if cards_ else [])
 
 
 def hero_ready(item: dict) -> bool:
@@ -1906,6 +1918,91 @@ class Tools:
                           "creator_notes": notes.get(s["creator"]["username"].lower(), [])[:4],
                           "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]}
 
+    # ----- eyes: look at what is actually there -----
+    def look_ready(self):
+        if self.state is None:
+            raise Refused("looking puts pictures on your desk, which exists only inside a run or a chat")
+        import contact_sheets  # needs Pillow; only the look tools load it
+        return contact_sheets
+
+    def find_collection(self, shelf: str) -> tuple[str, str]:
+        """A shelf slug, a collection id or an exact collection name -> (id, name)."""
+        row = self.conn.execute("SELECT jf_id FROM shelves WHERE slug=?", (shelf or "",)).fetchone()
+        colls = {c["Id"]: c["Name"] for c in self.jf.items(Recursive="true", IncludeItemTypes="BoxSet")}
+        jf_id = row["jf_id"] if row else (shelf if shelf in colls else next((k for k, v in colls.items() if v == shelf), None))
+        if not jf_id or jf_id not in colls:
+            raise Refused("no such shelf or collection: a slug of yours, a collection id, or a collection's exact name")
+        return jf_id, colls[jf_id]
+
+    def t_look(self, item_id: str):
+        """look <id>: SEE a title's current poster and how it would look as a Home billboard slide (backdrop, logo); Read the printed file"""
+        cs = self.look_ready()
+        i = self.item(need_id(item_id))
+        facts = " \u00b7 ".join(str(x) for x in (i.get("Type"), i.get("ProductionYear"), ", ".join((i.get("Genres") or [])[:3]),
+                                                   f"art: {self.art_state(i)}", "billboard-ready" if hero_ready(i) else "NOT billboard-ready") if x)
+        data = cs.title_sheet(i.get("Name") or "?", facts, self.image(i["Id"], "Primary", 600),
+                              self.image(i["Id"], "Backdrop", 1280) if i.get("BackdropImageTags") else None,
+                              self.image(i["Id"], "Logo", 800) if "Logo" in (i.get("ImageTags") or {}) else None)
+        return {"file": str(to_desk(f"look-{i['Id'][:8]}.jpg", data)), "title": i.get("Name"), "hero": hero_ready(i)}
+
+    def t_look_shelf(self, shelf: str):
+        """look-shelf <slug | collection id | exact name>: SEE a shelf or any collection (the owner's too) as viewers do: its cover and every member's poster, numbered in order; Read the printed file"""
+        cs = self.look_ready()
+        jf_id, name = self.find_collection(shelf)
+        members = self.jf.items(ParentId=jf_id)[:30]
+        mine = self.conn.execute("SELECT slug FROM shelves WHERE jf_id=?", (jf_id,)).fetchone()
+        note = f"{len(members)} titles \u00b7 " + (f"your shelf ({mine['slug']})" if mine else "the owner's collection: look, don't touch")
+        data = cs.grid_sheet(name, note, self.image(jf_id, "Primary", 600),
+                             [(m.get("Name") or "?", self.image(m["Id"], "Primary", 300)) for m in members])
+        return {"file": str(to_desk(f"shelf-{jf_id[:8]}.jpg", data)), "collection": name, "titles": len(members)}
+
+    def t_look_home(self, user_id: str):
+        """look-home <userId>: SEE roughly what one viewer's Home shows: their first billboard slides, then the main rows (Picked for You, Top 10, Staff Picks); Read the printed file"""
+        cs = self.look_ready()
+        uid = need_id(user_id, "user")
+        user = next((u for u in self.lib()["users"] if u["Id"].replace("-", "") == uid.replace("-", "")), None)
+        if not user:
+            raise Refused("no such viewer")
+        row = self.conn.execute("SELECT jf_id FROM playlists WHERE user_id=?", (user["Id"],)).fetchone()
+        picks = []
+        if row:
+            try:
+                picks = (self.jf.call("GET", f"/Playlists/{row['jf_id']}/Items", {"userId": user["Id"]}) or {}).get("Items") or []
+            except Refused:
+                picks = []
+        # A series in a playlist comes back as its episodes: fold them back into the series, keeping pick order.
+        order = []
+        for p in picks:
+            key = p.get("SeriesId") if p.get("Type") == "Episode" and p.get("SeriesId") else p["Id"]
+            if key not in order:
+                order.append(key)
+        picks = []
+        for key in order[:25]:
+            try:
+                picks.append(self.item(key))
+            except Refused:
+                continue
+        unwatched = [p for p in picks if not (p.get("UserData") or {}).get("Played")]
+        slides = [(p.get("Name") or "?", "Picked for you",
+                   self.image(p["Id"], "Backdrop", 960) if p.get("BackdropImageTags") else None,
+                   self.image(p["Id"], "Logo", 600) if "Logo" in (p.get("ImageTags") or {}) else None)
+                  for p in [p for p in unwatched if p.get("BackdropImageTags")][:6]]
+        colls = {c["Name"]: c["Id"] for c in self.jf.items(Recursive="true", IncludeItemTypes="BoxSet")}
+        staff = kv_get(self.conn, "staff_picks", {}) or {}
+        names = {v: k for k, v in colls.items()}
+        rows = [("Picked for You", [(p.get("Name"), self.image(p["Id"], "Primary", 240)) for p in picks[:9]])]
+        for title in ("Top 10 Series", "Top 10 Films"):
+            if title in colls:
+                rows.append((title, [(m.get("Name"), self.image(m["Id"], "Primary", 240)) for m in self.jf.items(ParentId=colls[title])[:9]]))
+        for n in sorted(staff):
+            cid = staff[n].get("jf_id")
+            if cid in names:
+                rows.append((f"Staff Pick {n}: {staff_title(names[cid])}",
+                             [(m.get("Name"), self.image(m["Id"], "Primary", 240)) for m in self.jf.items(ParentId=cid)[:9]]))
+        data = cs.home_sheet(user.get("Name") or "viewer", slides, rows)
+        return {"file": str(to_desk(f"home-{user['Id'][:8]}.jpg", data)), "viewer": user.get("Name"),
+                "billboard_slides": len(slides), "picks_without_backdrop": sum(1 for p in unwatched[:5] if not p.get("BackdropImageTags"))}
+
     def t_preview(self, item_id: str, set_id: str):
         """preview <id> <setId>: put the set's poster (and backdrop) on your desk; then Read the paths printed"""
         item, sid = self.item(need_id(item_id)), need_int(set_id, "set")
@@ -1920,7 +2017,9 @@ class Tools:
             if status == 200 and data[:3] == b"\xff\xd8\xff":
                 files[slot] = str(to_desk(f"{item['Id'][:8]}-{sid}-{slot}.jpg", data))
         seasons = ent.get("seasons") or []
-        return {"set_id": sid, "creator": full["creator"]["username"], "files": files,
+        warn = ({"warning": "this set has NO poster: `art` would change only what it holds, and the title keeps its current "
+                            "poster. If the goal is a new cover, look for another set."} if not ent.get("poster") else {})
+        return {**warn, "set_id": sid, "creator": full["creator"]["username"], "files": files,
                 "holds": [k for k in ("poster", "backdrop", "logo") if ent.get(k)] +
                          ([f"{sum(1 for x in seasons if x.get('poster'))} season posters",
                            f"{sum(1 for x in seasons for e in x.get('episodes') or [] if e.get('titlecard'))} title cards"] if seasons else [])}
@@ -2687,8 +2786,20 @@ class Tools:
         if not row:
             raise Refused("nothing in that set matched files on disk")
         st.setdefault("art_ids", []).append(row["id"])
-        change(st, f"Cover: {item.get('Name')} ({full['creator']['username']})")
-        return f"OK: {json.loads(row['files']).__len__()} file(s) placed for {item.get('Name')}"
+        placed = art_slots(row, art_folder(self.cfg, item))
+        creator = full["creator"]["username"]
+        if "poster" not in placed:
+            # Not a cover: the title keeps its poster. Don't let the agenda (or the card) count it as one.
+            did = st.get("did") or []
+            if did and did[-1] == "art":
+                did[-1] = "art_no_poster"
+            change(st, f"Backdrop only: {item.get('Name')} ({creator}; the poster is unchanged)")
+        else:
+            change(st, f"Cover: {item.get('Name')} ({creator})")
+        kept = [k for k in ("poster", "backdrop", "logo") if k not in placed]
+        return (f"OK: placed {', '.join(placed)} for {item.get('Name')}."
+                + (f" NOT changed: {', '.join(kept)} (the set has none, so the title keeps its current {' and '.join(kept)})." if kept else "")
+                + f" Check it with `look {item['Id']}` before you report it.")
 
     def t_propose_clear_out(self, item_id: str, reason: str):
         """propose-clear-out <seriesId> <reason>: ask the owner to delete a series (only clear-out-candidates; they decide)"""
@@ -3037,6 +3148,14 @@ def main(argv: list[str]) -> int:
                 print(json.dumps(update_top_ten(db(), svc["jf"], svc.get("tmdb"), time.time()), default=str))
             finally:
                 lock.close()
+        elif cmd == "refresh-art" and len(argv) == 2:
+            svc = services(config())
+            if not svc.get("jf"):
+                raise Refused("no Jellyfin API key in /etc/home-server-devops/curator/jellyfin.token")
+            item_id = need_id(argv[1])
+            svc["jf"].call("POST", f"/Items/{item_id}/Refresh", {"MetadataRefreshMode": "Default", "ImageRefreshMode": "FullRefresh",
+                                                                 "ReplaceAllImages": "true", "Recursive": "true"})
+            print(f"asked Jellyfin to re-read the images of {item_id}")
         elif cmd == "staff-picks":
             svc = services(config())
             if not svc.get("jf"):

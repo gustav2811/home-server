@@ -1101,6 +1101,45 @@ class DeleteRequests(unittest.TestCase):
         self.assertTrue(any("more than 1 delete requests today" in t for t in texts))
 
 
+class Eyes(unittest.TestCase):
+    """Kino reports what changed, not what it meant to change, and can look at the result."""
+
+    def test_art_slots_tell_a_backdrop_only_set_from_a_cover(self):
+        folder = Path("/media/movies/Library/Chamber (2002)")
+        backdrop_only = {"files": json.dumps([{"path": None, "restore": ["/b/backdrop.png", str(folder / "backdrop.png")]},
+                                              {"path": str(folder / "backdrop.png"), "sha256": "x"}])}
+        self.assertEqual(c.art_slots(backdrop_only, folder), ["backdrop"])  # the backup record is not a file placed
+        series = {"files": json.dumps([{"path": str(folder / "poster.jpg")}, {"path": str(folder / "Season 01" / "poster.jpg")},
+                                       {"path": str(folder / "Season 01" / "S01E01-thumb.jpg")}])}
+        self.assertEqual(c.art_slots(series, folder), ["poster", "1 season poster(s)", "1 episode title card(s)"])
+        season_only = {"files": json.dumps([{"path": str(folder / "Season 01" / "poster.jpg")}])}
+        self.assertNotIn("poster", c.art_slots(season_only, folder))  # a season poster is not the title's cover
+
+    def test_sheets_render(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        import contact_sheets as cs
+
+        def jpg(w, h, colour):
+            out = io.BytesIO()
+            Image.new("RGB", (w, h), colour).save(out, "JPEG")
+            return out.getvalue()
+        poster, backdrop = jpg(200, 300, (120, 30, 30)), jpg(640, 360, (30, 60, 90))
+        for data in (cs.title_sheet("Film", "Movie · 2002", poster, backdrop, None),
+                     cs.title_sheet("Film", "no art", None, None, None),
+                     cs.grid_sheet("Shelf", "3 titles", None, [("A", poster), ("B", None), ("C", poster)]),
+                     cs.home_sheet("Ron", [("A", "Picked for you", backdrop, None)] * 4, [("Picked for You", [("A", poster)] * 3)])):
+            self.assertTrue(data.startswith(b"\xff\xd8\xff"))
+            self.assertGreater(Image.open(io.BytesIO(data)).width, 400)
+
+    def test_looking_needs_a_desk(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.assertIn("only inside a run or a chat", curate("look", "a" * 32)[1])
+
+
 class StaffPicks(unittest.TestCase):
     """Kino fills three Home rows with a shelf: guarded, one swap a run, synced to Collection Sections."""
 
@@ -1232,6 +1271,9 @@ class TopTen(unittest.TestCase):
                 return {k: v for k, v in colls[item_id].items() if k != "items"}
 
         conn = c.db()
+        stub = patch.object(c, "house_cover", lambda *a, **k: True)  # covers have their own path; not this test's subject
+        stub.start()
+        self.addCleanup(stub.stop)
         out = c.update_top_ten(conn, FakeJf(), None, self.NOW)
         self.assertEqual(out["movies"]["jf_id"], "top-films")                   # found by name, reused
         self.assertEqual(colls["top-films"]["items"][:3], ["m14", "m13", "m12"])  # no plays or trending: best-rated fresh first

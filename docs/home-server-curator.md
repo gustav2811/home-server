@@ -20,6 +20,11 @@ Every night at 00:30 the curator programmes the Jellyfin library like a repertor
 
 Household request cards are not held; between 22:00 and 07:00 they arrive silently. The cards from the night run are held until **07:35** (Marvin's quiet hours). They arrive in the curator's own Telegram chat (a separate bot from Marvin). Only you see it; viewers only see Jellyfin.
 
+## Kino's eyes
+Kino reads images. Besides MediUX previews and its own cover drafts, `look <id>`, `look-shelf <shelf>` and `look-home <viewer>` put a picture of what is actually live on its desk (contact sheets from `contact_sheets.py`): a title's poster and billboard slide, a shelf with its cover and members, a viewer's Home. It must `look` after every `art` and report only what it verified. Why: on 10 Dec it applied a MediUX set that held only a backdrop to Chamber of Secrets and told the owner the film had a new matching cover. `preview` now warns about sets without a poster, `art` names what it placed and what it left alone, and a backdrop-only set no longer counts as a cover on the agenda.
+
+The owner can put a poster in place by hand (a `poster.jpg` beside the media; Kino never replaces it), then `sudo curator.py refresh-art <itemId>` makes Jellyfin show it.
+
 ## The feedback loop
 The curator keeps a taste profile in `/var/lib/home-server-curator/curator.db` and gives it to the editor every night:
 - **Revert** on a cover in the programme card restores what was there before and counts against that Mediux creator.
