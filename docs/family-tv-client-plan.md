@@ -1,13 +1,32 @@
 # Family TV client: VIDAA install now, our own TV interface next
 
-Status: 10 December 2026. Part 2 (the `/tv/` launcher, probe and edge route)
-is deployed. The VIDAA install is on 11 December. Parts 3 and 4 are plans.
+Status: 11 December 2026. **The VIDAA install failed: the Hisense's firmware
+refuses third-party apps** (see the outcome below). The family watches upstairs
+on a Mi Box running Wholphin. Part 2 (the `/tv/` launcher) is deployed but unused
+for now. Part 3 (the new home) is live for everyone. Part 4 is on hold until a
+browser-based TV actually needs it.
 Related fix the same evening: the SSO plugin now carries upstream PR #80, so
 "Sign in with Google" completes in the Jellyfin Android app (see
 [jellyfin.md](../ops/home-server/jellyfin.md)).
 Builds on the [family media access plan](family-media-access-plan.md) and the
 [SSO design](family-media-sso-design.md). Curator output it relies on is in
 [the curator doc](home-server-curator.md).
+
+## Outcome on site (11 December 2026)
+
+| TV | Result |
+| --- | --- |
+| **Downstairs Hisense** (VIDAA 9.6, software V0002.09.61C.Q0827) | **No install possible.** vidaa-edge reached the TV fine (laptop DNS for `vidaahub.com`), but the TV refused the app-list write: "client request permission check error, please check appconfig" with the new (filesystem) method, and the legacy `Hisense_installApp` is absent on VIDAA 9. This is a firmware block, not a setup problem. |
+| **Upstairs Sansui + Xiaomi Mi Box** (Android TV) | **Working.** Wholphin from the Play Store, server `tv.klingbiel.org`, Quick Connect approved from a phone. H.264 and HEVC titles both direct-play. |
+
+What else we learned:
+- **Their internet to our server is about 13 Mbit/s** (measured on their Wi-Fi). Most films (under 10 Mbit/s) direct-play. High-bitrate titles (the Bond classics at 17–22 Mbit/s) need Wholphin's max streaming bitrate set to about 8 Mbit/s, so the server converts them down.
+- **The Mi Box can't decode AV1** (13 films), so those start a little slower while the server converts them.
+- **"Sign in with Google" in the Jellyfin Android app works** for a family member after the SSO plugin patch (k0lin/jellyfin-plugin-sso#80), confirmed on the server.
+- **The install kit's laptop needs admin rights.** On a non-admin work Mac, nothing could serve DNS on port 53 (sudo refused; Docker needs its privileged helper; macOS's mDNSResponder holds the port). The kit also started `sudo dnsmasq` in the background, where its password prompt can't be answered; run it in the foreground.
+- **The Jellyfin iOS app can't cast** ("Google Cast unsupported"). Cast from an Android phone with the Play Store app, or Chrome on a computer.
+
+**Next for the downstairs TV:** an Android or Google TV stick (Wholphin, same setup as upstairs), or move the Mi Box down. Don't retry VIDAA hacks on this firmware.
 
 ## Why this exists
 
