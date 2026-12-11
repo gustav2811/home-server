@@ -1101,6 +1101,69 @@ class DeleteRequests(unittest.TestCase):
         self.assertTrue(any("more than 1 delete requests today" in t for t in texts))
 
 
+class StaffPicks(unittest.TestCase):
+    """Kino fills three Home rows with a shelf: guarded, one swap a run, synced to Collection Sections."""
+
+    def setUp(self):
+        reset()
+        c.RUN.unlink(missing_ok=True)
+        self.net = FakeNet()
+        fake_jellyfin(self.net)
+        self.cs = {"Sections": [{"UniqueId": "KinoPickedForYou", "DisplayText": "Picked for You",
+                                 "CollectionName": "Picked for You", "SectionType": "Playlist"}]}
+        self.net.routes[("GET", f"{JF}/Plugins")] = (200, {}, [{"Id": "cs", "Name": "Collection Sections"}])
+        self.net.routes[("GET", f"{JF}/Plugins/cs/Configuration")] = lambda url, body: (200, {}, json.loads(json.dumps(self.cs)))
+
+        def save(url, body):
+            self.cs = json.loads(body) if isinstance(body, (str, bytes)) else body
+            return 204, {}, b""
+        self.net.routes[("POST", f"{JF}/Plugins/cs/Configuration")] = save
+        self.patch = patch.object(c, "http", self.net)
+        self.patch.start()
+        self.fallback = patch.object(c, "STAFF_FALLBACK", ("Middle-earth",))
+        self.fallback.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.fallback.stop()
+        c.RUN.unlink(missing_ok=True)
+
+    def slots(self):
+        return {x["UniqueId"]: x for x in self.cs["Sections"] if x["UniqueId"].startswith("KinoStaffPick")}
+
+    def test_sync_falls_back_to_the_owners_collections_and_keeps_other_rows(self):
+        changed = c.sync_staff_picks(c.db(), c.Jellyfin(JF, "t"))
+        self.assertEqual(changed, ["Staff pick 1: Middle-earth (fallback)"])
+        self.assertEqual(self.slots()["KinoStaffPick1"]["CollectionName"], "Middle-earth")
+        self.assertIn("KinoPickedForYou", [x["UniqueId"] for x in self.cs["Sections"]])  # other rows untouched
+
+    def test_tool_guards_and_one_swap_a_run(self):
+        db = c.db()
+        for slug, jf_id, name in (("class-of-1999", "c" * 32, "Class of 1999"), ("heists", "d" * 32, "Heists With Heart")):
+            db.execute("INSERT INTO shelves(slug, jf_id, name, kind, updated, created) VALUES(?, ?, ?, 'theme', 0, 0)", (slug, jf_id, name))
+        db.commit()
+        self.assertIn("no curator run", curate("staff-pick", "1", "class-of-1999")[1])
+        start_run(staff_picks=1)
+        self.assertIn("slot is 1 to 3", curate("staff-pick", "4", "class-of-1999")[1])
+        self.assertIn("no such shelf", curate("staff-pick", "1", "nope")[1])
+        rc, out = curate("staff-pick", "2", "class-of-1999")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.slots()["KinoStaffPick2"]["DisplayText"], "Class of 1999")
+        self.assertIn("Staff pick 2: Class of 1999", c.active_run()["changes"][-1])
+        self.assertIn("already staff pick 2", curate("staff-pick", "3", "class-of-1999")[1])
+        self.assertIn("limit for this run is used up", curate("staff-pick", "3", "heists")[1])
+        # the shelf is retired: the next sync puts a fallback in its slot
+        db.execute("DELETE FROM shelves WHERE slug='class-of-1999'")
+        db.commit()
+        changed = c.sync_staff_picks(db, c.Jellyfin(JF, "t"))
+        self.assertEqual(changed, ["Staff pick 2: empty (its shelf is gone and no fallback is free)"])  # Middle-earth is in slot 1
+        self.assertNotIn("KinoStaffPick2", self.slots())
+
+    def test_staff_title_drops_the_prefix(self):
+        self.assertEqual(c.staff_title("Staff Picks: Sunday Comfort"), "Sunday Comfort")
+        self.assertEqual(c.staff_title("Heists With Heart"), "Heists With Heart")
+
+
 class TopTen(unittest.TestCase):
     """The "Top Ten" collection: a fixed rule, rebuilt in rank order, never a shelf."""
     NOW = 1_800_000_000.0

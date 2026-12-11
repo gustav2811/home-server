@@ -55,8 +55,10 @@ ROWS = [
     ("BecauseYouWatched", "Portrait", True, (1, 3)),
     ("RecentlyAddedMovies", "Portrait", True, (0, 1)),
     ("RecentlyAddedShows", "Portrait", True, (0, 1)),
-    ("GustavSunday", "Portrait", False, (0, 1)),
-    ("GustavMusicals", "Portrait", False, (0, 1)),
+    # Staff picks: three rows Kino fills with a shelf each (curator.py staff-pick / sync_staff_picks writes them).
+    ("KinoStaffPick1", "Portrait", True, (0, 1)),
+    ("KinoStaffPick2", "Portrait", True, (0, 1)),
+    ("KinoStaffPick3", "Portrait", True, (0, 1)),
     ("GustavHarryPotter", "Portrait", False, (0, 1)),
     ("HiddenGems", "Portrait", True, (0, 1)),
     ("CollectionsSection", "Portrait", False, (0, 1)),
@@ -122,7 +124,8 @@ def set_rows(jf, enabled_globally, restore=False):
             out.append(s)
         for sid, s in existing.items():
             if sid not in {r[0] for r in ROWS}:
-                out.append(dict(s, Enabled=False, OrderIndex=len(out) + 1))
+                # locked off too: a viewer's saved settings would otherwise keep an old row on their Home
+                out.append(dict(s, Enabled=False, AllowUserOverride=False, OrderIndex=len(out) + 1))
         cfg["SectionSettings"] = out
     cfg["Enabled"] = enabled_globally
     cfg["AllowUserOverride"] = True

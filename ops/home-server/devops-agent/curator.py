@@ -5,6 +5,7 @@
   curator.py post              release chat cards held overnight (timer, 07:35)
   curator.py status            what the curator manages, as JSON
   curator.py top-ten           rebuild "Top 10 Films" and "Top 10 Series" now (the nightly run does it first, by rule)
+  curator.py staff-picks       sync the three Staff Picks rows on Home with Kino's choices (also before and after each run)
   curator.py chat              answer what the owner wrote in Kino's chat (home-server-curator-chat.service)
   curator.py requests          post new Seerr requests to the curator's chat, update changed ones
                                (started by Seerr's webhook through seerr_hook.py, plus a 15-minute safety timer)
@@ -74,6 +75,7 @@ DEFAULTS = {
     "idle_days": 120, "min_age_days": 60, "keep_quiet_days": 180,
     "max_collections": 20, "feedback_runs_per_day": 3,
     "owner_edits_per_run": 10, "observations_per_run": 8, "shelf_writes_per_run": 30, "playlists_per_run": 12,
+    "staff_picks_per_run": 1,
     # Kino's chat: messages a day, Request cards a day from chat, and the public Jellyfin URL for "Open in Jellyfin"
     "chat_per_day": 40, "chat_requests_per_day": 5, "jellyfin_public_url": None,
     # Delete requests (a Seerr issue that says "delete"): hours before an auto-approve user's request is carried out,
@@ -865,6 +867,53 @@ def picks_cover(jf: Jellyfin, jf_id: str, viewer: str, items: list[str]) -> bool
     return house_cover(jf, jf_id, "Picked for You", f"Chosen for {viewer} by Kino, from what you watch and love.", items, "forest")
 
 
+# ---------- staff picks: three Home rows Kino fills with a shelf ----------
+# Collection Sections rows KinoStaffPick1-3 (install-home.py places them on Home) each show one collection, chosen
+# by Kino with `staff-pick`: its own shelves or the owner's collections (featured, never edited). Slots are kept
+# by collection id in kv, and synced to the plugin before and after every run, so a renamed shelf keeps its slot
+# and a retired one falls back to the owner's staff picks. The plugin re-registers rows when its config is saved.
+STAFF_SLOTS = ("KinoStaffPick1", "KinoStaffPick2", "KinoStaffPick3")
+STAFF_FALLBACK = ("Staff Picks: Sunday Comfort", "Staff Picks: Big Screen Musicals", "Staff Picks: Winter Movie Night",
+                  "Staff Picks: Food on Film")
+STAFF_FIXED = ("Top 10 Films", "Top 10 Series", "Harry Potter")   # have rows of their own
+
+
+def staff_title(name: str) -> str:
+    return name.split(":", 1)[1].strip() if name.lower().startswith("staff picks:") else name
+
+
+def sync_staff_picks(conn, jf: Jellyfin, now: float | None = None) -> list[str]:
+    """Make the three staff-pick rows show what kv says (falling back where a pick is gone). -> what changed."""
+    colls = {c["Id"]: c["Name"] for c in jf.items(Recursive="true", IncludeItemTypes="BoxSet")}
+    by_name = {v: k for k, v in colls.items()}
+    picks = kv_get(conn, "staff_picks", {}) or {}
+    changed = []
+    for n in range(1, len(STAFF_SLOTS) + 1):
+        entry = picks.get(str(n))
+        if entry and entry.get("jf_id") in colls:
+            continue
+        used = {p.get("jf_id") for k, p in picks.items() if k != str(n)}
+        spare = next((by_name[f] for f in STAFF_FALLBACK if f in by_name and by_name[f] not in used), None)
+        if spare:
+            picks[str(n)] = {"jf_id": spare, "since": now or time.time(), "by": "fallback"}
+            changed.append(f"Staff pick {n}: {colls[spare]} (fallback)")
+        elif picks.pop(str(n), None):
+            changed.append(f"Staff pick {n}: empty (its shelf is gone and no fallback is free)")
+    kv_set(conn, "staff_picks", picks)
+    want = [{"UniqueId": slot, "DisplayText": staff_title(colls[picks[str(n)]["jf_id"]]),
+             "CollectionName": colls[picks[str(n)]["jf_id"]], "SectionType": "Collection"}
+            for n, slot in enumerate(STAFF_SLOTS, 1) if str(n) in picks]
+    cs = next((p["Id"] for p in jf.call("GET", "/Plugins") or [] if p.get("Name") == "Collection Sections"), None)
+    if not cs:
+        raise Refused("the Collection Sections plugin is not installed")
+    cfg = jf.call("GET", f"/Plugins/{cs}/Configuration")
+    current = [x for x in cfg.get("Sections") or [] if x.get("UniqueId") in STAFF_SLOTS]
+    if sorted(current, key=lambda x: x["UniqueId"]) != sorted(want, key=lambda x: x["UniqueId"]):
+        cfg["Sections"] = [x for x in cfg.get("Sections") or [] if x.get("UniqueId") not in STAFF_SLOTS] + want
+        jf.call("POST", f"/Plugins/{cs}/Configuration", body=cfg)
+    return changed
+
+
 def set_playlist(conn, jf: Jellyfin, user_id: str, name: str, items: list[str], now: float, viewer: str = "") -> None:
     row = conn.execute("SELECT * FROM playlists WHERE user_id=?", (user_id,)).fetchone()
     if row:
@@ -1461,7 +1510,8 @@ def seerr_webhook(url: str) -> dict:
 RUN = VAR / "run.json"
 RUN_MAX_AGE = 45 * 60
 CAPS = {"observe": "observations_per_run", "art": "art_per_night", "clear_out": "clear_out_per_day", "requests": "requests_per_day",
-        "owner_edits": "owner_edits_per_run", "shelf_writes": "shelf_writes_per_run", "playlists": "playlists_per_run"}
+        "owner_edits": "owner_edits_per_run", "shelf_writes": "shelf_writes_per_run", "playlists": "playlists_per_run",
+        "staff_picks": "staff_picks_per_run"}
 
 
 def give_to_agent(path: Path) -> None:
@@ -1899,7 +1949,14 @@ class Tools:
         return {"shelves": [{**{k: r[k] for k in ("slug", "name", "kind", "jf_id")}, "cover": self.cover_state(dict(r))}
                             for r in self.conn.execute("SELECT * FROM shelves")],
                 "playlists": [dict(r) for r in self.conn.execute("SELECT user_id, updated FROM playlists")],
+                "staff_picks": self.staff_picks_now(),
                 "this_run": (self.state or {}).get("changes", []), "limits_left": (self.state or {}).get("left")}
+
+    def staff_picks_now(self) -> list[dict]:
+        picks = kv_get(self.conn, "staff_picks", {}) or {}
+        names = {c["Id"]: c["Name"] for c in self.jf.items(Recursive="true", IncludeItemTypes="BoxSet")} if picks else {}
+        return [{"slot": int(k), "name": names.get(p.get("jf_id"), "(gone)"), "since": time.strftime("%Y-%m-%d", time.localtime(p.get("since", 0))),
+                 "by": p.get("by")} for k, p in sorted(picks.items())]
 
     # ----- impact: does the programme get watched? -----
     def played_by_viewer(self) -> dict[str, dict[str, dict]]:
@@ -2542,6 +2599,33 @@ class Tools:
         change(st, f"Retired shelf: {row['name']}")
         return f"OK: retired {row['name']}"
 
+    def t_staff_pick(self, slot: str, shelf: str):
+        """staff-pick <1|2|3> <slug or collection name>: feature a shelf in one of the three Staff Picks rows on Home (yours by slug, or the owner's collection by its exact name; theirs is featured, never edited). One swap a run"""
+        n = need_int(slot, "slot")
+        if n not in range(1, len(STAFF_SLOTS) + 1):
+            raise Refused(f"slot is 1 to {len(STAFF_SLOTS)}")
+        row = self.conn.execute("SELECT jf_id, name FROM shelves WHERE slug=?", (shelf or "",)).fetchone()
+        colls = {c["Id"]: c["Name"] for c in self.jf.items(Recursive="true", IncludeItemTypes="BoxSet")}
+        jf_id = row["jf_id"] if row else next((k for k, v in colls.items() if v == shelf), None)
+        if not jf_id or jf_id not in colls:
+            raise Refused("no such shelf or collection: give one of your shelf slugs, or an owner collection's exact name")
+        name = colls[jf_id]
+        if name in STAFF_FIXED:
+            raise Refused(f"{name} already has its own row on Home")
+        picks = kv_get(self.conn, "staff_picks", {}) or {}
+        other = next((k for k, p in picks.items() if p.get("jf_id") == jf_id and k != str(n)), None)
+        if other:
+            raise Refused(f"{name} is already staff pick {other}")
+        if (picks.get(str(n)) or {}).get("jf_id") == jf_id:
+            return f"OK: {name} is already staff pick {n}"
+        st = self.write("staff_picks", f"make {name} staff pick {n}", "staff_pick")
+        before = colls.get((picks.get(str(n)) or {}).get("jf_id"), "nothing")
+        picks[str(n)] = {"jf_id": jf_id, "since": time.time(), "by": "kino"}
+        kv_set(self.conn, "staff_picks", picks)
+        sync_staff_picks(self.conn, self.jf)
+        change(st, f"Staff pick {n}: {name} (was {before})")
+        return f"OK: staff pick {n} is now {name}"
+
     def edit_collection(self, coll_id: str, add: list[str], drop: list[str], name: str | None = None):
         coll_id = need_id(coll_id, "collection")
         coll = next((c for c in self.t_collections() if c["id"] == coll_id), None)
@@ -2721,7 +2805,7 @@ CHAT_WRITES = {"requests", "suggest", "remember", "rework", "observe"}  # the on
 CHAT_ONLY = {"suggest", "remember", "rework"}
 CHAT_TOOLS = {"suggest", "remember", "rework", "propose-request", "observe", "confirm", "unlearn"}  # the write tools a chat may call
 WRITE_TOOLS = {"suggest", "remember", "rework", "observe", "confirm", "unlearn", "skip", "shelf", "retire", "collection-add", "collection-remove", "rename", "playlist", "art",
-               "propose-clear-out", "propose-request", "taste-notes", "note", "shelf-cover"}
+               "propose-clear-out", "propose-request", "taste-notes", "note", "shelf-cover", "staff-pick"}
 
 
 def done_check() -> dict | None:
@@ -2855,6 +2939,10 @@ def run_locked(dry_run: bool, now: float, agent) -> dict:
             update_top_ten(conn, svc["jf"], svc.get("tmdb"), now)
         except (Refused, URLError, OSError) as exc:
             log("top_ten_failed", error=str(exc)[:200])
+        try:
+            sync_staff_picks(conn, svc["jf"], now)
+        except (Refused, URLError, OSError) as exc:
+            log("staff_picks_failed", error=str(exc)[:200])
     last = kv_get(conn, "last_run", {}) or {}
     words = [r["text"] for r in conn.execute("SELECT text FROM taste WHERE kind='owner_words' AND ts > ? ORDER BY ts",
                                              (last.get("ts", 0),))]
@@ -2895,6 +2983,10 @@ def run_locked(dry_run: bool, now: float, agent) -> dict:
         shutil.rmtree(DESK, ignore_errors=True)
     if dry_run:
         return {"changes": state["changes"], "note": state["note"], "report": report[-3000:]}
+    try:  # Kino may have renamed or retired a featured shelf tonight
+        state["changes"] += sync_staff_picks(conn, svc["jf"], now)
+    except (Refused, URLError, OSError) as exc:
+        log("staff_picks_failed", error=str(exc)[:200])
     art = [dict(r) for r in conn.execute(f"SELECT * FROM artwork WHERE id IN ({','.join('?' * len(state['art_ids']))})", state["art_ids"])] \
         if state["art_ids"] else []
     real = [c for c in state["changes"] if not c.startswith(("Cover:", "Asked about", "Suggested"))]
@@ -2945,6 +3037,11 @@ def main(argv: list[str]) -> int:
                 print(json.dumps(update_top_ten(db(), svc["jf"], svc.get("tmdb"), time.time()), default=str))
             finally:
                 lock.close()
+        elif cmd == "staff-picks":
+            svc = services(config())
+            if not svc.get("jf"):
+                raise Refused("no Jellyfin API key in /etc/home-server-devops/curator/jellyfin.token")
+            print(json.dumps({"changed": sync_staff_picks(db(), svc["jf"]), "picks": kv_get(db(), "staff_picks", {})}, default=str))
         elif cmd == "post":
             print(f"posted {post_held()} held card(s)")
         elif cmd == "status":
