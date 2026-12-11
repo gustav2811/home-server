@@ -18,13 +18,15 @@ browser session required sign-in, so the rendered page was not verified.
 - Two root oneshot systemd services run every five minutes. Each has a closed
   device policy, one read-only device allowlist entry, no network access, and
   only its required capability: `CAP_SYS_ADMIN` for `/dev/nvme0` or
-  `CAP_SYS_RAWIO` for `/dev/sda`. The existing C2 NVMe health probe remains
+  `CAP_SYS_RAWIO` for the WD (read-only on SCSI disks, `block-sd`). The existing C2 NVMe health probe remains
   independent and unchanged.
 - The NVMe probe verifies `/dev/nvme0` is the controller backing `/`. The WD
   probe checks that `/srv/home-storage` is mounted with the expected filesystem
-  UUID and resolves to `/dev/sda`; a changed device or UUID fails closed. The
-  WD service is skipped when the mount is absent. Adjust both the unit's device
-  allowlist and the identity checks deliberately if disk enumeration changes.
+  UUID and follows it to whichever `/dev/sdX` holds it, since a USB reset
+  renames it (it moved from `sda` to `sdb` in November 2026 and SMART went
+  dark until December). A changed UUID or a non-SCSI parent fails closed. The
+  WD service is skipped when the mount is absent. Beszel still labels the WD
+  `/dev/sda`; that name is only the adapter's label for `wd.json`.
 - The WD query uses `smartctl -n standby,3` and does not intentionally wake a
   sleeping drive. Whether this particular USB bridge always honours standby
   without waking has not been independently tested; monitor behavior. Initial
