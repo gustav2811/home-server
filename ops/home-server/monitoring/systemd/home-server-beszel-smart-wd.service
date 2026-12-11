@@ -20,7 +20,9 @@ ProtectControlGroups=true
 ProtectKernelLogs=true
 ReadWritePaths=/var/lib/home-server-monitoring/beszel-smart
 DevicePolicy=closed
-DeviceAllow=/dev/sda r
+# Any SCSI disk, read-only: the WD's name moves when its USB link resets. The
+# collector only opens the disk holding the expected filesystem UUID.
+DeviceAllow=block-sd r
 CapabilityBoundingSet=CAP_SYS_RAWIO
 AmbientCapabilities=CAP_SYS_RAWIO
 LockPersonality=true

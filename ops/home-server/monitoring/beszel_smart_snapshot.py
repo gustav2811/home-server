@@ -31,11 +31,14 @@ def resolve(kind: str) -> str:
     if kind == 'wd':
         uuid = command('/usr/bin/findmnt', '-n', '-o', 'UUID', '-M', WD_MOUNT)
         source = command('/usr/bin/findmnt', '-n', '-o', 'SOURCE', '-M', WD_MOUNT)
-        if uuid != WD_UUID or not re.fullmatch(r'/dev/sda[0-9]+', source):
+        # The WD is a USB drive: a replug can move it from sda to sdb. Follow it by
+        # its filesystem UUID rather than by name, but only onto a plain SCSI disk.
+        if uuid != WD_UUID or not re.fullmatch(r'/dev/sd[a-z]+[0-9]+', source):
             raise ValueError('WD filesystem absent or moved')
-        if command('/usr/bin/lsblk', '-n', '-o', 'PKNAME', source) != 'sda':
+        parent = command('/usr/bin/lsblk', '-n', '-o', 'PKNAME', source)
+        if not re.fullmatch(r'sd[a-z]+', parent) or not source.startswith(f'/dev/{parent}'):
             raise ValueError('WD parent changed')
-        return '/dev/sda'
+        return f'/dev/{parent}'
     raise ValueError('unsupported device')
 
 

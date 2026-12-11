@@ -34,7 +34,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn('CapabilityBoundingSet=CAP_SYS_ADMIN', nvme)
         self.assertNotIn('/dev/sda', nvme)
         self.assertIn('DevicePolicy=closed', wd)
-        self.assertIn('DeviceAllow=/dev/sda r', wd)
+        self.assertIn('DeviceAllow=block-sd r', wd)
+        self.assertNotIn('DeviceAllow=/dev/', wd)
         self.assertIn('CapabilityBoundingSet=CAP_SYS_RAWIO', wd)
         self.assertIn('ConditionPathIsMountPoint=/srv/home-storage', wd)
         self.assertNotIn('CAP_SYS_ADMIN', wd)
@@ -84,7 +85,10 @@ class SnapshotTests(unittest.TestCase):
     def test_wd_must_be_mounted_by_expected_uuid_and_parent(self) -> None:
         with patch.object(probe, 'command', side_effect=[probe.WD_UUID, '/dev/sda1', 'sda']):
             self.assertEqual(probe.resolve('wd'), '/dev/sda')
-        for responses in (['wrong-uuid', '/dev/sda1'], [probe.WD_UUID, '/dev/sdb1'], [probe.WD_UUID, '/dev/sda1', 'sdb']):
+        with patch.object(probe, 'command', side_effect=[probe.WD_UUID, '/dev/sdb1', 'sdb']):
+            self.assertEqual(probe.resolve('wd'), '/dev/sdb')   # replugged USB drive is followed
+        for responses in (['wrong-uuid', '/dev/sda1'], [probe.WD_UUID, '/dev/nvme0n1p2'],
+                          [probe.WD_UUID, '/dev/sda1', 'sdb'], [probe.WD_UUID, '/dev/sda1', 'nvme0n1']):
             with patch.object(probe, 'command', side_effect=responses), self.assertRaises(ValueError):
                 probe.resolve('wd')
 

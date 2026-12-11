@@ -8,7 +8,7 @@ agent_container() {
   docker compose -p home-server-monitoring -f "$project/compose.yaml" --env-file "$envfile" ps -q beszel-agent
 }
 baseline=3b7d544e65911b75b82940593d46a63385f936cf5dcbc9e62b61f9149f293e85
-manifest_hash=9a17f78aa42de3d739f2bbdd16b35567dbeb4ba0b842dfdab07d7c554bab6de9
+manifest_hash=712785fe273df6972a76512f9d1c123f5dfdcb65018cee8c0b3fb91a1bada61f
 test "$(id -u)" = 0
 test "$(sha256sum "$stage/beszel-smart-sha256sums.txt" | cut -d' ' -f1)" = "$manifest_hash"
 (cd "$stage" && sha256sum -c beszel-smart-sha256sums.txt)
