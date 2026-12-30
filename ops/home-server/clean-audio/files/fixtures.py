@@ -56,13 +56,15 @@ class Quiet:
     """An error source with nothing to report."""
 
     def __init__(self):
-        self.now = {"boot": "b", "seq": 1, "counters": {"device errors": 0}}
+        self.now = {"boot": "b", "seq": 1, "counters": {"device errors": 0, "filesystem errors": 0}}
         self.lines: list[str] | None = []
+        self.asked: list[float] = []       # from when on the log was wanted
 
     def snapshot(self, device):
         return {**self.now, "counters": dict(self.now["counters"])}
 
     def log(self, device, since, earlier):
+        self.asked.append(since)
         return self.lines
 
 

@@ -18,6 +18,24 @@ from . import drive as module, tools
 from .drive import Drive, KernelErrors
 from .fixtures import Library, clip, sha
 
+# From the owner's server. A trim that the USB adapter refused, on a drive with nothing wrong:
+TRIM = """\
+kernel: sd 1:0:0:0: [sdb] tag#0 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=0s
+kernel: sd 1:0:0:0: [sdb] tag#0 Sense Key : Illegal Request [current]
+kernel: sd 1:0:0:0: [sdb] tag#0 Add. Sense: Invalid command operation code
+kernel: sd 1:0:0:0: [sdb] tag#0 CDB: Write same(16) 93 08 00 00 00 00 00 01 3f f8 00 02 c8 08 00 00
+kernel: critical target error, dev sdb, sector 81912 op 0x3:(DISCARD) flags 0x800800 phys_seg 1 prio class 2"""
+# and the same drive while it kept dropping off:
+DROP = """\
+kernel: usb 4-1: USB disconnect, device number 3
+kernel: device offline error, dev sdb, sector 77768 op 0x0:(READ) flags 0x803000 phys_seg 1 prio class 2
+kernel: EXT4-fs error (device sdb1): __ext4_find_entry:1615: inode #2: comm python3: reading directory lblock 0
+kernel: Buffer I/O error on dev sdb1, logical block 226000896, lost sync page write
+kernel: usb 4-1: reset SuperSpeed USB device number 5 using xhci_hcd
+kernel: sd 1:0:0:0: [sdb] tag#0 FAILED Result: hostbyte=DID_ERROR driverbyte=DRIVER_OK cmd_age=2s
+kernel: sd 1:0:0:0: [sdb] tag#0 CDB: Write(16) 8a 00 00 00 00 00 00 00 10 08 00 00 06 90 00 00
+kernel: I/O error, dev sdb, sector 4104 op 0x1:(WRITE) flags 0x800 phys_seg 1 prio class 2"""
+
 EXT4_SHUTDOWN, NO_FLUSH = 0x8004587D, 2  # every read and write fails from here on; unsynced data is lost
 
 
@@ -50,13 +68,13 @@ class Checks(Library):
         self.drive().check(None)  # tidying up is allowed on a full drive
 
     def test_errors_since_the_last_good_check(self):
-        self.errors.now["counters"]["device errors"] = 7
+        self.errors.now["counters"]["filesystem errors"] = 7
         self.drive().check()  # the first check sets the starting point
         self.drive().check()
-        self.errors.now["counters"]["device errors"] = 9
-        self.stops("2 new device errors")
+        self.errors.now["counters"]["filesystem errors"] = 9
+        self.stops("2 new filesystem errors")
         self.drive().check()
-        self.errors.now["counters"]["device errors"] = 0
+        self.errors.now["counters"]["filesystem errors"] = 0
         self.stops("reconnected")
         self.errors.now["seq"] = 2
         self.stops("went away and came back")
@@ -64,6 +82,36 @@ class Checks(Library):
         self.drive().check()  # numbers start again after a reboot
         self.errors.lines = ["usb 2-1: USB disconnect, device number 5"]
         self.stops("USB disconnect")
+
+    def test_a_rising_device_count_alone_is_no_trouble(self):
+        """SMART checks raise it all day. Without a log there is nothing better to go by."""
+        self.errors.now["counters"]["device errors"] = 3674
+        self.drive().check()
+        self.errors.now["counters"]["device errors"] = 3684
+        self.drive().check()
+        self.errors.now["counters"]["device errors"] = 2  # but lower means that the drive came back
+        self.stops("reconnected")
+        self.errors.now["counters"]["device errors"], self.errors.lines = 5, None
+        self.stops("3 new device errors")
+
+    def test_the_first_check_looks_back_two_weeks(self):
+        """A drive that dropped off four days ago isn't fine, also when nobody had looked before."""
+        self.errors.lines = DROP.splitlines()
+        self.assertRegex(self.drive().report()[0], "8 kernel messages about trouble since .*I/O error")
+        self.assertEqual(self.errors.asked, [self.time - 14 * 86400])
+        self.stops("8 kernel messages")
+        self.errors.lines, self.errors.asked = [], []
+        self.time += 100
+        self.drive().check()  # after `clear`, only what came later counts
+        self.drive().check()
+        self.assertEqual(self.errors.asked, [self.time - 100, self.time])
+
+    def test_clear_before_there_was_a_stop(self):
+        """The cable was changed before the first run, so the old trouble no longer counts."""
+        self.assertIn("would count", self.drive().clear()[0])
+        self.assertIn("counted the drive as checked", self.drive().clear(dry_run=False)[0])
+        self.drive().check()
+        self.assertEqual(self.errors.asked, [self.time])
 
     def test_an_unreadable_log_stops_only_a_configured_drive(self):
         self.errors.now["counters"], self.errors.lines = {}, None
@@ -111,6 +159,32 @@ class Checks(Library):
             lines = source.log(0, 0, {"name": "sdb1", "disk": "sdb", "usb": "2-1"})  # it came back as another name
         self.assertEqual([lines.index(ln) for ln in lines], [0, 1, 2])
         self.assertTrue("2-1" in lines[0] and "sdb" in lines[1] and "sdb1" in lines[2])
+
+    def trouble_in(self, log: str) -> list[str]:
+        source, done = KernelErrors(), subprocess.CompletedProcess([], 0, log.encode(), b"")
+        with mock.patch.object(source, "snapshot", return_value={"name": "sdb1", "disk": "sdb", "usb": "4-1"}), \
+                mock.patch.object(module.subprocess, "run", return_value=done) as run:
+            lines = source.log(0, 0, {})
+        self.assertNotIn("-k", run.call_args[0][0])  # that would forget everything before the last restart
+        return lines
+
+    def test_a_refused_trim_is_no_trouble(self):
+        self.assertEqual(self.trouble_in(TRIM), [])
+        self.assertEqual(self.trouble_in(TRIM + "\n" + TRIM), [])
+        self.assertEqual(self.trouble_in(DROP), DROP.splitlines()[:6] + DROP.splitlines()[7:])
+        self.assertEqual(self.trouble_in("\n".join([TRIM, DROP, TRIM])), self.trouble_in(DROP))
+
+    def test_only_a_refused_trim_is_let_through(self):
+        for what, a, b, left in (
+                ("another command refused", "CDB: Write same(16) 93", "CDB: Write(16) 8a", 1),
+                ("a trim that failed in the drive", "Sense Key : Illegal Request", "Sense Key : Medium Error", 1),
+                ("a trim that never got an answer", "Sense Key : Illegal Request [current]", "", 1),
+                ("a write that was refused", "op 0x3:(DISCARD)", "op 0x1:(WRITE)", 1),
+                ("a trim lost with the connection", "critical target error", "I/O error", 1),
+                ("the reason belongs to another command", "tag#0 Sense", "tag#7 Sense", 1)):
+            with self.subTest(what):
+                self.assertIn(a, TRIM)
+                self.assertEqual(len(self.trouble_in(TRIM.replace(a, b))), left)
 
     def test_real_counters(self):
         snap = KernelErrors().snapshot(os.stat(self.lib).st_dev)

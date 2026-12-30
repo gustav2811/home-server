@@ -303,8 +303,8 @@ class Checks(Races):
 
         def errors(step):
             if step == "verified":
-                self.errors.now["counters"]["device errors"] = 3
-        with self.assertRaisesRegex(DriveTrouble, "3 new device errors"):
+                self.errors.now["counters"]["filesystem errors"] = 3
+        with self.assertRaisesRegex(DriveTrouble, "3 new filesystem errors"):
             self.swap(source, "stereo.mkv", self.replacer(on_step=errors))
         self.assertEqual((sha(source), self.saved), (sha(clip("stereo.mkv").path), []))
 

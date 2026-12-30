@@ -18,12 +18,35 @@ from typing import Callable, Protocol
 from contract.interfaces import DriveTrouble
 from contract.record import write_json
 
+DEVICE_ERRORS = "device errors"
 BY_UUID = Path("/dev/disk/by-uuid")
 SYS = Path("/sys")
 _TROUBLE = re.compile(r"I/O error|EXT4-fs (error|warning)|aborted journal|offline|USB disconnect|reset \w*-?speed|"
                       r"reset \w+ USB|Synchronize Cache.*failed|FAILED Result|critical \w+ error|Remounting filesystem|"
                       r"device descriptor read|device not accepting|unable to read|lost (async|sync) page write|shut down",
                       re.I)
+
+# Many USB adapters refuse a trim (DISCARD), and Linux tries one again after each reconnect. The kernel logs the refusal
+# almost like a failure, but no data was involved.
+_SCSI = re.compile(r"\[(\w+)\] tag#(\d+) (.*)")
+_REFUSED_TRIM = re.compile(r"critical target error, dev \w+, .*\(DISCARD\)")
+
+
+def _without_refused_trims(lines: list[str]) -> list[str]:
+    """One refusal is several lines: FAILED Result, the drive's reason, the command, and the block layer's summary."""
+    failures: list[tuple[int, list[str]]] = []      # where FAILED Result is, and what was said about that command
+    latest: dict[tuple[str, str], list[str]] = {}
+    for n, line in enumerate(lines):
+        if m := _SCSI.search(line):
+            disk, tag, text = m.groups()
+            if "FAILED Result" in text:
+                latest[disk, tag] = []
+                failures.append((n, latest[disk, tag]))
+            latest.setdefault((disk, tag), []).append(text)
+    refused = {n for n, said in failures
+               if any("Sense Key : Illegal Request" in t for t in said)
+               and any(re.match(r"CDB: (Write same|Unmap)", t, re.I) for t in said)}
+    return [ln for n, ln in enumerate(lines) if n not in refused and not _REFUSED_TRIM.search(ln)]
 
 
 class ErrorSource(Protocol):
@@ -58,7 +81,7 @@ class KernelErrors:
                          seq=number(disk / "diskseq"))
             # The filesystem keeps its own count, which survives a reboot. SCSI counts failed commands.
             for name, path in (("filesystem errors", SYS / f"fs/ext4/{block.name}/errors_count"),
-                               ("device errors", disk / "device/ioerr_cnt")):
+                               (DEVICE_ERRORS, disk / "device/ioerr_cnt")):
                 if (value := number(path)) is not None:
                     found["counters"][name] = value
         return found
@@ -71,14 +94,16 @@ class KernelErrors:
         if not about:
             return None
         try:
-            res = subprocess.run(["journalctl", "-k", "-q", "--no-pager", "-o", "short-iso", f"--since=@{int(since)}"],
+            # Not -k: that leaves out everything before the last restart.
+            res = subprocess.run(["journalctl", "_TRANSPORT=kernel", "-q", "--no-pager", "-o", "short-iso",
+                                  f"--since=@{int(since)}"],
                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             return None
         if res.returncode or res.stderr.strip():  # such as no permission, or no journal
             return None
-        lines = res.stdout.decode(errors="replace").splitlines()
-        return [ln for ln in lines if re.search(about, ln) and _TROUBLE.search(ln)]
+        lines = [ln for ln in res.stdout.decode(errors="replace").splitlines() if re.search(about, ln)]
+        return [ln for ln in _without_refused_trims(lines) if _TROUBLE.search(ln)]
 
 
 class Drive:
@@ -90,6 +115,7 @@ class Drive:
         self.state = Path(config["state_dir"])
         self.uuid, self.device = files["drive_uuid"], files["drive_device"]
         self.min_free = files["min_free_gb"] * 10 ** 9
+        self.first_look = config["schedule"]["drive_quiet_days_before_backlog"] * 86400
         self.errors, self.by_uuid, self.clock = errors or KernelErrors(), by_uuid, clock
         self.notes: list[str] = []
 
@@ -175,18 +201,24 @@ class Drive:
             before = {}
         except ValueError:
             return ["the last drive check can't be read"], snap
+        # The first check has nothing to compare with, so it goes back as far as the drive has to have been quiet.
+        since = before.get("at", snap["at"] - self.first_look)
+        lines = self.errors.log(device, since, before)
         same_boot = before.get("boot") == snap.get("boot")
         if same_boot and before.get("seq") != snap.get("seq"):
             problems.append("the drive went away and came back since the last check")
         for name, count in snap["counters"].items():
             was = before.get("counters", {}).get(name)
             if was is not None and count > was:
-                problems.append(f"{count - was} new {name}")
+                # This one also counts questions that the drive doesn't know, such as those of a SMART check every five
+                # minutes. A real failure is in the log as well.
+                if name != DEVICE_ERRORS or lines is None:
+                    problems.append(f"{count - was} new {name}")
             elif was is not None and count < was and same_boot:
                 problems.append(f"the count of {name} started again: the drive reconnected")
-        lines = self.errors.log(device, before.get("at", snap["at"] - 86400), before)
         if lines:
-            problems.append(f"{len(lines)} new kernel messages, such as: {lines[-1][:200]}")
+            day = time.strftime("%-d %B", time.localtime(since))
+            problems.append(f"{len(lines)} kernel messages about trouble since {day}, the last one: {lines[-1][:200]}")
         if lines is None:
             self.notes.append("the kernel log can't be read, so only error counters were checked")
             if not snap["counters"]:
@@ -226,12 +258,14 @@ class Drive:
         return (problems or ["the drive is fine"]) + [f"note: {n}" for n in self.notes]
 
     def clear(self, dry_run: bool = True) -> list[str]:
-        """After someone has checked the drive. Accepts the current error counts as the new normal, but not a
-        drive that is missing, wrong, read-only or can't be written."""
+        """After someone has checked the drive. Accepts the current error counts and everything in the log so far, but
+        not a drive that is missing, wrong, read-only or can't be written."""
         if problems := self.failing():
             return [f"not cleared: {p}" for p in problems]
         reason = self.stopped()
         if not dry_run:
             write_json(self._baseline, {"at": self.clock(), **self.errors.snapshot(os.stat(self.library).st_dev)})
             self._stop.unlink(missing_ok=True)
-        return [f"{'would clear' if dry_run else 'cleared'}: {reason}" if reason else "there was nothing to clear"]
+        if reason:
+            return [f"{'would clear' if dry_run else 'cleared'}: {reason}"]
+        return [f"{'would count' if dry_run else 'counted'} the drive as checked: only trouble from now on matters"]

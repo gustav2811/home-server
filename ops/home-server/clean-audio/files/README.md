@@ -81,7 +81,10 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
 - **A journal entry that can't be read** is reported by every `recover` and `finish`, and its title is left as it is.
   Its ID is in the message: look at the title, move back what you need from `holding_dir/ID-*`, then
   `discard ID --apply` deletes the entry and those files.
-- **Drive trouble** is remembered in `drive-stop.json`. A full drive counts as trouble too.
+- **Drive trouble** is remembered in `drive-stop.json`. A full drive counts as trouble too. The first check looks two
+  weeks back in the kernel log (`schedule.drive_quiet_days_before_backlog`), later ones as far as the last good check,
+  across restarts. `clear --apply` starts from now. Two things aren't trouble, though Linux counts them as errors: a trim
+  that the USB adapter refuses, and a rise of the SCSI error counter alone, which every SMART check causes.
 
 ## Tests
 
