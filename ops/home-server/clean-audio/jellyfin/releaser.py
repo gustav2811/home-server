@@ -36,6 +36,7 @@ from .library import PathMap, Readiness, videos
 from .viewers import Viewers
 
 FIELDS = "Path,Tags,Settings,Overview,MediaSources"
+LOCK_SECONDS = 60
 
 
 class Releaser:
@@ -84,7 +85,6 @@ class Releaser:
     def reconcile(self, dry_run: bool = True) -> list[str]:
         """What was (or would be) changed. Problems are in `last_problems`, and in the heartbeat file."""
         with self.alone():
-            self.ready.codes = sorted(self.viewers.codes())  # someone's level may have changed while we waited
             return _Pass(self, dry_run).run()
 
     # ---------- for the owner ----------
@@ -113,11 +113,20 @@ class Releaser:
 
     @contextmanager
     def alone(self) -> Iterator[None]:
-        """One at a time: a pass under way must not undo what a command just did."""
+        """One at a time: a pass under way must not undo what a command just did. Raises when it takes too long."""
         folder = self.state / "jellyfin"
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "lock", "w") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
+            give_up = time.monotonic() + LOCK_SECONDS
+            while True:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= give_up:
+                        raise TimeoutError(f"another pass or command is still busy after {LOCK_SECONDS} seconds; "
+                                           "nothing was done") from None
+                    time.sleep(0.1)
             yield
 
 
@@ -134,6 +143,7 @@ class _Pass:
 
     def run(self) -> list[str]:
         try:
+            self.r.ready.codes = sorted(self.r.viewers.codes())  # someone's level may have changed since
             self._import_folders()                 # what an import is about to replace: before anything slow
             self._everything()
         except Exception as exc:                   # whatever it was: we don't know what is still on show
@@ -317,10 +327,10 @@ class _Pass:
         try:
             before = json.loads(path.read_text(encoding="utf-8"))
             since = {str(t): float(when) for t, when in before["since"].items()}
-            told, full = float(before["told"]), float(before["full"])
+            told, full, requests = float(before["told"]), float(before["full"]), int(before.get("requests", 0))
             scanned = max(scanned, float(before["scanned"]))   # a later scan that was cut short changes nothing
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            since, told, full = {}, 0.0, 0.0
+            since, told, full, requests = {}, 0.0, 0.0, 0
         seen = {t: min(since.get(t, self.started), self.started) for t in found}
         passed_over = {t for t, when in seen.items() if when < scanned}
         waiting = found - passed_over
@@ -329,30 +339,37 @@ class _Pass:
         if not self.dry_run:
             with self._housekeeping("asking Jellyfin to scan"):
                 if waiting:
-                    told, full = self._ask_to_scan(waiting, waiting - since.keys(), seen, told, full)
+                    told = self._ask_to_look(waiting, waiting - since.keys(), told)
+            limit = self.r._stale_after
+            overdue = {t for t in waiting if self.started - seen[t] >= limit}
+            if not overdue:
+                requests = 0
+            elif self.started - full >= limit:
+                full, requests = self.started, requests + 1
+                with self._housekeeping("asking Jellyfin to scan the whole library"):
+                    if self._scan_task().get("State") == "Idle":
+                        self.jf.call("POST", "Library/Refresh")
+                    self.changes.append("asked Jellyfin to scan the whole library: it still doesn't list "
+                                        + ", ".join(sorted(overdue)[:5]))
+            if requests >= 2:
+                self.problems.append(f"library scans don't complete: asked {requests} times, and Jellyfin still doesn't "
+                                     "list " + ", ".join(sorted(overdue)[:5]) + "; what's in the same folder stays hidden")
             with self._housekeeping("the list of unscanned files"):
-                now = {"since": seen, "told": told, "full": full, "scanned": scanned}
+                now = {"since": seen, "told": told, "full": full, "requests": requests, "scanned": scanned}
                 if found or since:
                     write_json(path, now)
         return {t for t in waiting if not self.r.ready(t)}
 
-    def _ask_to_scan(self, waiting: set[str], new: set[str], seen: dict, told: float, full: float) -> tuple[float, float]:
+    def _ask_to_look(self, waiting: set[str], new: set[str], told: float) -> float:
         """Ask again while a file is waiting, because the first time can get lost. But not on every pass: each time
         restarts Jellyfin's own delay (60 s by default), so asking every minute could put the scan off for ever.
-        After the import timeout, ask for a scan of the whole library: that settles it for any file."""
+        After the import timeout comes a scan of the whole library, which settles it for any file."""
         delay = float(self.jf.get("System/Configuration").get("LibraryMonitorDelay") or 60)
         if new or self.started - told >= 2 * delay:
             self.jf.call("POST", "Library/Media/Updated", body={
                 "Updates": [{"Path": self.r.paths.path(t), "UpdateType": "Created"} for t in sorted(waiting)]})
-            told = self.started
-        limit = self.r._stale_after
-        if self.started - min(seen[t] for t in waiting) >= limit and self.started - full >= limit \
-                and self._scan_task().get("State") == "Idle":
-            self.jf.call("POST", "Library/Refresh")
-            self.changes.append("asked Jellyfin to scan the whole library: it still doesn't list "
-                                + ", ".join(sorted(waiting)[:5]))
-            full = self.started
-        return told, full
+            return self.started
+        return told
 
     def _stray_tags(self, rows: dict[str, dict]) -> None:
         """The ready tag on a library or a plain folder would show everything below it. Libraries outside
@@ -394,6 +411,8 @@ class _Pass:
         try:
             self.jf.edit(row["Id"], **want)
         except JellyfinError as exc:
+            if exc.status is None:  # no answer: trying the rest would take as long each, with everything still on show
+                raise JellyfinError(f"{name}: {exc}") from None
             self.problems.append(f"{name}: {exc}")
             if exc.status == 404:   # gone since we listed it
                 return True

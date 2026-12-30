@@ -96,6 +96,22 @@ class Viewers(unittest.TestCase):
         s.reconcile()
         self.assertGreater(count(), 0)
 
+    def test_3b_a_level_the_config_no_longer_has(self) -> None:
+        s = self.server
+        s.finish(FILM)
+        s.reconcile()
+        config = s.config()
+        config["jellyfin"]["viewers"] = {s.viewer_id: "gone"}
+        video(s.library / FILM, None)
+        releaser = Releaser(config)
+        releaser.reconcile(dry_run=False)
+        self.assertIn("no level 'gone'", releaser.last_problems[0])
+        self.assertEqual(self.visible(FILM, episode(1)), [False, False])
+        self.assertNotIn("clean-ready", s.by_path()[FILM]["Tags"])
+        s.finish(FILM)
+        s.reconcile()
+        self.assertEqual(self.visible(FILM, episode(1)), [True, True])
+
     def test_4_asking_too_often_puts_the_scan_off(self) -> None:
         """Why a waiting file isn't reported on every pass."""
         s = self.server

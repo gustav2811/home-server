@@ -350,7 +350,7 @@ class ReconcileTest(Case):
         for minutes, updates, scans in ((0, 1, 0), (1, 1, 0), (2, 2, 0), (3, 2, 0), (4.1, 3, 0), (31, 4, 1), (32, 4, 1),
                                         (600, 5, 2)):
             with self.subTest(minutes), self.later(minutes):
-                self.reconcile()
+                self.reconcile(ok=scans < 2)
                 self.assertEqual(self.jf.rows[self.show]["Tags"], [])
                 self.assertEqual((self.jf.asked("Library/Media/Updated"), self.jf.asked("Library/Refresh")), (updates, scans))
         self.ep[3] = self.jf.add("Episode", episode(3), series=self.show)   # a scan at last
@@ -358,6 +358,24 @@ class ReconcileTest(Case):
         with self.later(601):
             self.reconcile()
         self.assertEqual((self.jf.rows[self.show]["Tags"], self.jf.shows(self.ep[3])), ([R], False))
+
+    def test_scans_that_never_complete_are_reported(self) -> None:
+        self.series()
+        self.write(episode(3), None)
+        for minutes, ok, scans in ((0, True, 0), (31, True, 1), (40, True, 1), (62, False, 2), (63, False, 2), (93, False, 3)):
+            with self.subTest(minutes), self.later(minutes):
+                self.jf.scanned(time.time(), "Failed")
+                self.reconcile(ok)
+                self.assertEqual(self.jf.asked("Library/Refresh"), scans)
+        self.assertIn("don't complete", self.releaser_problems()[0])
+        self.jf.scan["State"] = "Running"                   # or one that hangs: no use asking for another
+        with self.later(124):
+            self.reconcile(ok=False)
+        self.assertEqual(self.jf.asked("Library/Refresh"), 3)
+        self.jf.scanned(time.time() + 125 * 60)
+        with self.later(126):
+            self.reconcile()
+        self.assertEqual(self.jf.rows[self.show]["Tags"], [R])
 
     def test_a_file_jellyfin_never_lists(self) -> None:
         """A sample or an extra counts until a complete scan, begun after we first saw it, has passed over it."""
@@ -556,6 +574,29 @@ class ReconcileTest(Case):
                 self.reconcile()
                 self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [True, True])
 
+    def test_the_first_edit_without_an_answer_ends_the_pass(self) -> None:
+        self.series(ready=(1, 2, 3, 4))
+        self.reconcile()
+        for n in (2, 3, 4):
+            self.write(episode(n), None)
+        for method, status, tries in (("POST", None, 1), ("POST", 500, 4)):   # three episodes and the series
+            with self.subTest(status):
+                self.jf.fail = [(method, "Items/", status)]
+                self.jf.log.clear()
+                self.reconcile(ok=False)
+                self.assertEqual(sum(m == "POST" and p.startswith("Items/") for m, p, _ in self.jf.log), tries)
+                self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [False] * 4)
+        self.assertIn("S01E", " ".join(self.releaser_problems()))
+
+    def test_waiting_for_the_lock_ends(self) -> None:
+        self.write(FILM)
+        with self.releaser().alone(), mock.patch("jellyfin.releaser.LOCK_SECONDS", 0.2):
+            with self.assertRaises(TimeoutError):
+                self.releaser().reconcile(dry_run=False)
+            with self.assertRaises(TimeoutError):
+                self.releaser().copy_history("a.avi", "a.mkv", dry_run=False)
+        self.reconcile()
+
     def test_housekeeping_troubles_hide_nothing(self) -> None:
         self.series()
         self.reconcile()
@@ -691,6 +732,77 @@ class ReconcileTest(Case):
         self.reconcile()
         self.assertEqual([self.jf.shows(film, p) for p in "ab"], [True, True])
         releaser.viewers.set("other", "more", dry_run=False)        # nothing new: stays open
+        self.assertTrue(self.jf.shows(film, "b"))
+
+    def person(self) -> Path:
+        return self.tmp / "state/jellyfin/viewers" / f"{'a' * 32}.json"
+
+    def test_a_level_the_config_no_longer_has(self) -> None:
+        """Closed for that person, reported, and the pass does the rest of its work."""
+        old = json.loads(json.dumps(self.jf.people["a" * 32]))
+        self.series()
+        self.config["jellyfin"]["viewers"]["b" * 32] = "launch"
+        launch = self.config["levels"]["launch"]
+        for how in ("set by the command", "from the config"):
+            with self.subTest(how):
+                self.config["levels"]["gone"] = {**launch}
+                if how == "from the config":
+                    self.config["jellyfin"]["viewers"]["a" * 32] = "gone"
+                else:
+                    self.releaser().viewers.set("viewer", "gone", dry_run=False)
+                self.write(episode(2))
+                self.reconcile()
+                self.assertEqual([self.jf.shows(self.ep[2], p) for p in "ab"], [True, True])
+                del self.config["levels"]["gone"]
+                self.write(episode(2), None)
+                self.reconcile(ok=False)
+                self.assertIn("no level 'gone'", self.releaser_problems()[0])
+                self.assertEqual([[self.jf.shows(self.ep[n], p) for n in (1, 2)] for p in "ab"], [[False, False], [True, False]])
+                self.assertEqual(self.releaser().viewers.hide(0, dry_run=False)[1], [])
+                self.assertFalse(self.jf.shows(self.ep[1], "b"))
+                self.releaser().viewers.remove("viewer", dry_run=False)
+                self.assertEqual(self.jf.people["a" * 32], old)
+                self.reconcile()
+                self.person().unlink()
+
+    def test_a_damaged_viewer_file(self) -> None:
+        self.series()
+        self.reconcile()
+        for text in ("", "{", "[]", '{"level": 3}', '{"level": "launch", "before": {}}', '{"level": "launch", "before": 1}',
+                     '{"last": ["launch"]}', "\0", '{"name": "viewer"}'):
+            with self.subTest(text):
+                self.write(episode(2), None)
+                self.person().write_text(text)
+                self.reconcile(ok=False)
+                self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [False, False])
+                self.assertEqual(self.jf.rows[self.ep[2]]["Tags"], [B])         # the pass did its work
+                self.assertEqual(self.person().read_text(), text)               # left for the owner to see
+                self.assertEqual(self.releaser().viewers.hide(0, dry_run=False)[1], [])
+                self.releaser().viewers.remove("viewer", dry_run=False)
+                policy = self.jf.people["a" * 32]["Policy"]
+                self.assertEqual((policy["AllowedTags"], policy["BlockedTags"]), ([], ["spiders"]))
+                self.assertEqual(self.jf.people["a" * 32]["Configuration"]["AudioLanguagePreference"], "")
+                self.reconcile()
+                self.person().write_text(text)
+                self.releaser().viewers.set("viewer", "launch", dry_run=False)  # the other way out
+                self.reconcile()
+                self.assertTrue(self.jf.shows(self.ep[1]))
+
+    def test_a_viewer_taken_out_of_the_config(self) -> None:
+        """Their limits stay, so their level still counts: the files they see must have their track."""
+        self.config["levels"]["more"] = {"code": "qaa", "groups": ["strong"]}
+        old = json.loads(json.dumps(self.jf.people["a" * 32]))
+        self.write(FILM)
+        film = self.jf.add("Movie", FILM)
+        self.config["jellyfin"]["viewers"] = {"a" * 32: "more", "b" * 32: "launch"}
+        self.reconcile()
+        del self.config["jellyfin"]["viewers"]["a" * 32]
+        self.reconcile(ok=False)
+        self.assertIn("viewer is no longer in the config", self.releaser_problems()[0])
+        self.assertEqual([self.jf.shows(film, p) for p in "ab"], [False, False])
+        self.releaser().viewers.remove("viewer", dry_run=False)
+        self.assertEqual(self.jf.people["a" * 32], old)
+        self.reconcile()
         self.assertTrue(self.jf.shows(film, "b"))
 
     def test_the_config_can_still_change_a_level(self) -> None:

@@ -60,6 +60,18 @@ nothing until a pass succeeds. That needs Jellyfin to answer; if it doesn't, the
 housekeeping (a damaged history file, a marker that can't be deleted) is reported in the heartbeat and hides nothing.
 A damaged history file is reported on every pass until someone removes it.
 
+The pass stops at the first edit that Jellyfin doesn't answer, instead of waiting for each. Only one pass or command runs
+at a time; another waits at most a minute, then fails and says so.
+
+These are reported as problems on every pass until someone acts:
+
+- **A viewer whose level isn't in the config any more, or whose file in `STATE/jellyfin/viewers` is damaged.** They see
+  nothing; the others are unaffected. `set` or `remove` solves it. After damage, `remove` gives Jellyfin's default
+  settings, because the earlier ones are lost.
+- **A viewer who was taken out of the config.** That doesn't switch clean audio off: their limits, settings and level
+  stay until `remove`.
+- **Library scans that never complete:** from the second request, half an hour after the first.
+
 ### Before a planned stop
 
 Run `hide --apply` before every update or restart of Jellyfin. It closes access for all viewers. The timer's passes leave

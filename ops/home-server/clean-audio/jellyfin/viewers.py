@@ -15,6 +15,10 @@ from contract.record import write_json
 from .api import Jellyfin, JellyfinError, key
 
 LISTS = ("AllowedTags", "BlockedTags")
+UNKNOWN = "?"   # the level of someone whose file is damaged: never a level of the config, so they see nothing
+DEFAULTS = {**{k: [] for k in LISTS}, "AudioLanguagePreference": "", "SubtitleLanguagePreference": "",
+            "SubtitleMode": "Default", "PlayDefaultAudioTrack": True, "RememberAudioSelections": True,
+            "RememberSubtitleSelections": True}   # Jellyfin's own
 
 
 class Viewers:
@@ -25,25 +29,44 @@ class Viewers:
     # ---------- who ----------
 
     def _saved(self, user_id: str) -> dict:
+        """What the commands and earlier passes stored: `level` if a command set it (None: switched off), else `last`,
+        the level the config gave; and `before`. Empty if there is nothing, {"damaged": why} if it can't be used."""
+        path = self._folder / f"{key(user_id)}.json"
         try:
-            return json.loads((self._folder / f"{key(user_id)}.json").read_text(encoding="utf-8"))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            before = saved.get("before")
+            if not all(isinstance(saved.get(k), (str, type(None))) for k in ("level", "last")) or not (
+                    "level" in saved and saved["level"] is None  # switched off: nothing left to remember
+                    or all(isinstance(before[k], (list, type(None))) for k in LISTS)):
+                raise ValueError("not what was written")
+            return saved
         except FileNotFoundError:
             return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return {"damaged": f"{path} can't be used ({type(exc).__name__}: {exc})"}
 
     def levels(self) -> dict[str, str]:
-        """User id -> level, for everyone who has it on."""
+        """User id -> level, for everyone who has it on. The level may be one that the config doesn't have (any more).
+        Someone who was taken out of the config keeps their last one until `remove`, because their limits stay too."""
         out = {key(u): level for u, level in self.config["jellyfin"]["viewers"].items()}
         for path in self._folder.glob("*.json"):
-            saved = json.loads(path.read_text(encoding="utf-8"))
-            if "level" in saved:
+            saved = self._saved(path.stem)
+            if "damaged" in saved:
+                out[path.stem] = UNKNOWN
+            elif "level" in saved:
                 out[path.stem] = saved["level"]
+            elif path.stem not in out:
+                out[path.stem] = saved.get("last") or UNKNOWN
         return {u: level for u, level in out.items() if level}
 
     def codes(self) -> set[str]:
         """The clean track codes that a title needs before it may be shown. One tag serves every viewer, so with
-        several levels in use a title waits until all of them are inside."""
-        levels = set(self.levels().values()) or {next(iter(self.config["levels"]))}
+        several levels in use a title waits until all of them are inside. Someone with an unknown level sees nothing."""
+        levels = {x for x in self.levels().values() if self._known(x)} or {next(iter(self.config["levels"]))}
         return {self.config["levels"][level]["code"] for level in levels}
+
+    def _known(self, level: Any) -> bool:
+        return isinstance(level, str) and level in self.config["levels"]
 
     def find(self, name: str) -> dict:
         users = [u for u in self.jf.users() if u["Name"].casefold() == name.casefold() or key(u["Id"]) == key(name)]
@@ -96,10 +119,11 @@ class Viewers:
 
     def _before(self, user: dict) -> dict:
         """What this person had. Our own tags are never part of that: putting one back would lock them out."""
-        first = self.config["levels"][next(iter(self.config["levels"]))]
-        saved = self._saved(user["Id"]).get("before") or {
-            **{k: user["Policy"].get(k) for k in LISTS},
-            **{k: user["Configuration"].get(k) for k in self._settings(first["code"])}}
+        stored = self._saved(user["Id"])
+        now = {**user["Policy"], **user["Configuration"]}
+        if "damaged" in stored:  # the settings are ours by now, so they say nothing about earlier
+            now = {**DEFAULTS, **{k: user["Policy"].get(k) for k in LISTS}}
+        saved = stored.get("before") or {k: now.get(k) for k in DEFAULTS}
         return {**saved, **{k: self._clean(saved[k]) for k in LISTS}}
 
     def _remember(self, user: dict, **level: str) -> None:
@@ -124,16 +148,15 @@ class Viewers:
     def remove(self, name: str, dry_run: bool = True) -> list[str]:
         """Everything back to what it was. Only our own tags are taken off a list the owner changed since."""
         user = self.find(name)
-        if self._saved(user["Id"]).get("before") is None:  # never switched on here: Jellyfin's own defaults
-            before = {**{k: [] for k in LISTS}, "AudioLanguagePreference": "", "SubtitleLanguagePreference": "",
-                      "SubtitleMode": "Default", "PlayDefaultAudioTrack": True, "RememberAudioSelections": True,
-                      "RememberSubtitleSelections": True}
-        else:
-            before = self._before(user)
+        saved = self._saved(user["Id"])
+        # Never switched on here, or damaged: Jellyfin's own defaults.
+        before = DEFAULTS if saved.get("before") is None else self._before(user)
         policy = {"AllowedTags": before["AllowedTags"],
                   "BlockedTags": list(dict.fromkeys([*before["BlockedTags"], *self._clean(user["Policy"].get("BlockedTags"))]))}
         settings = {k: v for k, v in before.items() if k not in LISTS}
         done = self._write(user, policy, settings, dry_run)
+        if "damaged" in saved:
+            done.append(f"{user['Name']}: {saved['damaged']}; Jellyfin's default settings instead of the earlier ones")
         if not dry_run:
             write_json(self._folder / f"{key(user['Id'])}.json", {"name": user["Name"], "level": None, "before": None})
         return done or [f"{user['Name']}: nothing to undo"]
@@ -145,6 +168,7 @@ class Viewers:
         opens access again after `hide_everything`, `hide` or `set`, so only a pass that hid all it should calls it."""
         done, problems = [], []
         users = {key(u["Id"]): u for u in self.jf.users()}
+        named = {key(u) for u in self.config["jellyfin"]["viewers"]}
         until = self._closed_until()
         closed = time.time() < until
         if closed:
@@ -154,13 +178,20 @@ class Viewers:
             if user is None:
                 problems.append(f"viewer {user_id} isn't a Jellyfin user any more")
                 continue
-            if level not in self.config["levels"]:
-                problems.append(f"{user['Name']} has an unknown level {level!r}")
+            saved = self._saved(user_id)
+            if not self._known(level):
+                why = saved.get("damaged") or f"the config has no level {level!r}"
+                problems.append(f"{user['Name']} sees nothing: {why}. Use set or remove")
+                done += self._write(user, self._policy(user, closed=True), {}, dry_run)
                 continue
-            if not self._saved(user_id):  # from the config: remember what was there
-                done.append(f"{user['Name']}: switched on from the config")
-                if not dry_run:
-                    self._remember(user)
+            if "level" not in saved:  # from the config: remember what was there, and the level
+                if user_id not in named:
+                    problems.append(f"{user['Name']} is no longer in the config's viewers, but still has the limits and "
+                                    "settings. Use remove to give the old ones back")
+                elif not saved:
+                    done.append(f"{user['Name']}: switched on from the config")
+                if not dry_run and saved.get("last") != level:
+                    self._remember(user, last=level)
             done += self.apply(user, level, dry_run, closed)
         return done, problems
 
@@ -169,12 +200,12 @@ class Viewers:
         hidden, and the way to stop safely. The next good pass undoes it. One person's failure doesn't spare the rest."""
         done, problems = [], []
         users = {key(u["Id"]): u for u in self.jf.users()}
-        for user_id in self.levels():
+        for user_id, level in self.levels().items():
             if (user := users.get(user_id)) is None:
                 continue
             if not dry_run and not self._saved(user_id):
                 try:
-                    self._remember(user)
+                    self._remember(user, last=level)
                 except OSError as exc:  # hiding matters more
                     problems.append(f"{user['Name']}: earlier settings not saved: {exc}")
             try:
