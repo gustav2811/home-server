@@ -21,7 +21,7 @@ from typing import Any, Sequence
 
 from contract.config import WordList, digest
 from contract.interfaces import Judge, JudgeUnavailable
-from contract.record import (EPISODE, INNOCENT, INNOCENT_GROUPS, KEEP, REMOVE, SINCERE, SINCERE_GROUPS, STORY,
+from contract.record import (ASR, EPISODE, INNOCENT, INNOCENT_GROUPS, KEEP, REMOVE, SINCERE, SINCERE_GROUPS, STORY,
                              STORY_GROUPS, Token, Transcript, WordRecord)
 
 from .find import Flag, flag
@@ -68,9 +68,11 @@ Keep each reason under 15 words and don't repeat the flagged word in it."""
 # ---------- asking ----------
 
 def build_request(transcript: Transcript, flags: Sequence[Flag], limit: int, max_extra: int) -> dict:
+    # Where only the recogniser heard a listed word, the judge has to see that, not what the subtitles made of it.
+    by_ear = {i for f in flags if f.source == ASR for i in f.tokens}
     return {
         "kind": transcript.kind, "story_limit": limit, "max_extra_cut_words": max_extra,
-        "dialogue": [{"i": t.i, "text": t.heard if not t.text else t.text, "cue": t.cue} for t in transcript.tokens],
+        "dialogue": [{"i": t.i, "text": (t.i in by_ear and t.heard) or t.text, "cue": t.cue} for t in transcript.tokens],
         "flagged": [{"id": f"w{n}", "category": f.category, "tokens": f.tokens} for n, f in enumerate(flags)],
     }
 

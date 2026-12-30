@@ -26,8 +26,11 @@ VOCABULARY = " ".join(LINES).split()
 LISTED = {"banana", "turnip", "pumpkin", "cucumber"}
 
 
-_clips = tempfile.TemporaryDirectory()
-unittest.addModuleCleanup(_clips.cleanup)
+def setUpModule():
+    global _clips
+    _clips = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(_clips.cleanup)
+    unittest.addModuleCleanup(shared.cache_clear)
 
 
 @functools.lru_cache(maxsize=None)

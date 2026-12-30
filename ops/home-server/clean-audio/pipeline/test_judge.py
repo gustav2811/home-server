@@ -76,6 +76,13 @@ class Decide(unittest.TestCase):
         self.assertGreaterEqual(words[0].cut_end, t.tokens[2].end)
         self.assertEqual(words[1].keep_kind, "story")
 
+    def test_the_judge_sees_what_was_heard(self):
+        t = transcript(["What the apple."])
+        t.tokens[2].heard = "banana"
+        judge = FixedJudge()
+        self.assertEqual(decide(t, WORDS, judge, self.config)[0].source, "asr")
+        self.assertEqual([x["text"] for x in judge.requests[0]["dialogue"]], ["What", "the", "banana"])
+
     def test_nothing_flagged_asks_nothing(self):
         judge = FixedJudge([])
         self.assertEqual(decide(transcript(["Good morning."]), WORDS, judge, self.config), [])
