@@ -149,6 +149,97 @@ class Meanwhile(Races):
         self.held()
 
 
+class Stopped(Exception):
+    pass
+
+
+class DuringTheRewrite(WithTorrents, Races):
+    """The title is replaced while its new file is written, compared or read back."""
+
+    def cut_off(self, film: Path) -> None:
+        temp = self.lib / "incoming"
+        temp.write_bytes(clip(NEWER).path.read_bytes()[:90_000])
+        os.replace(temp, film)
+
+    def at(self, step: str, happen):
+        return lambda now: now == step and happen()
+
+    def rewrite(self, *args, **kw) -> None:
+        """A replaced title shows up as differences or as an error, depending on the moment."""
+        try:
+            result = self.swap(*args, **kw)
+        except Refused as exc:
+            raise Stopped from exc
+        if result.differences:
+            raise Stopped
+
+    def original_is_kept(self, film: Path) -> None:
+        self.assertEqual(self.shas(self.hold), [sha(clip(ORIGINAL).path)])
+        said = self.later()
+        self.assertRegex(said, "another file has taken its place, but .*Kept: ")
+        self.assertEqual(self.shas(self.hold), [sha(clip(ORIGINAL).path)])
+        film.unlink()
+        self.replacer().decide(self.replacer().pending()[0].id, True, dry_run=False)
+        self.assertEqual((sha(film), self.shas(self.hold)), (sha(clip(ORIGINAL).path), []))
+
+    def test_a_cut_off_import(self):
+        for step in ("prepared", "written", "compared", "verified"):
+            with self.subTest(step):
+                film = self.put(ORIGINAL)
+                with self.assertRaises(Stopped):
+                    self.rewrite(film, ORIGINAL, self.replacer(on_step=self.at(step, lambda: self.cut_off(film))))
+                self.assertEqual(self.visible(), ["movies/Film.mkv"])
+                self.original_is_kept(film)
+
+    def test_a_cut_off_import_after_a_kill(self):
+        for step in ("written", "verified"):
+            with self.subTest(step):
+                film = self.put(ORIGINAL)
+                self.killed(film, ORIGINAL, step, lambda: self.cut_off(film))
+                self.replacer().recover(dry_run=False)
+                self.assertEqual(self.visible(), ["movies/Film.mkv"])
+                self.original_is_kept(film)
+
+    def test_the_torrent_goes_as_well(self):
+        """The download was a second copy when the rewrite started. That says nothing about when it ends."""
+        film = self.download(ORIGINAL, "film.mkv", "Film.mkv")
+        self.fake.add(A, ["film.mkv"])
+
+        def happen():
+            (self.down / "film.mkv").unlink()
+            self.fake.torrents.clear()
+            self.cut_off(film)
+        with self.assertRaises(Stopped):
+            self.rewrite(film, ORIGINAL, self.replacer(self.qb, self.at("verified", happen)))
+        self.original_is_kept(film)
+
+    def test_a_good_upgrade(self):
+        """The original goes once the newer file has been read, although nobody had measured it before."""
+        film = self.put(ORIGINAL)
+        with self.assertRaises(Stopped):
+            self.rewrite(film, ORIGINAL, self.replacer(on_step=self.at("written", lambda: self.upgrade(film))))
+        self.newer_wins(film)
+
+    def test_our_link_goes_only_if_the_torrent_has_the_original(self):
+        film = self.download(ORIGINAL, "film.mkv", "Film.mkv")
+        self.fake.add(A, ["film.mkv"])
+        during = []
+        result = self.swap(film, ORIGINAL, self.replacer(self.qb, self.at(
+            "prepared", lambda: during.extend(self.shas(self.hold)))))
+        self.assertEqual((during, result.held, self.shas(self.hold)), ([sha(clip(ORIGINAL).path)], None, []))
+        self.assertEqual(self.replacer(self.qb).pending()[0].torrent, A)
+
+    def test_a_dry_run_leaves_nothing(self):
+        film, held = self.put(ORIGINAL), []
+
+        def happen():
+            held.extend(p for p in self.hold.iterdir() if not p.name.startswith("."))
+            self.cut_off(film)
+        with self.assertRaises(Stopped):
+            self.rewrite(film, ORIGINAL, self.replacer(on_step=self.at("written", happen)), dry_run=True)
+        self.assertEqual((held, list(self.hold.iterdir()), self.replacer().pending()), ([], [], []))
+
+
 class Owner(WithTorrents):
     def swapped(self, on_step=lambda s: None) -> Path:
         film = self.download(ORIGINAL, "film.mkv", "Film.mkv")
@@ -233,8 +324,9 @@ class Owner(WithTorrents):
             with self.assertRaises(Refused):
                 self.swap(film, ORIGINAL, self.replacer(self.qb, on_step))
         film.unlink()
-        copy = next(self.hold.iterdir())
+        copy = next(self.hold.glob("*-displaced-*"))
         self.assertIn(str(copy), self.finish()[0])
+        next(p for p in self.hold.iterdir() if p != copy).unlink()  # with the original there, that would be restored
         job = self.replacer(self.qb).pending()[0]
         self.assertIn(str(copy), self.replacer(self.qb).decide(job.id, True, dry_run=False))
         self.assertEqual((sha(film), list(self.hold.iterdir()), self.replacer(self.qb).pending()),

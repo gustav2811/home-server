@@ -1,12 +1,12 @@
 """Replaces a library file without ever being without a complete copy.
 
-    writing   the new file is being written under a hidden temporary name on the library's drive
+    writing   the original gets a second name in the holding folder. Only then is the new file written, under a
+              hidden temporary name on the library's drive
     verified  compared with the original, read back from the drive
-    linked    the original also has a name in the holding folder, unless a download still shares its storage
     saving    the caller is saving its record of the new file
     recorded  that record is saved; from here a crash is finished, before it is undone
     swapped   the new file has the title's name. hold_hours later it is read once more, and only then does the
-              original go
+              original go. If a download shares the original's storage, our link goes right after the swap
 Each state is written to <state_dir>/jobs/ on the system disk before the step it allows. recover() goes by what is
 really on the drive, and uses the state only where the drive can't tell.
 
@@ -39,7 +39,7 @@ from .downloads import DownloadsError, Gone, NoDownloads
 from .drive import Drive
 from .tools import DRIVE_ERRNOS, ToolFailed, exchange, fingerprint_from_disk, forget, fsync_path, rename_new, run
 
-WRITING, VERIFIED, LINKED, SAVING, RECORDED, SWAPPED = "writing", "verified", "linked", "saving", "recorded", "swapped"
+WRITING, VERIFIED, SAVING, RECORDED, SWAPPED = "writing", "verified", "saving", "recorded", "swapped"
 
 
 SHORTEST = 0.97  # of the original's length; a newer release may lack a logo or a recap
@@ -229,6 +229,8 @@ class SafeReplacer:
             self._save(job)
             try:
                 self._try(job)
+                if not dry_run:
+                    self._link(job)
                 return self._run(job, before, additions, before_rename, codes)
             except BaseException:
                 # Undo only what certainly hasn't happened yet, and only on a drive that is really there.
@@ -336,8 +338,6 @@ class SafeReplacer:
             return ReplaceResult(final, output, None, True)
 
         self.drive.check(None)  # writing a whole film is when a weak drive drops off
-        self._link(job)
-        self.step("linked")
         self._save(job, SAVING)
         self.step("saving")
         before_rename(final, output)
@@ -350,6 +350,7 @@ class SafeReplacer:
             self._undo(job)
             raise Refused(f"{source.name} was replaced or deleted at the last moment, so nothing of ours stays there")
         self._swapped(job)
+        self._share(job)
         return ReplaceResult(final, output, Path(job.held) if job.held else None, False)
 
     def _copy_owner(self, before: os.stat_result, source: Path, temp: Path) -> None:
@@ -371,14 +372,8 @@ class SafeReplacer:
                     pass
 
     def _link(self, job: Job) -> None:
+        """Before anything is written: a bad file may replace the title, or its torrent go, at any time from here."""
         source = Path(job.source)
-        try:
-            job["torrent"] = self.downloads.copy_of(source)
-        except Exception:
-            job["torrent"] = None  # can't tell, so keep our own link; finish_held asks again
-        if job.torrent and os.stat(source).st_nlink > 1:
-            self._save(job, LINKED)
-            return
         name = source.name.encode()[-200:].decode(errors="ignore")
         job["held"] = str(self.holding / f"{job.id}-{name}")
         self._save(job)
@@ -388,7 +383,23 @@ class SafeReplacer:
         fsync_path(self.holding)
         if _inode(job.held) != job.source_ino:
             raise Refused(f"{source.name} was replaced while it was being linked")
-        self._save(job, LINKED)
+        self.step("linked")
+
+    def _share(self, job: Job) -> None:
+        """After the swap a download with the same storage is the second copy, so ours isn't needed."""
+        if not job.held:
+            return
+        try:
+            job["torrent"] = self.downloads.copy_of(Path(job.held))
+        except Exception:
+            return  # can't tell, so keep our own link; finish_held asks again
+        if job.torrent and os.stat(job.held).st_nlink > 1:
+            self._save(job)
+            self._drop_link(job)
+            job["held"] = None
+        else:
+            job["torrent"] = None
+        self._save(job)
 
     def _unchanged(self, job: Job, before: os.stat_result) -> None:
         """Right before the swap, which checks once more what it took away."""
@@ -400,7 +411,7 @@ class SafeReplacer:
             now = None
         if not same or now is None or [now.st_ino, now.st_size, now.st_mtime_ns] != job.source_state:
             raise Refused(f"{source.name} was replaced while it was being processed, so the newer file stays")
-        if job.held and _inode(job.held) != before.st_ino or not job.held and now.st_nlink < 2:
+        if _inode(job.held) != before.st_ino:
             raise Refused(f"the second copy of {source.name} is gone")
 
     def _place(self, job: Job) -> bool:
@@ -527,10 +538,13 @@ class SafeReplacer:
         self.step("swapped")
 
     def _undo(self, job: Job) -> bool:
-        """Back to only the original. False if another file has taken its place, so our link has to stay until
-        finish_held has judged that file, as it does when a title is upgraded after the swap."""
+        """Back to only the original. False if another file, or nothing, has taken its place. That file may be cut
+        off, so our link has to stay until finish_held has read it, as it does when a title is upgraded after the
+        swap."""
         self._end_trial(job)
         self._clear_temp(job, Path(job.temp))
+        if _inode(job.held) not in (None, job.source_ino, _inode(job.source)):  # we linked a newer file, now gone too
+            job.update(displaced=[*(job.displaced or ()), job.held], held=None)
         if job.displaced or job.held and _inode(job.held) is not None and _inode(job.source) != _inode(job.held):
             # Our file is nowhere, and its inode number may be used again.
             job.update(output=_mark(Fingerprint(-1, "")), output_ino=-1)
@@ -609,12 +623,17 @@ class SafeReplacer:
         fsync_path(final.parent)
         self._clear_temp(job, Path(job.temp))
         self._swapped(job)
+        self._share(job)
         return True
 
     @staticmethod
     def _good(path: str | Path, mark: Fingerprint | None) -> bool:
-        """Read in full, from the drive."""
-        return bool(mark) and os.path.exists(path) and fingerprint_from_disk(path) == mark
+        """Read in full, from the drive. The full hash isn't known if the job stopped before the original was read;
+        then the size and the quick fingerprint have to do."""
+        if not mark or not os.path.exists(path):
+            return False
+        found = fingerprint_from_disk(path)
+        return (found.size, found.sampled) == (mark.size, mark.sampled) and mark.sha256 in (None, found.sha256)
 
     # ---------- a day later ----------
 
@@ -727,13 +746,14 @@ class SafeReplacer:
         return f"a newer file has taken its place and reads well; {would}"
 
     def _moved(self, job: Job) -> Path | None:
-        """Renamed inside its folder, such as by Sonarr."""
+        """Renamed inside its folder, such as by Sonarr. An inode number alone may be in use again by another file."""
         if job.output_ino is None:
             return None
+        ours = [job.output_ino, job.output.get("size"), job.output_mtime]
         try:
             with os.scandir(Path(job.final).parent) as entries:
                 return next((Path(e.path) for e in entries
-                             if e.is_file(follow_symlinks=False) and e.inode() == job.output_ino), None)
+                             if e.is_file(follow_symlinks=False) and e.inode() == ours[0] and _state_now(e.path) == ours), None)
         except FileNotFoundError:
             return None
 
@@ -744,7 +764,9 @@ class SafeReplacer:
             info = probe(path)
             if not {"audio", "video"} <= {s["codec_type"] for s in info.streams}:
                 return "it has no picture or no sound"
-            if not job.duration:  # stopped before the original was measured
+            if not job.duration and job.held and os.path.exists(job.held):  # stopped before it was measured
+                job["duration"] = _length(probe(job.held), packets(job.held))
+            if not job.duration:
                 return "the original's length isn't known"
             if (length := _length(info, packets(path))) < job.duration * SHORTEST:
                 return f"it stops after {length:.0f} s, and the original lasted {job.duration:.0f} s"

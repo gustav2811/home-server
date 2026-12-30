@@ -19,7 +19,7 @@ Without `--apply`, nothing in the library changes. A dry `add` or `strip` does w
 the holding folder, and then deletes it. `SafeReplacer` itself refuses a real run without `files.drive_uuid` (or
 `drive_device`) in the config.
 
-`downloads` in the config describes qBittorrent. Without a `url`, every original is linked into the holding folder and
+`downloads` in the config describes qBittorrent. Without a `url`, every original stays in the holding folder for the day and
 no torrent is removed. If another job holds the lock, everything raises `Busy`.
 
 ## What it needs
@@ -39,6 +39,9 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
   goes back. An AVI, and any other library name, is first moved to a hidden name and checked before it's deleted. A
   file that can't go back, because yet another took its name, stays in the holding folder until the title's file has
   been read a day later.
+- **The original has a second name** in the holding folder before anything is written, also when a download shares its
+  storage. If another file replaces the title during the rewrite, that name stays until the file has been read in full.
+  After the swap it goes at once if the torrent still has the original. A dry run makes no such name.
 - **Our own tracks** are known by code, flags and exact name: `Clean`, or `warning.text` with any number in it. After
   a change of `warning.text`, a redo of a very sweary title is refused until its old tracks are stripped with the old text.
 - **Timing.** The clean track's encoder priming is left out, so its first packet plays at time 0 on every player. The
@@ -92,8 +95,10 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
 
 Known gaps:
 
-- Someone who deletes the title in the instant between the last look at it and the original's delete leaves no copy, as
-  a moment later would have.
+- Before the held original is deleted, the title's file is looked at once more: in `_release` after the day-later read,
+  in `_put_back` after the original is back, and in `_undo` when nothing was swapped. Between that look and the delete
+  are microseconds. A title that is deleted, or replaced by a bad file, just then has no other copy left, as if it had
+  happened a moment later.
 - For microseconds, an upgrade that lands during the swap is under a hidden name and ours is under the title's. A
   program that opens the title just then sees our file.
 - Reading a newer file means decoding all of it, which can take an hour or more for a 4K film. A newer file with any
