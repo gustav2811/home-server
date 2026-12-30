@@ -26,7 +26,7 @@ class App:
     """Sonarr or Radarr, with one title in it."""
 
     def __init__(self, name: str, library: Path, shared: Path):
-        self.name, self.library = name, library
+        self.name, self.library, self.key = name, library, None
         self.config = Path(tempfile.mkdtemp(prefix="clean-audio-arr-"))
         owner = os.getuid() or 1000  # these images won't run as root
         self.container = Container(pinned_image(IMAGES, name), {"sonarr": 8989, "radarr": 7878}[name],
@@ -48,10 +48,11 @@ class App:
             raise
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
-        key = re.search("<ApiKey>(.+?)</ApiKey>", (self.config / "config.xml").read_text(encoding="utf-8"))[1]
+        if not self.key:  # read once: the app empties this file for a moment when it writes it again
+            self.key = re.search("<ApiKey>(.+?)</ApiKey>", (self.config / "config.xml").read_text(encoding="utf-8"))[1]
         request = urllib.request.Request(f"{self.container.url}/api/v3/{path}", method=method,
                                          data=None if body is None else json.dumps(body).encode(),
-                                         headers={"X-Api-Key": key, "Content-Type": "application/json"})
+                                         headers={"X-Api-Key": self.key, "Content-Type": "application/json"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as answer:
             return json.load(answer)
 
