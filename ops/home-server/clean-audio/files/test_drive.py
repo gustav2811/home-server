@@ -303,7 +303,7 @@ class RealDrive(Library):
             self.addCleanup(subprocess.run, ["umount", "-l", str(folder)], capture_output=True)
         with self.assertRaisesRegex(Exception, "can't be linked"):
             self.swap(source, "stereo.mkv", self.replacer(on_step=steps.append))
-        self.assertEqual((steps, list(self.hold.iterdir()), self.replacer().drive.stopped()), ([], [], None))
+        self.assertEqual((steps, list(self.hold.iterdir()), self.replacer().drive.stopped()), (["link planned"], [], None))
 
     def test_finds_the_real_error_count(self):
         """ext4 keeps count of its own errors, and ours starts at none."""
