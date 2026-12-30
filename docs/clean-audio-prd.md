@@ -289,18 +289,21 @@ the other 205, the library file is the only copy.
    nothing continues until the drive has been checked. A half-written temporary
    file is thrown away.
 
-**The drive needs fixing before the backlog.** It's a USB disk that takes its
-power from the cable, and the server's log shows two incidents:
+**The drive has to stay quiet before the backlog.** It's a USB disk on the
+laptop's Thunderbolt port, and the server's log shows two incidents:
 
 | Date | What happened |
 | --- | --- |
 | 9 December | One drop, for about a second |
 | 26 December, 00:58 to 01:04 | 25 drops in seven minutes, with failed writes. It was mounted again at 01:07, and the log shows no errors since |
 
-The storage notes already say that more than one drop points at the power or the
-cable. The backlog would rewrite up to 750 GB, probably the heaviest load this
-drive has had. So a powered hub or a new cable, then two weeks without a drop
-**(proposed)**, comes before M2.
+On 27 December Marvin found the disk and its filesystem healthy. The likely cause
+was the Thunderbolt controller saving power, which is now switched off
+(`/etc/udev/rules.d/90-wd-thunderbolt-nopm.rules`). The backlog would rewrite up
+to 750 GB, probably the heaviest load this drive has had. So M2 starts after two
+weeks without a drop **(proposed)**, which is 10 January at the earliest. If it
+does drop again, the next step is a cable with extra power, or the laptop's
+normal USB port.
 
 ### Later: skipping scenes
 
@@ -534,7 +537,7 @@ A title counts as **very sweary** above one removal per minute on average
 | **Before M0** | Deploy the delete-request fix | **Done 30 December.** A report that mentions swearing no longer starts a delete timer |
 | **M0: prove the playback** | One film and one series with hand-made clean tracks, on a test profile. No detection yet | Track selection, subtitles, hiding, next episode, downloads and casting are tested on Wholphin, Android, web and iPhone, a first version of the import script and reconciler survives a new episode, a same-name upgrade and a metadata refresh, `qaa` is tested next to `mis`, and a report can be matched to what the person was watching |
 | **M1: prove the sound** | The five test titles, processed on the server. Includes comparing the three removal methods, choosing codec and bitrate, measuring speed, judging by meaning, the test set, version numbers and saved transcripts. The owner's verdicts also qualify the weekly reviewer | Section 9 targets met, the owner and the second listener are happy with how it sounds, and the Mac question is answered |
-| **M2: backlog** | Starts only once the drive's power or cable is fixed (section 5). The library is processed, by the server or with the Mac's help. The server rewrites the files | Every title is ready, or on the owner's list |
+| **M2: backlog** | Starts only after two weeks without a drive drop (section 5). The library is processed, by the server or with the Mac's help. The server rewrites the files | Every title is ready, or on the owner's list |
 | **M3: new arrivals and switch-on** | Nightly server job, the import script and reconciler, the report loop, the weekly reviewer, failure cards, Kino's shelf changes, monitoring | A week of new titles handled without help, then on for the people who asked |
 | **M4: tuning loop** | Monthly versions, replay preview, Apply or Skip card, rollback | One new version has beaten the old one, been applied, and been rolled back once as a drill |
 | **M5: later** | "All swearing" level, self-service page, setting levels through Kino, scene skipping | Only if someone asks |
