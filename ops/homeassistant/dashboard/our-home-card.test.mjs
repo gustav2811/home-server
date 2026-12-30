@@ -1,0 +1,67 @@
+// Run with: node --test ops/homeassistant/dashboard/
+import assert from "node:assert/strict";
+import test from "node:test";
+import { checkConfig, describe, duration, greeting, wallColour } from "./our-home-card.js";
+
+const config = {
+  living: { entity: "light.a", name: "Floor lamp" }, study: { entity: "light.b", name: "Study lamp" },
+  kitchen: { entity: "switch.k", name: "Kitchen LEDs" },
+  coffee: { entity: "switch.c", name: "The machine", power: "sensor.w", remind_after_hours: 3 },
+  weather: "weather.home", alerts: [{ entity: "binary_sensor.hot", text: "The plug is too hot." }],
+  scenes: [{ name: "Evening", entity: "scene.evening" }, { name: "Gone", entity: "scene.gone" }],
+};
+const now = new Date(2026, 0, 5, 19, 0);
+const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
+function house(changes = {}) {
+  const states = {
+    "light.a": ["on", { brightness: 153 }], "light.b": ["off", { brightness: null }],
+    "switch.k": ["on"], "switch.c": ["on", {}, ago(14)], "sensor.w": ["1200"],
+    "weather.home": ["partlycloudy", { temperature: 18.6 }], "scene.evening": ["unknown"],
+    "person.one": ["home", { friendly_name: "Ann Example", user_id: "u1" }],
+    "person.two": ["home", { friendly_name: "Ben Example", user_id: "u2" }], ...changes,
+  };
+  return { user: { id: "u1", name: "Ann Example" }, states: Object.fromEntries(Object.entries(states).filter(([, v]) => v)
+    .map(([id, [state, attributes = {}, changed = ago(1)]]) => [id, { entity_id: id, state, attributes, last_changed: changed }])) };
+}
+const see = (changes) => describe(house(changes), config, now);
+
+test("an ordinary evening", () => {
+  const v = see();
+  assert.equal(v.title, "Good evening, Ann");
+  assert.equal(v.line, "Ben is home. 19° and partly cloudy.");
+  assert.equal(v.notice, "");
+  assert.deepEqual([v.rooms.living.level, v.rooms.study.level, v.rooms.kitchen.level], [60, 0, 100]);
+  assert.equal(v.coffee.line, "On for 14 min, heating");
+  assert.deepEqual(v.scenes.map((s) => s.name), ["Evening"]);
+});
+test("someone out, and a person with no known place", () => {
+  assert.match(see({ "person.two": ["Office", { friendly_name: "Ben E", user_id: "u2" }] }).line, /^Ben is out\./);
+  assert.equal(see({ "person.two": ["unknown", { friendly_name: "Ben E", user_id: "u2" }] }).line, "19° and partly cloudy.");
+});
+test("unreachable and missing devices are reported, not shown as off", () => {
+  const v = see({ "light.b": ["unavailable"], "switch.c": null });
+  assert.equal(v.rooms.study.dead, true);
+  assert.equal(v.coffee.line, "Not responding");
+  assert.equal(v.notice, "Study lamp and The machine are not responding.");
+});
+test("alerts and the left-on reminder", () => {
+  assert.equal(see({ "binary_sensor.hot": ["on"] }).notice, "The plug is too hot.");
+  assert.equal(see({ "switch.c": ["on", {}, ago(245)] }).notice, "The machine has been on for 4 h 5 min.");
+});
+test("no weather or power reading", () => {
+  const v = see({ "weather.home": ["unavailable"], "sensor.w": ["unavailable"] });
+  assert.equal(v.line, "Ben is home.");
+  assert.equal(v.coffee.line, "On for 14 min");
+  assert.equal(see({ "switch.c": ["on", {}, ago(0)] }).coffee.line, "Just switched on, heating");
+});
+test("a very dim lamp still counts as on", () => {
+  assert.equal(see({ "light.a": ["on", { brightness: 1 }] }).rooms.living.level, 1);
+});
+test("helpers", () => {
+  assert.deepEqual([4, 5, 12, 17].map((h) => greeting(new Date(2026, 0, 1, h))), ["Good evening", "Good morning", "Good afternoon", "Good evening"]);
+  assert.deepEqual([-5, 59, 60, 125].map((m) => duration(m * 60000)), ["0 min", "59 min", "1 h", "2 h 5 min"]);
+  assert.equal(wallColour(0), "rgb(93, 60, 75)");
+  assert.equal(wallColour(100), "rgb(255, 205, 112)");
+  assert.throws(() => checkConfig({ ...config, study: {} }), /study/);
+  assert.equal(checkConfig(config), config);
+});

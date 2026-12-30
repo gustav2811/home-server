@@ -1,0 +1,30 @@
+# Theme for the Tiles tab. Goes in config/themes/. Text sizes and layout stay
+# Home Assistant's own; only documented or widely used variables are set.
+Our home:
+  ha-font-family-body: 'ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif'
+  ha-font-family-heading: 'ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif'
+  ha-card-border-radius: 20px
+  ha-card-border-width: 0px
+  state-light-on-color: "#e09a1f"
+  state-switch-on-color: "#e09a1f"
+  modes:
+    light:
+      primary-color: "#42683e"
+      accent-color: "#b34b3f"
+      app-header-background-color: "#42683e"
+      app-header-text-color: "#fff8ef"
+      lovelace-background: "#f6dbd0"
+      card-background-color: "#ffffff"
+      ha-card-background: "#ffffff"
+      primary-text-color: "#33242a"
+      secondary-text-color: "#6b5058"
+    dark:
+      primary-color: "#9cc48f"
+      accent-color: "#f0a08c"
+      app-header-background-color: "#2f4d2d"
+      app-header-text-color: "#fff8ef"
+      lovelace-background: "#2a1823"
+      card-background-color: "#3b2233"
+      ha-card-background: "#3b2233"
+      primary-text-color: "#ffeee2"
+      secondary-text-color: "#d5b8b6"

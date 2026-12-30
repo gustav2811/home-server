@@ -1,0 +1,75 @@
+# The "Our home" dashboard, for its raw configuration editor. Replace the
+# KITCHEN_LEDS switch with the real one. Add scenes to both tabs once they exist.
+title: Our home
+views:
+  - title: House
+    path: house
+    type: panel
+    theme: Our home
+    cards:
+      - type: custom:our-home-card
+        weather: weather.forecast_home
+        living:
+          entity: light.living_room_floor_lamp
+          name: Floor lamp
+        study:
+          entity: light.study_lamp_1
+          name: Study lamp
+        kitchen:
+          entity: switch.KITCHEN_LEDS
+          name: Kitchen LEDs
+        coffee:
+          entity: switch.lelit_bianca
+          name: Bianca
+          label: Bianca
+          power: sensor.lelit_bianca_current_consumption
+          heating_watts: 800
+          remind_after_hours: 3
+        alerts:
+          - entity: binary_sensor.lelit_bianca_overheated
+            text: The Bianca's plug is too hot.
+          - entity: binary_sensor.lelit_bianca_overloaded
+            text: The Bianca's plug is overloaded.
+        scenes: []
+  - title: Tiles
+    path: tiles
+    type: sections
+    max_columns: 1
+    theme: Our home
+    badges:
+      - type: entity
+        entity: weather.forecast_home
+        state_content: [temperature, state]
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Lights
+          - type: tile
+            entity: light.living_room_floor_lamp
+            name: Floor lamp
+            tap_action: { action: toggle }
+            features:
+              - type: light-brightness
+            grid_options: { columns: full }
+          - type: tile
+            entity: light.study_lamp_1
+            name: Study lamp
+            tap_action: { action: toggle }
+            features:
+              - type: light-brightness
+            grid_options: { columns: full }
+          - type: tile
+            entity: switch.KITCHEN_LEDS
+            name: Kitchen LEDs
+            icon: mdi:led-strip-variant
+            tap_action: { action: toggle }
+            grid_options: { columns: full }
+          - type: heading
+            heading: Coffee
+          - type: tile
+            entity: switch.lelit_bianca
+            name: Bianca
+            state_content: [state, last_changed]
+            tap_action: { action: toggle }
+            grid_options: { columns: full }
