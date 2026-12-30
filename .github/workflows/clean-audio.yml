@@ -36,5 +36,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix python3-venv jq
       - run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -r requirements.txt
       - run: ffmpeg -version | head -1; mkvmerge --version; python3 --version; docker --version
+      # For the tests that sign in to Jellyfin's web client and look at which tracks it picks.
+      - if: matrix.area == 'jellyfin' || matrix.area == 'contract eval'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/web" playwright@1.66.1
+          "$RUNNER_TEMP/web/node_modules/.bin/playwright" install --with-deps chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
       # As root, because the tests with a real file system need a loop device. The speech model tests skip.
-      - run: sudo PYTHON="$RUNNER_TEMP/venv/bin/python" ./run-tests.sh ${{ matrix.area }}
+      - run: >
+          sudo PYTHON="$RUNNER_TEMP/venv/bin/python" NODE_PATH="$RUNNER_TEMP/web/node_modules"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers" ./run-tests.sh ${{ matrix.area }}
