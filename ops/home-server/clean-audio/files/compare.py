@@ -39,6 +39,7 @@ HARMLESS = {
     "chapter UIDs": "mkvmerge renumbers small ones; a tag that points at one would show up as a lost tag",
     "the default flag, AVI only": "an AVI has none; the first track of each kind gets it",
     "HEVC in MKV: a copy of the codec settings in front of the first picture": "mkvmerge adds it; checked byte by byte",
+    "the frame rate and gamma fields of old MKVs": "the standard dropped them, and so does mkvmerge",
     "the bit depth label on DTS sound": "mkvmerge reads it from the stream itself",
     "lacing, content compression, cue and cluster layout, box order": "packaging; the packets are compared unpacked",
     "bit rates in MP4 (btrt, esds)": "ffmpeg measures them again",
@@ -74,6 +75,11 @@ class Packets:
 
     def content(self, n: int) -> bytes:
         return bytes(self.data[n * _PACKET.size:(n + 1) * _PACKET.size][_CONTENT])
+
+    @property
+    def start(self) -> float:
+        """Seconds."""
+        return min((p if p != _NONE else d for p, d, *_ in self if max(p, d) != _NONE), default=0) / 1e6
 
     @property
     def end(self) -> float:
@@ -365,6 +371,11 @@ def _compare_mkv(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
     for x, y in zip(a["attachments"], b["attachments"]):  # their number is compared by the caller
         missing(f"attachment {x.get('file_name')}", {**x, **x.pop("properties", {})}, {**y, **y.pop("properties", {})},
                 {"id"}.__contains__)
+    shown = [boxes.mkv_pictures(p.path) for p in (old, now)]
+    for n, pair in enumerate(zip(kept, b["tracks"])):  # mkvmerge -J leaves some of these out
+        x, y = (s.get(t["properties"].get("number"), {}) for s, t in zip(shown, pair))
+        out += [f"track {n}: picture setting {boxes.PICTURE.get(k, hex(k))} was {v.hex()}, now {y.get(k, b'').hex() or None}"
+                for k, v in x.items() if k not in boxes.OBSOLETE and y.get(k) != v]
     gone = {str(t["properties"].get("uid")) for n, t in enumerate(a["tracks"]) if n in dropped}
     before = Counter({k: v for k, v in mkv_tags(old.path).items() if not any(t[1] in gone for t in k[0])})
     ours = {str(t["properties"].get("uid")) for t in b["tracks"][len(kept):]}
@@ -428,11 +439,18 @@ def _compare_mp4(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
 
 # ---------- the additions ----------
 
-def ours(stream: dict, codes: Sequence[str]) -> bool:
+def our_title(title: str, warning: str) -> bool:
+    """Exactly a name we give: "Clean", or the very-sweary warning with any number in it. A film's own track can
+    also start with "Clean"."""
+    number = re.escape(warning).replace(re.escape("{rate}"), r"\d[\d.,]*")
+    return title == "Clean" or re.fullmatch(number, title) is not None
+
+
+def ours(stream: dict, codes: Sequence[str], warning: str) -> bool:
     """A clean track made by an earlier run: our code, our name, and never a default or forced track."""
     tags, flags = stream.get("tags", {}), stream.get("disposition", {})
     name = tags.get("title") or tags.get("handler_name") or ""
-    return (tags.get("language") in codes and name.startswith("Clean")
+    return (tags.get("language") in codes and our_title(name, warning)
             and not flags.get("default") and not flags.get("forced"))
 
 

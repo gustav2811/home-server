@@ -227,14 +227,14 @@ class RealDrive(Library):
     def test_the_power_goes_at_every_step(self):
         """What wasn't synced is gone after the mount, as when the cable is pulled."""
         self.at_each_step("stereo.mkv", ["prepared", "written", "synced", "compared", "link planned", "link made",
-                                         "linked", "recorded", "renamed"], self.lose_power)
-        self.at_each_step("stereo.avi", ["recorded", "mkv linked", "temp gone", "avi gone"], self.lose_power)
+                                         "linked", "recorded", "exchanged"], self.lose_power)
+        self.at_each_step("stereo.avi", ["recorded", "mkv linked", "temp gone", "moved aside"], self.lose_power)
 
     def test_the_mount_disappears(self):
         """The folder is still there, but it's an empty one on the system disk."""
         def vanish():
             sh("umount", "-l", self.mount)
-        self.at_each_step("stereo.mkv", ["prepared", "written", "compared", "linked", "recorded", "renamed"], vanish)
+        self.at_each_step("stereo.mkv", ["prepared", "written", "compared", "linked", "recorded", "exchanged"], vanish)
         sh("umount", self.mount)
         self.assertEqual(list(self.mount.rglob("*")), [])  # nothing was written into the empty folder
         sh("mount", self.loop, self.mount)
@@ -293,6 +293,17 @@ class RealDrive(Library):
         self.cfg["holding_dir"] = str(self.tmp / "elsewhere")  # another filesystem: a link can't reach it
         with self.assertRaisesRegex(Exception, "library's drive"):
             self.swap(source, "stereo.mkv")
+
+    def test_two_bind_mounts_of_one_drive(self):
+        """They look like one drive, but a link can't go from one to the other. Seen before anything is written."""
+        source, steps = self.put("stereo.mkv"), []
+        self.hold.mkdir()
+        for folder in (self.lib, self.hold):
+            sh("mount", "--bind", folder, folder)
+            self.addCleanup(subprocess.run, ["umount", "-l", str(folder)], capture_output=True)
+        with self.assertRaisesRegex(Exception, "can't be linked"):
+            self.swap(source, "stereo.mkv", self.replacer(on_step=steps.append))
+        self.assertEqual((steps, list(self.hold.iterdir()), self.replacer().drive.stopped()), ([], [], None))
 
     def test_finds_the_real_error_count(self):
         """ext4 keeps count of its own errors, and ours starts at none."""

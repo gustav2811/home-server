@@ -33,11 +33,13 @@ class QBittorrent:
         self.logged_in = False
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "QBittorrent":
-        """{"url": ..., "path_map": {...}, "username": ..., "password_file": ...}"""
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        secret = Path(data["password_file"]).read_text(encoding="utf-8").strip() if data.get("password_file") else ""
-        return cls(data["url"], data.get("path_map", {}), data.get("username", ""), secret)
+    def from_config(cls, config: dict) -> "QBittorrent | NoDownloads":
+        """From config["downloads"]. No url means there is no qBittorrent."""
+        data = config["downloads"]
+        if not data["url"]:
+            return NoDownloads()
+        secret = Path(data["password_file"]).read_text(encoding="utf-8").strip() if data["password_file"] else ""
+        return cls(data["url"], data["path_map"], data["username"] or "", secret)
 
     def _call(self, path: str, post: dict | None = None, retry: bool = True, **query) -> bytes:
         if self.username and not self.logged_in and path != "auth/login":
@@ -77,13 +79,20 @@ class QBittorrent:
                 return Path(ours + path[len(theirs):])
         return Path(path)
 
-    def _files(self, info: dict) -> list[tuple[Path, int]]:
+    def _files(self, info: dict, every: bool = False) -> list[tuple[Path, int]]:
+        """`every`: an entry that can't be placed is an error, not something to skip."""
         root = self._here(info["save_path"])
         out = []
         for f in self._list("torrents/files", hash=info["hash"]):
             path = Path(os.path.normpath(root / f["name"]))
             if path.is_relative_to(root):
+                if every and f.get("priority") == 0 and not path.exists():
+                    continue  # deselected, so it was never downloaded
                 out.append((path, f.get("size", -1)))
+            elif every:
+                raise DownloadsError(f"the torrent lists a file outside its own folder: {f['name'][:100]!r}")
+        if every and not out:
+            raise DownloadsError("qBittorrent lists no files for this torrent")
         return out
 
     def _info(self, torrent: str) -> dict:
@@ -126,10 +135,9 @@ class QBittorrent:
             raise DownloadsError("the torrent hasn't finished seeding")
         self._call("torrents/delete", {"hashes": torrent, "deleteFiles": "true"})
 
-    # ---------- beyond the contract: needed for torrents with several titles ----------
-
     def files_of(self, torrent: str) -> list[Path]:
-        return [path for path, _ in self._files(self._info(torrent))]
+        """Every file, or an error: a torrent may only go once all of it is accounted for."""
+        return [path for path, _ in self._files(self._info(torrent), every=True)]
 
 
 class NoDownloads:
@@ -137,6 +145,9 @@ class NoDownloads:
 
     def copy_of(self, path: Path) -> str | None:
         return None
+
+    def files_of(self, torrent: str) -> list[Path]:
+        raise DownloadsError("no qBittorrent configured")
 
     def finished_seeding(self, torrent: str) -> bool:
         raise DownloadsError("no qBittorrent configured")

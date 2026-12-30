@@ -56,6 +56,25 @@ def run(cmd: Sequence[object], ok: Sequence[int] = (0,)) -> tuple[bytes, str]:
     return out, text
 
 
+def _renameat2(a: str | Path, b: str | Path, flag: int) -> None:
+    call = getattr(_libc, "renameat2", None)
+    if call is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), str(b))
+    if call(-100, os.fsencode(a), -100, os.fsencode(b), flag):  # AT_FDCWD
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(a), None, str(b))
+
+
+def exchange(a: str | Path, b: str | Path) -> None:
+    """Swaps two names in one step, so whatever was at `b` a moment ago is now at `a` and nothing is overwritten."""
+    _renameat2(a, b, 2)
+
+
+def rename_new(a: str | Path, b: str | Path) -> None:
+    """A rename that fails if `b` exists."""
+    _renameat2(a, b, 1)
+
+
 def fsync_path(path: str | Path) -> None:
     """Also for a folder: a rename or link is only durable once its folder is synced."""
     fd = os.open(path, os.O_RDONLY)

@@ -10,8 +10,9 @@ from urllib.parse import parse_qs, urlparse
 
 from contract.record import NOTHING, Fingerprint, Store, TitleRecord
 
-from .downloads import DownloadsError, Gone, QBittorrent
+from .downloads import DownloadsError, Gone, NoDownloads, QBittorrent
 from .fixtures import Library, clip, sha
+from .replacer import _is_sample
 
 DAY = 24 * 3600
 A, B = "a" * 40, "b" * 40
@@ -157,11 +158,11 @@ class Client(WithTorrents):
         self.fake.password = "right"
         with self.assertRaisesRegex(DownloadsError, "refused the login"):
             QBittorrent(self.fake.url, {"/media": str(self.lib)}, "u", "wrong").copy_of(film)
-        secret, settings = self.tmp / "secret", self.tmp / "qb.json"
+        secret = self.tmp / "secret"
         secret.write_text("right\n")
-        settings.write_text(json.dumps({"url": self.fake.url, "path_map": {"/media": str(self.lib)}, "username": "u",
-                                        "password_file": str(secret)}))
-        client = QBittorrent.from_file(settings)
+        self.assertIsInstance(QBittorrent.from_config(self.cfg), NoDownloads)
+        client = QBittorrent.from_config({"downloads": {"url": self.fake.url, "path_map": {"/media": str(self.lib)},
+                                                        "username": "u", "password_file": str(secret)}})
         self.assertEqual(client.copy_of(film), A)
         self.fake.session = "SID=gone"
         self.assertEqual(client.copy_of(film), A)
@@ -235,7 +236,7 @@ class Torrents(WithTorrents):
     def season(self) -> list[Path]:
         episodes = [self.download("stereo.mkv", f"Season/e{n}.mkv", f"E{n}.mkv") for n in (1, 2, 3)]
         (self.down / "Season/info.nfo").write_text("text")
-        shutil.copyfile(clip("stereo.mkv").path, self.down / "Season/sample.mkv")
+        (self.down / "Season/sample.mkv").write_bytes(bytes(1000))
         self.fake.add(B, [f"Season/{n}" for n in ("e1.mkv", "e2.mkv", "e3.mkv", "info.nfo", "sample.mkv")])
         return episodes
 
@@ -262,6 +263,68 @@ class Torrents(WithTorrents):
         episodes[2].unlink()
         self.assertIn("only copy", self.finish()[-1])
         self.assertEqual(self.fake.deleted, [])
+
+    def pack(self, *extra: str) -> tuple[Path, Path]:
+        """Two episodes, both rewritten and checked, in a torrent that has just stopped."""
+        e1, e2 = (self.download("stereo.mkv", f"Season/e{n}.mkv", f"E{n}.mkv") for n in (1, 2))
+        self.fake.add(B, ["Season/e1.mkv", "Season/e2.mkv", *extra], "uploading")
+        self.replace(e1)
+        self.replace(e2)
+        self.finish()
+        self.fake.torrents[B]["state"] = "stoppedUP"
+        return e1, e2
+
+    def stays(self, words: str) -> None:
+        self.assertIn(words, " ".join(self.finish()))
+        self.assertEqual(self.fake.deleted, [])
+
+    def test_a_season_pack_with_an_episode_that_went_missing_or_bad(self):
+        e1, e2 = self.pack()
+        aside = e1.rename(self.root / "aside.mkv")
+        self.stays("E1.mkv isn't in the library any more")
+        (self.lib / "junk").write_bytes(b"junk")
+        os.replace(self.lib / "junk", e1)
+        self.stays("another file has replaced E1.mkv, but it can't be read")
+        data = clip("5.1.mkv").path.read_bytes()
+        (self.lib / "part").write_bytes(data[:len(data) // 2])
+        os.replace(self.lib / "part", e1)
+        self.stays("another file has replaced E1.mkv")
+        os.replace(shutil.copy(clip("5.1.mkv").path, self.lib / "u"), e1)  # a good upgrade is no reason to keep it
+        self.assertIn("is removed", " ".join(self.finish()))
+        self.assertTrue(aside.exists() and e2.exists())
+
+    def test_an_episode_named_sample_is_no_sample(self):
+        for name in ("S01E02 The Free Sample.mkv", "S01E02.The.Free.Sample.mkv", "Sample.mkv"):
+            with self.subTest(name):
+                film = self.download("stereo.mkv", "Season/e1.mkv", "E1.mkv")
+                other = self.down / "Season" / name
+                shutil.copyfile(clip("5.1.mkv").path, other)
+                self.fake.add(B, ["Season/e1.mkv", f"Season/{name}"])
+                self.replace(film)
+                self.stays("only copy")
+                film.unlink()
+                shutil.rmtree(self.state)
+
+    def test_what_a_sample_is(self):
+        for path, size, sample in (("F/film-sample.mkv", 50, True), ("F/Sample/abc.mkv", 50, True), ("F/sample.mkv", 50, True),
+                                   ("F/film-sample.mkv", 500, False), ("F/Sample/abc.mkv", 500, False),
+                                   ("F/The Free Sample.mkv", 50, False), ("Sample Season/e2.mkv", 50, False),
+                                   ("F/Resampled.mkv", 50, False)):
+            self.assertEqual(_is_sample(Path(path), size, 1000), sample, path)
+
+    def test_a_torrent_whose_files_cannot_all_be_listed(self):
+        self.pack()
+        whole = self.fake.torrents[B]["files"]
+        self.fake.torrents[B]["files"] = [*whole, {"name": "../other/e3.mkv", "size": 5}]
+        self.stays("outside its own folder")
+        self.fake.torrents[B]["files"] = [*whole, {"name": "Season/e3.mkv", "size": 5}]
+        self.stays("isn't there")
+        self.fake.torrents[B]["files"] = []
+        self.stays("lists no files")
+        self.fake.torrents[B]["files"] = whole[:1]
+        self.stays("isn't among its files")
+        self.fake.torrents[B]["files"] = [*whole, {"name": "Season/e3.mkv", "size": 5, "priority": 0}]  # deselected
+        self.assertIn("is removed", " ".join(self.finish()))
 
     def test_a_rewrite_that_changed_since_its_check(self):
         film = self.download("stereo.mkv", "film.mkv", "Film.mkv")

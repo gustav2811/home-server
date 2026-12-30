@@ -87,6 +87,11 @@ def lag(path: Path, a: int, b: int) -> int:
     return best - size if best > size // 2 else best
 
 
+class AnyDrive(Drive):
+    """Counts as configured, because a temporary folder has no drive of its own to name in the config."""
+    configured = True
+
+
 class Library(unittest.TestCase):
     """A library, a holding folder and a state folder. `root` may be a mounted drive."""
 
@@ -114,7 +119,7 @@ class Library(unittest.TestCase):
     def replacer(self, downloads=None, on_step=lambda s: None) -> SafeReplacer:
         clock = lambda: self.time  # noqa: E731
         return SafeReplacer(self.cfg, downloads, on_step=on_step, clock=clock,
-                            drive=Drive(self.cfg, errors=self.errors, clock=clock))
+                            drive=AnyDrive(self.cfg, errors=self.errors, clock=clock))
 
     def save(self, path: Path, mark: Fingerprint) -> None:
         self.saved.append((path, mark))

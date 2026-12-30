@@ -1,10 +1,11 @@
-"""python3 -m files [--config FILE] [--downloads FILE] COMMAND ...
+"""python3 -m files [--config FILE] COMMAND ...
 
   add FILE --audio CLEAN.m4a [--srt CLEAN.srt]   put clean tracks into one file, by the safe path (for M0)
   strip FILE                                     take our clean tracks out again
   verify ORIGINAL NEW                            compare two files; changes nothing
   finish                                         after hold_hours: check once more, then let originals go
-  restore ID / discard ID                        decide about an original that finish reports
+  restore ID / discard ID                        decide about an original that finish reports, or about a journal
+                                                 entry that can't be read (discard only)
   recover                                        after a crash: finish or undo what was interrupted
   drive                                          is the drive fine?
   clear                                          after a stop: the drive has been checked, carry on
@@ -18,14 +19,14 @@ import sys
 from pathlib import Path
 
 from contract.config import load_config
-from contract.interfaces import Addition, DriveTrouble
+from contract.interfaces import Addition, Busy, DriveTrouble
 from contract.record import Fingerprint
 
 from .compare import compare, label
 from .downloads import DownloadsError, QBittorrent
 from .drive import Drive
 from .mux import Unsuitable
-from .replacer import Active, Refused, SafeReplacer
+from .replacer import Refused, SafeReplacer
 from .tools import ToolFailed
 
 
@@ -33,7 +34,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m files", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--downloads", type=Path, help="JSON with url, path_map, username and password_file")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def command(name: str, *, changes: bool = True) -> argparse.ArgumentParser:
@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return _run(args)
-    except (Refused, Unsuitable, Active, DownloadsError, ToolFailed, ValueError, OSError) as exc:
+    except (Refused, Unsuitable, Busy, DownloadsError, ToolFailed, ValueError, OSError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     except DriveTrouble as exc:
@@ -89,9 +89,7 @@ def _run(args: argparse.Namespace) -> int:
         lines = drive.clear(dry)
         print("\n".join(lines))
         return 1 if lines[0].startswith("not") else 0
-    if args.apply and not drive.configured:
-        raise Refused("set files.drive_uuid in the config first, so a wrong or missing drive is noticed")
-    replacer = SafeReplacer(config, QBittorrent.from_file(args.downloads) if args.downloads else None, drive=drive)
+    replacer = SafeReplacer(config, QBittorrent.from_config(config), drive=drive)
     if args.command in ("add", "strip"):
         if args.command == "add":
             code = args.code or config["levels"]["launch"]["code"]

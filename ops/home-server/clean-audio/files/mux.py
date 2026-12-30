@@ -14,10 +14,14 @@ from contract.interfaces import Addition
 
 from . import boxes
 from .compare import (AVI, MKV, MP4, Comparison, Packets, Probe, compare_packets, container, cues, identify, label,
-                      packets, probe)
+                      language, packets, probe)
 from .tools import run
 
 CODES = ("mis", "qaa", "qab", "qac", "qad", "qae")
+
+
+# Seconds. One packet of priming may be missing at the start; both encoders pad their last packet.
+START_SLACK, END_SLACK = 0.05, 0.1
 
 
 class Unsuitable(Exception):
@@ -81,8 +85,15 @@ def _mkv(source: Probe, additions, prepared, temp: Path, dropped, work: Path) ->
     out, _ = run(cmd, ok=(0, 1))
     if source.kind == MKV:  # mkvmerge stamps today's date; the original's says when it was made
         date = properties.get("date_utc")
-        run(["mkvpropedit", "-q", temp, "--edit", "info", *(["--set", f"date={date}"] if date else ["--delete", "date"])],
-            ok=(0, 1))
+        edits: list[object] = ["--edit", "info", *(["--set", f"date={date}"] if date else ["--delete", "date"])]
+        was, now = boxes.mkv_pictures(source.path), boxes.mkv_pictures(temp)
+        numbers = [t["properties"].get("number") for t in info["tracks"]]
+        for n, i in enumerate((i for i in range(len(ids)) if i not in dropped), 1):
+            for key, name in boxes.PICTURE.items():  # such as the interlaced flag, which mkvmerge drops
+                value = was.get(numbers[i], {}).get(key)
+                if value and now.get(n, {}).get(key) != value:
+                    edits += ["--edit", f"track:{n}", "--set", f"{name}={int.from_bytes(value, 'big')}"]
+        run(["mkvpropedit", "-q", temp, *edits], ok=(0, 1))
     return out.decode(errors="replace").strip()
 
 
@@ -156,12 +167,22 @@ def _mp4(source: Probe, additions, prepared, temp: Path, dropped, work: Path) ->
     return warnings.strip()
 
 
+def _dialogue(film: Probe) -> list[dict]:
+    """The tracks a clean one can have been made from: English or unlabelled, and no commentary. Another track may
+    end at another time, so it would hide a clean track that is out of time."""
+    sounds = [s for s in film.streams if s["codec_type"] == "audio"]
+    found = [s for s in sounds if language(s.get("tags", {}).get("language")) in ("eng", "en", "und")
+             and not any(s["disposition"].get(k) for k in ("comment", "visual_impaired", "descriptions"))
+             and "comment" not in s.get("tags", {}).get("title", "").lower()]
+    return found or sounds[:1]
+
+
 def check_additions(result: Comparison, additions: Sequence[Addition], prepared: Sequence[Path]) -> list[str]:
     """The new tracks are there, complete, named, in time, and never chosen for anyone who didn't ask."""
     out = []
     if len(result.added) != len(additions):
         return [f"{len(additions)} tracks to add, found {len(result.added)}"]
-    main = next((s for s in result.old.streams if s["codec_type"] == "audio"), None)
+    sounds = [result.old_packets.get(s["index"], Packets()) for s in _dialogue(result.old)]
     for position, a, path in zip(result.added, additions, prepared):
         s = result.new.streams[position]
         where = f"added {label(s, position)}"
@@ -180,10 +201,12 @@ def check_additions(result: Comparison, additions: Sequence[Addition], prepared:
             continue
         given = next(iter(packets(path).values()), Packets())
         out += compare_packets(where, given, result.new_packets.get(s["index"], Packets()), "", "audio")
-        if main:
-            length = result.old_packets.get(main["index"], Packets()).end
-            if abs(given.end - length) > 1:
-                out.append(f"{where}: lasts {given.end:.1f} s, but the original's sound lasts {length:.1f} s")
+        # The pipeline's track starts at time 0 of the file, whatever the original's sound does, and ends with it.
+        if given.start > START_SLACK:
+            out.append(f"{where}: starts at {given.start:.3f} s instead of 0")
+        if sounds and min(abs(given.end - x.end) for x in sounds) > END_SLACK:
+            out.append(f"{where}: ends at {given.end:.3f} s, but the original's sound ends at "
+                       f"{', '.join(f'{x.end:.3f}' for x in sounds)} s")
         n = sum(t["codec_type"] == "audio" for t in result.new.streams[:position])
         _, noise = run(["ffmpeg", "-v", "error", "-i", result.new.path, "-map", f"0:a:{n}", "-f", "null", "-"])
         if noise.strip():

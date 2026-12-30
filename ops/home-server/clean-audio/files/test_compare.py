@@ -96,6 +96,40 @@ class RoundTrip(Tmp):
                 media.run(["mkvpropedit", "-q", bad, *edit])
                 self.assertTrue(any(word in d for d in compare(rich, bad).differences))
 
+    def test_the_interlaced_flag(self):
+        """mkvmerge drops it. It's put back, and its loss would be noticed."""
+        source = self.tmp / "tv.mkv"
+        shutil.copy(clip("laced-stereo.mkv").path, source)
+        media.run(["mkvpropedit", "-q", source, "--edit", "track:v1", "--set", "interlaced=1", "--set", "field-order=1"])
+        out, differences = self.build(source, additions("laced-stereo.mkv"))
+        self.assertEqual((differences, boxes.mkv_pictures(out)[1][0x9A], decodes(out)), ([], b"\1", True))
+        media.run(["mkvpropedit", "-q", out, "--edit", "track:v1", "--delete", "interlaced"])
+        self.assertTrue(any("interlaced" in d for d in compare(source, out).differences))
+
+    def test_a_clean_track_out_of_time(self):
+        """Later or earlier than the film, by less than a second."""
+        for name in ("stereo.mkv", "stereo.mp4"):
+            good = additions(name)[0]
+            for ms in (100, 200, 900):
+                late, early = self.tmp / f"late{ms}.mka", self.tmp / f"early{ms}.m4a"
+                media.run(["mkvmerge", "-q", "-o", late, "--sync", f"0:{ms}", good.path])
+                ff("-ss", str(ms / 1000 + 0.05), "-i", good.path, "-c:a", "aac", early)
+                for path, word in ((late, "starts at"), (early, "ends at")):
+                    with self.subTest(name=name, path=path.name):
+                        found = self.build(clip(name).path, [Addition(path, "audio", "mis", "Clean")])[1]
+                        self.assertTrue(any(word in d for d in found), found)
+
+    def test_a_film_whose_sound_starts_late(self):
+        """The clean track starts at 0 of the file, so it has to hold the silence before the sound."""
+        source = self.tmp / "late.mkv"
+        media.run(["mkvmerge", "-q", "-o", source, "--sync", "1:500", clip("stereo.mkv").path])
+        good = additions("stereo.mkv")[0]
+        self.assertTrue(any("ends at" in d for d in self.build(source, [good])[1]))
+        whole = self.tmp / "whole.m4a"
+        ff("-i", good.path, "-af", "adelay=500:all=1", "-c:a", "aac", whole)
+        out, differences = self.build(source, [Addition(whole, "audio", "mis", "Clean")])
+        self.assertEqual(differences, [])
+
     def test_other_codecs(self):
         many, m4v = self.tmp / "many.mkv", self.tmp / "hevc.m4v"
         ff(*VIDEO, *AUDIO * 5, *[a for n in range(6) for a in ("-map", n)], "-c:v", "libx265", "-preset", "ultrafast",
@@ -217,7 +251,7 @@ class Differences(Tmp):
 
     def test_bad_additions(self):
         source = clip("stereo.mkv").path
-        self.assertTrue(any("lasts" in d for d in self.build(source, self.sound(30))[1]))
+        self.assertTrue(any("ends at" in d for d in self.build(source, self.sound(30))[1]))
         good = self.sound()[0]
         raw = self.tmp / "raw.aac"
         ff("-i", good.path, "-c", "copy", raw)

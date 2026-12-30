@@ -1,5 +1,6 @@
 """Just enough of the MP4 box structure to see what ffprobe hides: which tracks exist, how they refer to each
-other, their enabled flags, and which boxes a remux would drop."""
+other, their enabled flags, and which boxes a remux would drop. Below that, the
+picture settings of an MKV that mkvmerge -J leaves out."""
 from __future__ import annotations
 
 import os
@@ -150,3 +151,57 @@ def set_choice(path: str | Path, track_id: int, enabled: bool, group: int) -> No
         fh.write((track.flags & ~1 | int(enabled)).to_bytes(3, "big"))
         fh.seek(track.tkhd + (46 if track.version else 34))
         fh.write(group.to_bytes(2, "big"))
+
+
+# ---------- the picture settings of an MKV ----------
+
+PICTURE = {0x9A: "interlaced", 0x9D: "field-order", 0x54B3: "aspect-ratio-type"}  # those mkvmerge may drop, by
+# mkvpropedit's names
+OBSOLETE = {0x2383E3, 0x2FB523}  # FrameRate and GammaValue
+_SEGMENT, _TRACKS, _ENTRY, _NUMBER, _VIDEO = 0x18538067, 0x1654AE6B, 0xAE, 0xD7, 0xE0
+
+
+def _element(fh, end: int) -> tuple[int, int, int] | None:
+    """(ID, where its content starts, where it ends)."""
+    def number(keep: bool) -> tuple[int, int]:
+        first = fh.read(1)
+        if not first or not first[0]:
+            raise ValueError("not a readable MKV")
+        more = 8 - first[0].bit_length()
+        raw = int.from_bytes(first + fh.read(more), "big")
+        return raw if keep else raw & ((1 << 7 * (more + 1)) - 1), more + 1
+
+    if fh.tell() >= end:
+        return None
+    ident, _ = number(True)
+    size, length = number(False)
+    start = fh.tell()
+    return ident, start, end if size == (1 << 7 * length) - 1 else start + size  # all ones: size unknown
+
+
+def mkv_pictures(path: str | Path) -> dict[int, dict[int, bytes]]:
+    """Per video track number, every picture setting that isn't zero, by element ID."""
+    def children(start: int, end: int):
+        fh.seek(start)
+        while found := _element(fh, end):
+            yield found
+            fh.seek(found[2])
+
+    out = {}
+    with open(path, "rb") as fh:
+        size = fh.seek(0, 2)
+        segment = next((c for c in children(0, size) if c[0] == _SEGMENT), None)
+        tracks = next((c for c in children(*segment[1:]) if c[0] == _TRACKS), None) if segment else None
+        for entry in [c for c in children(*tracks[1:]) if c[0] == _ENTRY] if tracks else ():
+            parts, number = {}, 0
+            for ident, start, end in list(children(*entry[1:])):
+                fh.seek(start)
+                if ident == _NUMBER:
+                    number = int.from_bytes(fh.read(end - start), "big")
+                elif ident == _VIDEO:
+                    for leaf, a, b in list(children(start, end)):
+                        fh.seek(a)
+                        if value := fh.read(b - a).lstrip(b"\0"):
+                            parts[leaf] = value
+            out[number] = parts
+    return out

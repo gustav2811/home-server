@@ -17,13 +17,13 @@ from contract.record import Fingerprint, write_json
 
 from . import mux, replacer as module
 from .compare import Comparison, compare, probe
-from .drive import Drive
-from .fixtures import _CACHE, Library, additions, clip, decodes, sha
+from .fixtures import _CACHE, AnyDrive, Library, additions, clip, decodes, sha
 from .replacer import SafeReplacer
 
-STEPS = ["prepared", "written", "synced", "compared", "verified", "link planned", "link made", "linked", "saving",
-         "recorded", "renamed", "folder synced", "swapped"]
-AVI_STEPS = [s for s in STEPS if s != "renamed"] + ["mkv linked", "temp gone", "avi gone"]
+BEFORE = ["tried", "prepared", "written", "synced", "compared", "verified", "link planned", "link made", "linked",
+          "saving"]
+STEPS = BEFORE + ["recorded", "exchanged", "exchange done", "swapped"]
+AVI_STEPS = BEFORE + ["recorded", "mkv linked", "temp gone", "moved aside", "removed", "swapped"]
 WORKERS = 4
 
 
@@ -63,25 +63,29 @@ def killing_at(call: int, after: bool):
                     os.kill(os.getpid(), signal.SIGKILL)
         return inner
 
-    with mock.patch.multiple(os, link=wrap(os.link), replace=wrap(os.replace), unlink=wrap(os.unlink), mkdir=wrap(os.mkdir)):
+    with mock.patch.multiple(os, link=wrap(os.link), replace=wrap(os.replace), unlink=wrap(os.unlink),
+                             mkdir=wrap(os.mkdir), rename=wrap(os.rename)), mock.patch.multiple(
+            module, exchange=wrap(module.exchange), rename_new=wrap(module.rename_new)):
         yield
 
 
 class Cases(Library):
     """One case is one little library of its own."""
 
-    def case(self, name: str, folder: str) -> dict:
+    def case(self, name: str, folder: str, seeding: bool = False) -> dict:
+        """Without `seeding`, nothing but the code under test keeps a second copy."""
         root = self.root / folder
         lib, hold, state = root / "household", root / "holding", self.tmp / f"state-{folder}"
         lib.mkdir(parents=True)
         source = lib / f"Film{Path(name).suffix}"
         shutil.copyfile(clip(name).path, source)
-        os.link(source, root / "seeding")  # a hard-linked download, which must never change
+        if seeding:
+            os.link(source, root / "seeding")  # a hard-linked download, which must never change
         cfg = {**self.cfg, "library_root": str(lib), "holding_dir": str(hold), "state_dir": str(state)}
         return {"name": name, "root": root, "lib": lib, "hold": hold, "state": state, "source": source, "cfg": cfg}
 
     def tool(self, case: dict, on_step=lambda s: None, now=1e6) -> SafeReplacer:
-        return SafeReplacer(case["cfg"], on_step=on_step, clock=lambda: now, drive=Drive(case["cfg"], errors=self.errors))
+        return SafeReplacer(case["cfg"], on_step=on_step, clock=lambda: now, drive=AnyDrive(case["cfg"], errors=self.errors))
 
     def replace(self, case: dict, on_step=lambda s: None) -> None:
         def save(path, mark):
@@ -97,9 +101,10 @@ class Cases(Library):
         self.assertTrue(films, f"{when}: no film in the library")
         for film in films:
             self.assertTrue(self.complete(film, case["name"], whole), f"{when}: {film.name} isn't complete")
-        self.assertEqual(sha(case["root"] / "seeding"), whole, f"{when}: the download changed")
+        if (seeding := case["root"] / "seeding").exists():
+            self.assertEqual(sha(seeding), whole, f"{when}: the download changed")
         ours = [p for p in [*films, *case["hold"].glob("[!.]*")] if sha(p) == whole]
-        self.assertTrue(ours, f"{when}: the original is only in the download")
+        self.assertTrue(ours, f"{when}: the original is gone, or only in the download")
 
     seen: dict = {}
 
@@ -146,7 +151,7 @@ class Crash(Cases):
                 self.assertEqual(set(steps), set(whole), "a new step needs a test")
             cases = []
             for step in steps:
-                case = self.case(name, f"{name}-{step}")
+                case = self.case(name, f"{name}-{step}", seeding=name == "stereo.mp4")
 
                 def on_step(at, step=step):
                     if at == step:
@@ -161,17 +166,15 @@ class Crash(Cases):
                     self.checkCopies(case, "after a dry recover")
                     said = self.tool(case).recover(dry_run=False)
                     self.checkSettled(case, "after recover")
-                    if step in ("recorded", "renamed", "mkv linked", "temp gone", "avi gone", "folder synced"):
-                        self.assertIn("finished", said[0])
-                    elif step != "swapped":
-                        self.assertIn("undone", said[0])
+                    if step != "swapped":
+                        self.assertIn("undone" if step in BEFORE else "finished", said[0])
 
     def test_killed_at_random_moments(self):
         """Also in the middle of writing. The muxer must die with the job."""
         additions("5.1.mkv")
         rng, cases = random.Random(5), []
         for n in range(8):
-            case = self.case("5.1.mkv", f"random-{n}")
+            case = self.case("5.1.mkv", f"random-{n}", seeding=n % 2 == 0)
             delay = rng.uniform(0.02, 0.9)
 
             def work(case=case, delay=delay):
@@ -203,8 +206,8 @@ class EveryCall(Cases):
             mux.write(probe(source), additions(name), prepared, good, kind, (), _CACHE)
         return mock.patch.multiple(
             mux, write=lambda *a: shutil.copyfile(good, a[3]) and "", prepare=lambda a, *rest: a.path,
-            check_additions=lambda *a: []), mock.patch.object(
-            module, "compare", lambda *a, **kw: Comparison([], [], None, {}, {}, None))
+            check_additions=lambda *a: []), mock.patch.multiple(
+            module, compare=lambda *a, **kw: Comparison([], [], None, {}, {}, None), _length=lambda *a: 6.0)
 
     def sweep(self, name: str, prefix: str, prepare, work, check) -> int:
         """Kill `work` before and after its 1st, 2nd, ... call until it survives. Returns the number of calls."""
@@ -295,6 +298,7 @@ class EveryCall(Cases):
             whole = sha(clip(case["name"]).path)
             self.assertIn(whole, [sha(p) for p in [*case["lib"].iterdir(), *case["hold"].iterdir()]])
             self.tool(case).drive.clear(dry_run=False)
+            self.tool(case).recover(dry_run=False)
             finish(case)
             self.assertEqual([sha(p) for p in case["lib"].iterdir()], [whole])
 

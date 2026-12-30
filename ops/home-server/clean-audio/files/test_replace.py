@@ -7,12 +7,12 @@ import unittest
 from pathlib import Path
 
 from contract import job
-from contract.interfaces import DriveTrouble, PipelineResult
+from contract.interfaces import Busy, DriveTrouble, PipelineResult
 from contract.record import PROCESSING, READY, Fingerprint, Store, TitleRecord, Transcript
 
 from . import mux, replacer as module
 from .fixtures import Library, additions, clip, lag, sha
-from .replacer import Active, Refused, SafeReplacer
+from .replacer import Refused, SafeReplacer
 
 DAY = 24 * 3600
 
@@ -73,7 +73,7 @@ class Swap(Library):
             if step == "recorded":
                 shutil.copy(clip("stereo.mkv").path, other)
 
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(Refused, "last moment"):
             self.swap(source, "stereo.avi", self.replacer(on_step=late))
         self.replacer().recover(dry_run=False)
         self.assertEqual((sha(source), sha(other)), (sha(clip("stereo.avi").path), sha(clip("stereo.mkv").path)))
@@ -132,6 +132,14 @@ class Swap(Library):
         self.assertEqual((sha(source), self.replacer().pending(), list(self.hold.iterdir()), self.visible()),
                          (sha(clip("stereo.mkv").path), [], [], ["movies/Film.mkv"]))
 
+    def test_a_busy_lock_is_no_failure(self):
+        source, tool = self.put("stereo.mkv"), self.replacer()
+        with tool._lock():
+            for act in (lambda: self.swap(source, "stereo.mkv"), lambda: self.replacer().recover(),
+                        lambda: self.replacer().finish_held()):
+                with self.assertRaises(Busy):
+                    act()
+
     def test_refusals(self):
         source = self.put("stereo.mkv")
         with self.assertRaisesRegex(Refused, "no longer the file"):
@@ -147,7 +155,7 @@ class Swap(Library):
             with self.subTest(bad), self.assertRaises(Refused):
                 SafeReplacer({**self.cfg, "holding_dir": bad})
         first = self.replacer()
-        with first._lock(), self.assertRaises(Active):
+        with first._lock(), self.assertRaises(Busy):
             self.replacer().finish_held()
         media_with_mis = self.lib / "movies" / "Mis.mkv"
         subprocess.run(["mkvmerge", "-q", "-o", media_with_mis, "--language", "1:mis", source], check=True)
