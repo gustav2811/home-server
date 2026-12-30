@@ -130,10 +130,15 @@ class Metadata(unittest.TestCase):
         sad = s.jf.call("POST", "Collections", {"Name": "Sad shelf", "IsLocked": True, "Ids": items[plain]["Id"]})["Id"]
         s.reconcile()
         self.assertEqual(s.seen(s.jf.item(shelf)), set())       # nobody tagged it: that is for Kino to do
-        for box in (shelf, sad):
-            s.jf.edit(box, Tags=["clean-ready"])
-        s.reconcile()
-        self.assertIn("all items", s.seen(s.jf.item(shelf)))
+        # Jellyfin goes on working on a new collection for a moment, and once on GitHub the tag was gone after that. So
+        # try again, as Kino does at its next run. If we took it off for good, this never succeeds.
+        tries: list = []
+        while "all items" not in s.seen(s.jf.item(shelf)):
+            self.assertLess(len(tries), 5, tries)
+            time.sleep(len(tries))
+            for box in (shelf, sad):
+                s.jf.edit(box, Tags=["clean-ready"])
+            tries.append((s.reconcile(), s.jf.item(shelf)["Tags"]))
         inside = s.viewer.get("Items", ParentId=shelf, UserId=s.viewer_id)["Items"]
         self.assertEqual([key(i["Id"]) for i in inside], [key(items[FILM]["Id"])])
         self.assertEqual(s.seen(items[plain]), set())           # the shelf's tag doesn't reach what is on it
