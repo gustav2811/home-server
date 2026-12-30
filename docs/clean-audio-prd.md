@@ -33,6 +33,7 @@ audio menu for anyone who goes looking, and no detection catches every word.
 | Key story moments | A strong word may stay when the scene is about it: at most 2 per film and 1 per episode, never blasphemy (section 3) |
 | When unsure | Remove it. A word getting through is worse than losing an innocent one |
 | Subtitles | The word is dropped quietly, with no dash or asterisks |
+| Subtitles in other languages | Left out for good when a title gets its clean track. English stays, forced and hearing-impaired ones too (decided 30 December 2026) |
 | Titles not ready | Hidden from these viewers until ready |
 | Very sweary titles | Cleaned and shown, with a warning in the description |
 | Turning it on | They ask the owner, who sets it once per person |
@@ -124,8 +125,9 @@ people who asked need to know about it and agree (section 11).
 
 ### Everyone else
 
-Nothing changes, except a second entry in the audio and subtitle menus, and the
-warning line on very sweary titles. Jellyfin has one description per title, so
+Little changes. On a title with a clean track, the audio and subtitle menus have
+a second entry, and subtitles in other languages are gone. Very sweary titles
+show a warning line. Jellyfin has one description per title, so
 everyone sees that line. Wording **(proposed)**: "Clean version: heavily edited,
 about 3 gaps a minute." The same words go in the clean track's name, inside the
 file, because a metadata refresh can overwrite the description. The reconciler
@@ -149,7 +151,7 @@ New or changed video file
   2. Judge    Claude reads the dialogue → keep or remove, and the best cut
   3. Remove   separate voice from background around each cut, drop the voice
   4. Check    a different recogniser listens to the clean track; anything heard → step 3
-  5. Add      write a separate new file: everything in the original + clean audio and subtitles
+  5. Add      write a separate new file: the original, minus subtitles in other languages, + clean audio and subtitles
   6. Verify   read it back from disk, compare every stream → rename into place
   7. Release  mark the title ready → it appears for these viewers
 ```
@@ -277,7 +279,8 @@ the other 205, the library file is the only copy.
    file shares its storage with a seeding copy, both would be corrupted.
 2. **Compare everything.** Video, every audio track, every subtitle, chapters,
    attachments such as fonts, track names, languages, and default and forced
-   flags. The only allowed difference is the added clean audio and subtitles.
+   flags. Only two differences are allowed: the added clean audio and subtitles,
+   and the subtitles in other languages that were left out.
 3. **Read it back from the disk,** not from memory, before the rename.
 4. **Keep the old file for at least 24 hours.** If there's no copy in the
    downloads folder, the job first links the original into a holding folder
@@ -396,7 +399,8 @@ review anything that gets write access to the library.
 | Songs with swearing in the lyrics | Treated as speech, best effort. The singing drops out for that word **(proposed)** |
 | Swearing visible on screen, or lip-readable | Out of scope |
 | Downloads and casting | These may use the original track. Tested in M0; if so, it's a known limit we tell them about |
-| Only image subtitles (21 titles) or none (2 titles) | Clean subtitles are made from the speech recognition transcript, so every title with something removed has them. They may contain mistakes. The original subtitles stay in the menu, as on every title, and show the uncensored text if someone picks them |
+| Only image subtitles (21 titles) or none (2 titles) | Clean subtitles are made from the speech recognition transcript, so every title with something removed has them. They may contain mistakes. The original English subtitles stay in the menu, as on every title, and show the uncensored text if someone picks them |
+| Subtitles in other languages | Streaming services put every language in one file: 73 of the 233 MKVs have 20 or more. They go when the file is rewritten anyway, never before, because an extra rewrite would store a seeding title twice. Titles with nothing to remove keep theirs. So does a title without English subtitles, and a track whose language isn't known stays. After the first day they can only come back with a new download |
 | Subtitles burned into the picture | Can't be cleaned. The title stays hidden until the owner releases it **(proposed)** |
 | A report says "please remove the swearing" | Must never delete the title. Until 30 December, a report of type **Other** containing "remove" or "delete" could delete it after 24 hours. Now only a message that says nothing else, such as "please delete this", runs on a timer. Anything longer waits for the owner. **Fixed and deployed on 30 December** |
 
@@ -525,7 +529,7 @@ loud action film, a sitcom, an older mono or stereo film, and a series episode.
 | Playback | The clean track selects itself on every client; direct play on Wholphin and Android wherever the original direct-plays |
 | Unready titles visible to these viewers | None in home rows, search, shelves, Next Up or autoplay, including after a same-name upgrade, a new episode and a full metadata refresh |
 | New titles ready | At least 8 hours of sound a night, about a ten-episode season. Anything within that is ready the next morning, requested titles first. The rest follows on later nights |
-| Everything in the original file | Unchanged after the rewrite: every stream, chapter, attachment and flag |
+| Everything in the original file | Unchanged after the rewrite: every stream, chapter, attachment and flag, except the subtitles in other languages |
 
 A title counts as **very sweary** above one removal per minute on average
 **(proposed)**, to be tuned during the test.
