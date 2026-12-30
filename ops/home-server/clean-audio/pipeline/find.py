@@ -13,10 +13,11 @@ from typing import Sequence
 from contract.config import normalise
 from contract.record import ASR, BOTH, SUBTITLE, Cue, Token
 
-from .subtitles import spoken
+from .subtitles import listed_words, spoken
 from .words import Matcher
 
 BLOCK = 150                         # subtitle words aligned at a time; difflib on a whole film takes minutes
+LONGEST_WORD = 3.0                  # whisper sometimes stretches one word over a long silence before it
 SLACK = 1.5                         # how far a word may be from its cue
 
 # Common English words. Speech with hardly any of them isn't English, or wasn't understood.
@@ -48,10 +49,10 @@ def _spread(words: Sequence[str], start: float, end: float) -> list[tuple[float,
     return out
 
 
-def _script(cues: Sequence[Cue]) -> list[_Sub]:
+def _script(cues: Sequence[Cue], matcher: Matcher | None) -> list[_Sub]:
     out = []
     for cue in cues:
-        words = spoken(cue.text)
+        words = listed_words(cue.text, matcher) if matcher else spoken(cue.text)
         out += [_Sub(w, normalise(w), cue.i, a, b) for w, (a, b) in zip(words, _spread(words, cue.start, cue.end))]
     return out
 
@@ -87,10 +88,13 @@ def _cuts(subs: Sequence[_Sub]) -> list[int]:
     return out + [len(subs)]
 
 
-def merge(cues: Sequence[Cue], heard: Sequence[Token]) -> tuple[list[Token], dict]:
+def merge(cues: Sequence[Cue], heard: Sequence[Token], matcher: Matcher | None = None
+          ) -> tuple[list[Token], dict]:
     """One token list. Subtitle words carry the recogniser's times where it heard them; words it heard and the
-    subtitles leave out are added; `heard` notes where the two differ. Also returns how well they agree."""
-    subs, norms = _script(cues), [normalise(t.text) for t in heard]
+    subtitles leave out are added; `heard` notes where the two differ. Also returns how well they agree. With a
+    `matcher`, a cue with a listed word in brackets or in a name label counts as spoken from end to end."""
+    heard = [replace(t, start=max(t.start, t.end - LONGEST_WORD)) for t in heard]
+    subs, norms = _script(cues, matcher), [normalise(t.text) for t in heard]
     out: list[Token] = []
     matched, offsets, offset, first = 0, [], 0.0, 0
     bounds = _cuts(subs) if subs else []
@@ -112,6 +116,18 @@ def merge(cues: Sequence[Cue], heard: Sequence[Token]) -> tuple[list[Token], dic
         t.start, t.end = round(t.start, 3), round(max(t.end, t.start + 0.01), 3)
     share = matched / max(1, min(len(subs), len(heard)))
     return out, {"subtitle_words": len(subs), "heard_words": len(heard), "agree": round(share, 3), "offsets": offsets}
+
+
+def heard_in(tokens: Sequence[Token]) -> list[Token]:
+    """What the recogniser heard, from a merged transcript, so that new subtitles don't need new listening."""
+    out: list[Token] = []
+    for t in tokens:
+        if t.source == SUBTITLE and not t.heard:
+            continue
+        words = t.heard.split() if t.heard else [t.text]
+        for word, (a, b) in zip(words, _spread(words, t.start, t.end)):
+            out.append(Token(len(out), word, a, b, ASR, t.confidence))
+    return out
 
 
 def _merge_block(subs: Sequence[_Sub], heard: Sequence[Token], norms: Sequence[str], offset: float
@@ -215,9 +231,11 @@ def flag(tokens: Sequence[Token], cues: Sequence[Cue], matcher: Matcher, songs: 
     texts = [None if t.cue in sung and t.cue is not None else t.text for t in tokens]
     heard = [None if text is None else t.heard or (t.text if t.source in (ASR, BOTH) else None)
              for t, text in zip(tokens, texts)]
+    times = [(t.start, t.end) for t in tokens]
     # What was heard goes second, so the same words found in both places are one hit from the subtitles.
-    hits = [(h, False) for h in matcher.find([t if tokens[i].cue is not None else None for i, t in enumerate(texts)])]
-    hits += [(h, True) for h in matcher.find(heard, heard=True)]
+    hits = [(h, False) for h in matcher.find([t if tokens[i].cue is not None else None for i, t in enumerate(texts)],
+                                              times=times)]
+    hits += [(h, True) for h in matcher.find(heard, heard=True, times=times)]
     out: list[Flag] = []
     for h, by_ear in sorted(hits, key=lambda x: (x[0].first - x[0].last, x[1], x[0].first)):
         span = list(range(h.first, h.last + 1))

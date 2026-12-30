@@ -1,0 +1,146 @@
+"""The second listen: what it finds, what is done about it, and what it leaves alone."""
+import unittest
+from types import SimpleNamespace
+
+from contract.config import load_config
+from contract.media import RATE, read_audio
+from contract.record import FAILED, KEEP, NOTHING, PROCESSING, REMOVE, WordRecord
+
+from pipeline.cases import LINES, VOCABULARY, WORDS, Case, clip_of, deaf_to, keep, rms, voice_left
+from pipeline.run import WIDER, CleanPipeline, _Heard
+from pipeline.standins import Ear, FixedJudge, TrueBackground
+
+
+class Checking(Case):
+    def test_a_word_only_the_checker_hears(self):
+        clip = clip_of(LINES, subtitles=False, extras=False)
+        deaf = Ear([w for w in VOCABULARY if "anana" not in w], "stand-in:first")
+        r = self.run_clip(clip, first=deaf)
+        self.assertEqual(r.record.status, PROCESSING)
+        self.assertEqual({(w.source, w.decided_by) for w in r.record.words}, {("self-check", "self-check")})
+        self.assertEqual(r.details["guessed_times"], [])
+        self.assert_clean(clip, r, clip.find("banana"), [w for w in clip.words if w.text.startswith("you")])
+
+    def test_two_against_one(self):
+        """The subtitles and the first recogniser agree on "garden"; only the checker makes something of it."""
+        clip = clip_of(LINES[:1], extras=False)
+        ear = Ear(VOCABULARY, "stand-in:checker", mishears={"garden": "turnip"})
+        r = self.run_clip(clip, checker=ear, config=load_config(check={"outvote_checker": True}))
+        self.assertEqual(r.record.status, NOTHING)
+        self.assertTrue(r.details["checks"][0][0]["outvoted"])
+        r = self.run_clip(clip, checker=ear, config=load_config(check={"max_rounds": 0}))
+        self.assertEqual(r.record.status, FAILED)  # by default anything heard counts
+
+    def test_a_cut_in_the_wrong_place_is_moved(self):
+        clip = clip_of(LINES, extras=False)
+        r = self.run_clip(clip, first=Ear(VOCABULARY, "stand-in:first", early=0.7),
+                          checker=Ear(VOCABULARY, "stand-in:checker"),  # can't align, so the first try misses
+                          config=load_config(judge={"max_extra_cut_words": 0}), judge=FixedJudge())
+        self.assertEqual(r.record.status, PROCESSING)
+        self.assertGreater(len(r.details["checks"]), 1)
+        after = read_audio(r.clean_audio)
+        for w in clip.find("banana"):
+            a, b = int(w.start * RATE), int(w.end * RATE)
+            self.assertLess(rms(after[:, a:b]), 0.35 * rms(clip.voice[:, a:b]))
+
+    def test_a_poor_separation_ends_in_silence(self):
+        clip = clip_of(LINES, extras=False)
+        r = self.run_clip(clip, separator=TrueBackground(clip, spoils=0.9))
+        self.assertEqual(r.record.status, PROCESSING)
+        self.assertEqual({e["strength"] for e in r.details["edits"]}, {2})
+        after = read_audio(r.clean_audio)
+        for w in clip.find("banana"):
+            self.assertLess(rms(after[:, int(w.start * RATE):int(w.end * RATE)]), 0.003)
+
+    def test_a_word_that_wont_go_fails_the_title(self):
+        class Stubborn(Ear):
+            def listen(self, wav, language=None):
+                heard = super().listen(wav, language)
+                heard[0].text = "banana"
+                return heard
+        clip = clip_of(LINES, subtitles=False, extras=False)
+        r = self.run_clip(clip, checker=Stubborn(VOCABULARY, "stand-in:checker"))
+        self.assertEqual((r.record.status, r.record.failures, r.clean_audio), (FAILED, 1, None))
+        self.assertIn("still heard", r.record.error)
+        self.assertEqual(len(r.details["checks"]), 3)
+
+    def test_the_checker_must_differ(self):
+        with self.assertRaises(ValueError):
+            CleanPipeline(load_config(), WORDS, Ear([], "a"), Ear([], "a"), FixedJudge(), None)
+
+    def test_a_misplaced_cut_of_several_words_is_moved_too(self):
+        lines = ["We look at the garden and here we go again now my friend.",
+                 "Great pumpkin what is that thing over there."]
+        clip, words = clip_of(lines, subtitles=False, extras=False), " ".join(lines).split()
+        r = self.run_clip(clip, first=Ear(words, "stand-in:first", early=2.0), checker=Ear(words, "stand-in:checker"),
+                          judge=FixedJudge())
+        self.assertEqual((r.record.status, len(r.record.words)), (PROCESSING, 1))
+        self.assert_clean(clip, r, [*clip.find("great"), *clip.find("pumpkin")])
+
+    def test_a_cut_that_left_something_grows_on_both_sides(self):
+        pipe = CleanPipeline(load_config(), WORDS, Ear([], "a"), Ear([], "b"), FixedJudge(), None)
+        w = WordRecord("w0", 5.0, 5.4, "strong", "both", "banana", REMOVE, "x", [3], cut_tokens=[3], cut_start=4.9,
+                       cut_end=5.5)
+
+        def redo(cutter, spared=(), heard=(5.0, 5.45)):
+            h = _Heard("strong", "banana", *heard, 0.9, [3], "w0", False, heard, False)
+            return pipe._redo([h], [w], cutter, spared, last=False)
+        cutter = SimpleNamespace(settled=set(), known={}, strength={}, wide=None, everywhere=False)
+        spots = redo(cutter)
+        self.assertAlmostEqual(w.cut_start, 4.9 - WIDER)
+        self.assertAlmostEqual(w.cut_end, 5.5 + WIDER)
+        self.assertEqual((cutter.settled, cutter.strength), ({"w0"}, {"w0": 1}))
+        self.assertTrue(spots[0][0] < 1 and spots[0][1] > 9)
+        redo(cutter, spared=[SimpleNamespace(start=5.55, end=6.0), SimpleNamespace(start=4.4, end=4.85)])
+        self.assertEqual((w.cut_start, w.cut_end), (4.85, 5.55))
+
+    def test_what_was_heard_in_the_end_is_kept(self):
+        clip = clip_of(LINES, subtitles=False, extras=False)
+        r = self.run_clip(clip, first=Ear(deaf_to(VOCABULARY, "banana"), "stand-in:first"))
+        self.assertEqual(len(r.details["checks"]), 2)
+        said = [t.text for t in r.heard.tokens]
+        self.assertEqual((said[:5], said[-1]), (["we", "look", "at", "the", "garden"], "tom"))
+        self.assertNotIn("banana", said)
+        self.assertEqual((r.heard.title, r.heard.recogniser), (r.record.title, "stand-in:checker"))
+        self.assertEqual([t.i for t in r.heard.tokens], list(range(len(said))))
+        self.assertEqual(len(self.run_clip(clip_of(LINES[:1], extras=False)).heard.tokens), 5)  # nothing to remove
+
+
+class Kept(Case):
+    """Only the very word that was kept is let through, and nothing is cut out of it."""
+    LINES = ["We look at the garden.", "Oh pumpkin turnip you are here."]
+    WORDS = " ".join(LINES).split()
+
+    def test_another_listed_word_right_beside_it_still_goes(self):
+        clip = clip_of(self.LINES, subtitles=False, extras=False)
+        r = self.run_clip(clip, vocabulary=self.WORDS, judge=keep("blasphemy"),
+                          first=Ear(deaf_to(self.WORDS, "turnip"), "stand-in:first"))
+        self.assertEqual([(w.text, w.decision) for w in r.record.words], [("pumpkin", KEEP), ("turnip", REMOVE)])
+        self.assert_clean(clip, r, clip.find("turnip"))
+
+    def test_the_kept_word_is_known_by_its_neighbours_not_its_time(self):
+        lines = ["We look at the garden.", "Dear pumpkin you are here."]
+        clip, words = clip_of(lines, extras=False), " ".join(lines).split()
+        r = self.run_clip(clip, vocabulary=words, judge=keep("blasphemy"),
+                          first=Ear(words, "stand-in:first", early=1.0))
+        self.assertEqual((r.record.status, [w.decision for w in r.record.words]), (NOTHING, [KEEP]))
+
+    def test_the_self_check_doesnt_widen_a_cut_into_it(self):
+        lines = ["We look at the turnip pumpkin now"]
+        clip, words = clip_of(lines, extras=False, lossless=True), " ".join(lines).split()
+        r = self.run_clip(clip, vocabulary=words, judge=keep("blasphemy"), separator=TrueBackground(clip, spoils=0.9))
+        self.assertEqual((r.record.status, len(r.details["checks"])), (PROCESSING, 3))
+        self.assertGreater(voice_left(clip, r, clip.find("pumpkin")[0]), 0.9)
+
+    def test_only_the_rest_of_a_phrase_goes(self):
+        lines = ["We look at the great pumpkin now"]
+        clip = clip_of(lines, subtitles=False, extras=False, lossless=True)
+        words = " ".join(lines).split()
+        r = self.run_clip(clip, vocabulary=words, judge=keep("blasphemy"),
+                          first=Ear(words, "stand-in:first", mishears={"great": "grey"}))
+        self.assertEqual([(w.text, w.decision) for w in r.record.words], [("pumpkin", KEEP), ("great", REMOVE)])
+        self.assertGreater(voice_left(clip, r, clip.find("pumpkin")[0]), 0.9)
+
+
+if __name__ == "__main__":
+    unittest.main()

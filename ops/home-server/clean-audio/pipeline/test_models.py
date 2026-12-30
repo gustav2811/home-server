@@ -50,7 +50,7 @@ class RealModels(unittest.TestCase):
                     self.assertLess(10 * np.log10((off ** 2).sum() / (voice ** 2).sum()), -14, w)
             # And by ear: the second recogniser hears everything else.
             wav = audio.listening_wav(r.clean_audio, audio.probe(r.clean_audio).audio[0], Path(tmp) / "c.wav")
-            heard = {normalise(t.text) for t in make_recogniser("checker", Path(MODELS)).listen(wav)}
+            heard = {normalise(t.text) for t in make_recogniser("checker", load_config(), MODELS).listen(wav)}
             self.assertFalse({"banana", "cucumber", "turnip"} & heard)
             self.assertTrue({"what", "are", "you", "doing", "put", "kitchen"} <= heard, heard)
             text = r.clean_subtitles.read_text("utf-8").lower()

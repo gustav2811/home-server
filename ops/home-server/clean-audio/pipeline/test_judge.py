@@ -1,7 +1,8 @@
 """The judge: which answers are believed, what code overrules, and how Claude is called."""
 import copy
 import json
-import stat
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -197,7 +198,7 @@ class CallingClaude(unittest.TestCase):
     def judge(self, body, **kw):
         path = self.tmp / "claude"
         path.write_text(f"#!/bin/bash\n{body}\n")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        path.chmod(0o755)
         return ClaudeJudge(load_config(judge={"claude": str(path)}), **kw)
 
     def test_no_tools_and_nothing_inherited(self):
@@ -218,6 +219,25 @@ class CallingClaude(unittest.TestCase):
         self.assertFalse({"ANTHROPIC_BASE_URL", "SECRET", "CLAUDE_CODE_OAUTH_TOKEN"} & set(env))
         self.assertIn("banana", (self.tmp / "stdin").read_text())
         self.assertNotIn("What", " ".join(a for a in argv if a != PROMPT))  # no dialogue on the command line
+
+    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("runuser", path="/usr/sbin:/sbin:/usr/bin:/bin"),
+                         "needs root and runuser")
+    def test_as_another_user(self):
+        """That user can work in its folder, nobody else can look in it, and the credential isn't on a command line."""
+        self.tmp.chmod(0o755)
+        judge = self.judge('cat > /dev/null; mkdir "$HOME/.claude" && touch here || exit 9; '
+                           """printf '{"is_error": false, "result": "%s"}' "$(id -un) $(stat -c %a "$HOME") """
+                           """$([ "$HOME" = "$PWD" ] && echo home) $PATH $ANTHROPIC_API_KEY """
+                           """$(tr "\\0" " " < /proc/$PPID/cmdline | grep -c stand-in)" """,
+                           prefix=["runuser", "-u", "nobody", "--"], user="nobody",
+                           env={"ANTHROPIC_API_KEY": "stand-in", "PATH": "/usr/bin:/bin"})
+        self.assertEqual(judge.ask(request()), "nobody 700 home /usr/bin:/bin stand-in 0")
+
+    def test_another_user_must_be_named(self):
+        with self.assertRaises(ValueError):
+            ClaudeJudge(load_config(), prefix=["runuser", "-u", "nobody", "--"])
+        with self.assertRaises(KeyError):
+            ClaudeJudge(load_config(), prefix=["runuser"], user="no-such-user")
 
     def test_a_whole_film_fits(self):
         t = transcript(["We should look at the garden today."] * 2500 + ["Banana!"])

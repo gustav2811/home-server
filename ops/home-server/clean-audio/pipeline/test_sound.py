@@ -1,5 +1,6 @@
 """Decoding, encoding, lining up, and the removal methods, on generated sound."""
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -11,9 +12,11 @@ from contract import media
 from contract.config import load_config
 from contract.interfaces import Span
 from contract.media import RATE, make_clip, read_audio, script_audio
+from contract.record import WordRecord
 
 from pipeline import audio
 from pipeline.audio import ModelMissing, Patch
+from pipeline.cut import LONGEST, CutError, Cutter, _groups
 from pipeline.remove import (MdxSeparator, RememberLast, channel_groups, make_method, merge_spans, method_for, resample)
 from pipeline.standins import TrueBackground
 from pipeline.timing import Level, fit
@@ -115,6 +118,24 @@ class Streams(Temp):
         for p in patches:
             expected[:, p.start:p.end] = 0.5
         self.assertTrue(np.array_equal(out, expected))
+
+    def test_what_the_checker_listens_to(self):
+        self.assertEqual(set(audio.listening_mixes(self.stream(0, layout="stereo"))), {"main"})
+        mixes = audio.listening_mixes(self.stream(0, layout="5.1", channels=6))
+        self.assertEqual(set(mixes), {"main", "downmix", "outside"})
+        self.assertNotIn("FC", mixes["outside"])
+        for mix in mixes.values():
+            weights = [float(x) for x in re.findall(r"([\d.]+)\*", mix)]
+            self.assertTrue(0.98 < sum(weights) < 1.25 and "LFE" not in mix, mix)
+
+    @staticmethod
+    def stream(index, default=False, layout="stereo", channels=2):
+        return audio.AudioStream(index, "eng", "", "aac", channels, layout, RATE, default, False)
+
+    def test_what_plays_by_default(self):
+        streams = [self.stream(0), self.stream(1), self.stream(2, True), self.stream(3, True)]
+        self.assertEqual(audio.plays_by_default(streams).index, 2)
+        self.assertEqual(audio.plays_by_default(streams[:2]).index, 0)
 
     def test_windows(self):
         clip = make_clip(self.tmp / "a.mkv", LINES, extras=False)
@@ -220,6 +241,41 @@ class Methods(unittest.TestCase):
         t = np.arange(48000) / 48000
         x = np.sin(2 * np.pi * 440 * t)[None].astype(np.float32)
         self.assertLess(np.abs(resample(resample(x, 44100), 48000) - x)[0, 500:-500].max(), 1e-3)
+
+
+class Cutting(Temp):
+    def record(self, n, start, end):
+        return WordRecord(f"w{n}", start, end, "strong", "both", "banana", "remove", "x", cut_start=start, cut_end=end)
+
+    def test_a_method_that_touches_more_than_the_cut_is_caught(self):
+        clip = make_clip(self.tmp / "a.mkv", LINES[:1], extras=False)
+        stream = audio.probe(clip.path).audio[0]
+        for harm in (0.0, 1e-4):
+            method = make_method("mix-separate", TrueBackground(clip))
+
+            def remove(sound, rate, layout, spans, honest=method.remove, harm=harm):
+                out = honest(sound, rate, layout, spans)
+                out[0, 10] += harm
+                return out
+            method.remove = remove
+            cutter = Cutter(clip.path, stream, 4.0, [], method, load_config(), self.tmp)
+            cutter.settled = {"w0"}
+            with self.subTest(harm=harm):
+                if harm:
+                    with self.assertRaisesRegex(CutError, "outside the cuts"):
+                        cutter.update([self.record(0, 1.5, 2.0)])
+                else:
+                    self.assertEqual(len(cutter.update([self.record(0, 1.5, 2.0)])[0]), 1)
+
+    def test_no_group_of_cuts_grows_without_end(self):
+        words = [self.record(i, 10.0 + 4 * i, 16.0 + 4 * i) for i in range(20)]  # each overlaps the next
+        groups = _groups(words, 1000.0)
+        self.assertGreater(len(groups), 3)
+        self.assertTrue(all(g.high - g.low <= LONGEST + 0.01 for g in groups))
+        self.assertTrue(all(a.high == b.low for a, b in zip(groups, groups[1:])))
+        spans = merge_spans([Span(w.cut_start, w.cut_end) for w in words])
+        self.assertEqual(spans, [Span(10.0, 92.0)])
+        self.assertTrue(all(w.cut_start <= w.start <= w.end <= w.cut_end for w in words))
 
 
 class Timing(unittest.TestCase):

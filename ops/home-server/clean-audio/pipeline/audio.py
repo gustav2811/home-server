@@ -126,6 +126,11 @@ def choose_audio(streams: Sequence[AudioStream]) -> AudioStream:
     return max(main, key=lambda s: (s.english, s.language == "und", s.default, s.channels, -s.index))
 
 
+def plays_by_default(streams: Sequence[AudioStream]) -> AudioStream:
+    """The track a player picks without a preference: the first one flagged default, or else the first."""
+    return next((s for s in streams if s.default), streams[0])
+
+
 @functools.lru_cache(maxsize=None)
 def _layouts() -> dict[str, tuple[str, ...]]:
     out = {}
@@ -189,19 +194,31 @@ def windows(path: str | Path, stream: AudioStream, wanted: Sequence[tuple[int, i
         source.close()
 
 
-def listening_mix(stream: AudioStream) -> str:
-    """How to fold the channels into one for the recognisers: mostly the centre, where the speech is."""
+MAIN, DOWNMIX, OUTSIDE = "main", "downmix", "outside"
+
+
+def listening_mixes(stream: AudioStream) -> dict[str, str]:
+    """Ways to fold the channels into one for the recognisers, as ffmpeg filters:
+    main     mostly the centre, where the speech is. The first recogniser hears only this one
+    downmix  what a stereo device plays, both sides together: the front speakers count for more
+    outside  everything but the centre, where a cut in the centre alone leaves any copy of the voice
+    Sound without a centre channel has only `main`, the plain average."""
     names = speakers(stream.layout, stream.channels)
-    if "FC" in names and stream.channels > 1:
-        rest = [n for n in names if n not in ("FC", "LFE", "LFE2")]
-        terms = ["0.7*FC"] + [f"{0.5 / len(rest):.4f}*{n}" for n in rest]
-        return ",pan=mono|c0=" + "+".join(terms)
-    return ",pan=mono|c0=" + "+".join(f"{1 / stream.channels:.4f}*c{i}" for i in range(stream.channels))
+    rest = [n for n in names if n not in ("FC", "LFE", "LFE2")]
+    if "FC" not in names or not rest:
+        return {MAIN: ",pan=mono|c0=" + "+".join(f"{1 / stream.channels:.4f}*c{i}" for i in range(stream.channels))}
+
+    def pan(weights: dict[str, float]) -> str:
+        return ",pan=mono|c0=" + "+".join(f"{w:.4f}*{n}" for n, w in weights.items())
+    fold = {"FC": 1.414} | {n: 1.0 if n in ("FL", "FR") else 0.707 for n in rest}
+    return {MAIN: pan({"FC": 0.7} | {n: 0.5 / len(rest) for n in rest}),
+            DOWNMIX: pan({n: w / sum(fold.values()) for n, w in fold.items()}),
+            OUTSIDE: pan({n: 1 / len(rest) for n in rest})}
 
 
-def listening_wav(path: str | Path, stream: AudioStream, out: Path) -> Path:
+def listening_wav(path: str | Path, stream: AudioStream, out: Path, mix: str = MAIN) -> Path:
     """Mono 16 kHz s16, for the recognisers."""
-    cmd = _decode_cmd(path, stream.index, LISTEN_RATE, "wav", listening_mix(stream))
+    cmd = _decode_cmd(path, stream.index, LISTEN_RATE, "wav", listening_mixes(stream)[mix])
     run([*cmd[:-1], "-c:a", "pcm_s16le", "-y", str(out)])
     return out
 

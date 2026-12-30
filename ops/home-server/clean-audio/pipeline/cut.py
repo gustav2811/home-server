@@ -15,12 +15,14 @@ from contract.record import ASR, REMOVE, Token, WordRecord
 
 from . import audio, timing
 from .audio import AudioStream, Patch, Wav
-from .remove import Method, make_method, merge_spans
+from .remove import Method, channel_groups, make_method, merge_spans
+from .words import fold
 
 REACH = 0.4                         # refined edges stay within this of the rough ones
 TARGET = 5.7                        # window length: what the separation model takes in one go
 CONTEXT = 1.0                       # at least this much sound on each side of a cut
-LONGEST = 20.0                      # seconds of cuts handled together, to bound memory
+LONGEST = 20.0                      # seconds handled together, to bound memory
+OUTSIDE = 0.03                      # the centre's voice in another channel is cut too if louder than this (-30 dB)
 JOIN = 0.05                         # cuts closer than this become one
 
 
@@ -44,10 +46,14 @@ def _groups(words: Sequence[WordRecord], duration: float) -> list[_Group]:
         lo, hi = max(0.0, w.cut_start - REACH), min(duration, w.cut_end + REACH)
         if out and lo < out[-1].high:
             edge = max(x.cut_end for x in out[-1].words)
-            if out[-1].high - out[-1].low < LONGEST or w.cut_start <= edge:
+            if max(out[-1].high, hi) - out[-1].low <= LONGEST or w.cut_end <= edge:
                 out[-1].words.append(w)
                 out[-1].high = max(out[-1].high, hi)
                 continue
+            if w.cut_start < edge:  # the last group already covers the first part
+                w.cut_start = edge
+                w.start = max(w.start, edge)
+                w.end = max(w.end, w.start)
             out[-1].high = lo = (edge + w.cut_start) / 2
         out.append(_Group([w], lo, hi))
     return out
@@ -57,12 +63,14 @@ class Cutter:
     """Makes the patches for one file. Patches are remade only when their words change."""
 
     def __init__(self, source: Path, stream: AudioStream, duration: float, tokens: Sequence[Token], method: Method,
-                 config: dict, workdir: Path, wav: Wav | None = None, aligner: Any = None):
+                 config: dict, workdir: Path, wav: Wav | None = None, aligner: Any = None, wide: Method | None = None):
         self.source, self.stream, self.duration, self.tokens = source, stream, duration, tokens
         self.method, self.config, self.workdir = method, config["audio"], workdir
         self.wav, self.aligner = wav, aligner if hasattr(aligner, "align") else None
         self.settled: set[str] = set()       # words whose edges are final
-        self.strength: dict[str, int] = {}   # 1: separate twice; 2: silence
+        self.wide = wide                     # for where the voice isn't only in the centre
+        self.everywhere = False              # speech was heard outside the centre: never cut only the centre again
+        self.strength: dict[str, int] = {}   # 1: separate twice, every channel; 2: silence
         self.known: dict[str, tuple[float, float]] = {}  # better times than the transcript's, from the checker
         self.guessed: set[str] = set()       # words no aligner could place: their edges are the least certain
         self._done: list[_Group] = []
@@ -82,7 +90,7 @@ class Cutter:
         for t in around:
             for part in re.split(r"[\s\u2014\u2026]+|\.\.\.", (t.heard if t.i in by_ear else None) or t.text):
                 if part:
-                    words.append(part)
+                    words.append(fold(part))
                     owner.append(t.i)
         start = max(0.0, around[0].start - 0.35)
         sound = self.wav.read(int(start * audio.LISTEN_RATE), int((around[-1].end + 0.35) * audio.LISTEN_RATE))
@@ -138,7 +146,7 @@ class Cutter:
                        high=max(high, end) - offset, before=settings["margin_before"], after=settings["margin_after"],
                        fade=settings["fade"])
         cut_start, inner_start, inner_end, cut_end = (v + offset for v in x)
-        if w.tokens and w.tokens != w.cut_tokens:
+        if w.tokens and w.tokens != w.cut_tokens and w.id not in self.known:
             flagged = [places.get(i, (self.tokens[i].start, self.tokens[i].end)) for i in w.tokens]
             inner_start, inner_end = max(inner_start, flagged[0][0]), min(inner_end, flagged[-1][1])
         w.cut_start, w.cut_end = round(max(group.low, cut_start), 4), round(min(group.high, cut_end), 4)
@@ -180,13 +188,28 @@ class Cutter:
         return patches, [d for g in self._done for d in g.details]
 
     def _signature(self, words: Sequence[WordRecord]) -> tuple:
-        return tuple((w.id, w.cut_start, w.cut_end, self.strength.get(w.id, 0)) for w in words)
+        return (self.everywhere, *((w.id, w.cut_start, w.cut_end, self.strength.get(w.id, 0)) for w in words))
+
+    def _outside(self, voice: np.ndarray, sound: np.ndarray, centre: list[int]) -> float:
+        """How loud the centre's voice is in the loudest other channel, 1 being as loud. It may be up to 50 ms away."""
+        rate, size = self.stream.rate, 1 << (2 * sound.shape[1] - 1).bit_length()
+        power = float((voice[centre].astype(np.float64) ** 2).sum())
+        others = {c for g in channel_groups(self.stream.layout, len(sound)) for c in g} - set(centre)
+        if power < 1e-6 * sound.shape[1]:
+            return 0.0
+        spec, reach = np.conj(np.fft.rfft(voice[centre[0]], size)), int(0.05 * rate)
+        loudest = 0.0
+        for c in others:
+            fits = np.abs(np.fft.irfft(np.fft.rfft(sound[c], size) * spec, size))
+            loudest = max(loudest, float(max(fits[:reach].max(), fits[-reach:].max())) / power)
+        return loudest
 
     def _make(self, g: _Group, first: int, sound: np.ndarray) -> None:
         rate, layout, began = self.stream.rate, self.stream.layout, time.monotonic()
         offset = first / rate
-        voice = sound - self.method.background(sound, rate, layout)
-        speech = sorted({c for group in self.method.targets(layout, len(sound)) for c in group})
+        method = self.method
+        voice = sound - method.background(sound, rate, layout)
+        speech = sorted({c for group in method.targets(layout, len(sound)) for c in group})
         new = [w for w in g.words if w.id not in self.settled]
         if new:
             level = timing.Level(voice[speech], rate)
@@ -199,9 +222,16 @@ class Cutter:
             """Relative to the window, joined, for the words that need at least this strength."""
             return merge_spans([Span(w.cut_start - offset, w.cut_end - offset) for w in g.words
                                 if self.strength.get(w.id, 0) >= least], JOIN)
-        out = self.method.remove(sound, rate, layout, spans(0))
-        if self.method.separator is not None and spans(1):
-            out = self.method.remove(out, rate, layout, spans(1))
+        # Muting takes the centre's music for voice as well, so only a separated voice can be looked for elsewhere.
+        outside = self._outside(voice, sound, speech) if self.wide and method.separator else None
+        if self.wide and (self.everywhere or (outside or 0) > OUTSIDE):
+            method = self.wide
+            voice = sound - method.background(sound, rate, layout)
+            speech = sorted({c for group in method.targets(layout, len(sound)) for c in group})
+        out = method.remove(sound, rate, layout, spans(0))
+        again = self.wide or method
+        if again.separator is not None and spans(1):
+            out = again.remove(out, rate, layout, spans(1))
         if spans(2):
             out = make_method("silence", None, self.config["fade"]).remove(out, rate, layout, spans(2))
         untouched = np.ones(sound.shape[1], bool)
@@ -216,7 +246,8 @@ class Cutter:
             inside = [w for w in g.words if w.cut_start - offset < s.end and w.cut_end - offset > s.start]
             g.details.append(measure(sound, out, voice, speech, a, b, rate, self.config["fade"]) | {
                 "start": round((first + a) / rate, 4), "end": round((first + b) / rate, 4),
-                "words": [w.id for w in inside], "method": self.method.name,
+                "words": [w.id for w in inside], "method": method.name,
+                "outside": outside and round(outside, 3),
                 "strength": max(self.strength.get(w.id, 0) for w in inside)})
         if not np.array_equal(out[:, untouched], sound[:, untouched]):
             raise CutError("sound outside the cuts changed")

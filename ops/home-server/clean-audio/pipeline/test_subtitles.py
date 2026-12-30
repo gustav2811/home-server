@@ -11,7 +11,7 @@ from contract.record import Cue, Token
 
 from pipeline import find, subtitles
 from pipeline.audio import probe
-from pipeline.subtitles import clean_text, parse_srt, scrub, spoken
+from pipeline.subtitles import clean_text, listed_words, parse_srt, scrub, spoken
 from pipeline.words import Matcher
 
 M = Matcher(WordList.load(Path(__file__).parent.parent / "words.example.json"))
@@ -34,6 +34,8 @@ class Reading(unittest.TestCase):
             "<i>What</i>\u2014no...wait": ["What", "no...", "wait"],
             "\u266a la la \u266a": ["la", "la"],
             "- It's 5:30, you ****": ["It's", "5:30,", "you", "****"],
+            "You tur<i>nip</i>, no<br>way": ["You", "turnip", "no", "way"],
+            "Hello <you>": ["Hello", "you>"],
         }.items():
             with self.subTest(text):
                 self.assertEqual(spoken(text), words)
@@ -110,12 +112,26 @@ class Cleaning(unittest.TestCase):
             with self.subTest(before):
                 self.assertEqual(clean_text(before, gone), after)
 
+    def test_tags_inside_a_word(self):
+        self.assertEqual(clean_text("You tur<i>nip</i> there.", [1]), "You there.")
+        self.assertEqual(clean_text("You tur<i>nip there</i>.", [1]), "You <i>there</i>.")
+        self.assertEqual(scrub("You tur<i>nip</i> there.", M, []), "You there.")
+        self.assertEqual(scrub("Tur<i>nip there</i>.", M, []), "<i> there</i>.")
+
+    def test_brackets_and_labels(self):
+        for text, gone, after in (("(You turnip!)", [1], "(You!)"), ("[turnip]", [0], ""),
+                                  ("[man yells: turnip!]", [2], "[man yells:]"), ("TURNIP: get out", [0], "Get out")):
+            with self.subTest(text):
+                self.assertEqual(clean_text(text, gone, whole=True), after)
+                self.assertGreater(len(listed_words(text, M)), len(spoken(text)))
+        self.assertEqual(listed_words("[door slams] TOM: You turnip.", M), ["You", "turnip."])
+
     def test_untouched_cues_stay_exactly_as_they_are(self):
         text = "  <i>What ,  is\n this</i> "
         self.assertEqual(clean_text(text, []), text)
 
     def test_the_last_guard(self):
-        self.assertEqual(scrub("[man shouts BANANA] Hello.", M, []), "[man shouts ] Hello.")
+        self.assertEqual(scrub("[man shouts BANANA] Hello.", M, []), "[man shouts] Hello.")
         self.assertEqual(scrub("A banana, a banana.", M, ["banana,"]), "A banana, a")
         self.assertEqual(scrub("Turnip.", M, []), "")
 

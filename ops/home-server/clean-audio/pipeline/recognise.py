@@ -11,7 +11,7 @@ import json
 import re
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -82,6 +82,11 @@ class Vosk:
             vosk.SetLogLevel(-1)
             self._engine = vosk.Model(str(_folder(self.model)))
         return self._engine
+
+    def missing(self, words: Iterable[str]) -> list[str]:
+        """The words it can never hear, because its fixed vocabulary doesn't have them."""
+        model = self._load()
+        return sorted(w for w in words if model.vosk_model_find_word(w) < 0)
 
     @staticmethod
     def _feed(recogniser, sound: np.ndarray, offset: float) -> list[Token]:

@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 from typing import Any, Sequence
@@ -72,7 +74,8 @@ def build_request(transcript: Transcript, flags: Sequence[Flag], limit: int, max
     by_ear = {i for f in flags if f.source == ASR for i in f.tokens}
     return {
         "kind": transcript.kind, "story_limit": limit, "max_extra_cut_words": max_extra,
-        "dialogue": [{"i": t.i, "text": (t.i in by_ear and t.heard) or t.text, "cue": t.cue} for t in transcript.tokens],
+        "dialogue": [{"i": t.i, "text": (t.i in by_ear and t.heard) or t.text, "cue": t.cue}
+                     for t in transcript.tokens],
         "flagged": [{"id": f"w{n}", "category": f.category, "tokens": f.tokens} for n, f in enumerate(flags)],
     }
 
@@ -104,20 +107,29 @@ def render(request: dict, code: str) -> str:
 
 
 class ClaudeJudge:
-    """The real judge. `prefix` runs the command as another user, the way claude_auth.runuser_prefix() does."""
+    """The real judge. `prefix` runs the command as another user, the way claude_auth.runuser_prefix() does. `user` is
+    that user's name, and gets an empty private folder for each question."""
 
     CREDENTIALS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 
     def __init__(self, config: dict, prefix: Sequence[str] = (), env: dict[str, str] | None = None,
-                 timeout: int = 1800):
+                 timeout: int = 1800, user: str | None = None):
+        if prefix and not user:
+            raise ValueError("a prefix needs the name of the user it switches to")
         self.claude, self.model = config["judge"]["claude"], config["judge"]["model"]
-        self.prefix, self.timeout = list(prefix), timeout
+        self.prefix, self.timeout, self.user = list(prefix), timeout, pwd.getpwnam(user) if user else None
+        if self.prefix:             # runuser is in /usr/sbin, which the run's own PATH leaves out
+            self.prefix[0] = shutil.which(self.prefix[0], path="/usr/sbin:/usr/bin:/sbin:/bin") or self.prefix[0]
         self.prompt_hash = digest(PROMPT)[:16]
         self._given = dict(os.environ if env is None else env)
 
-    def command(self) -> list[str]:
-        return [*self.prefix, self.claude, "-p", "--model", self.model, "--output-format", "json", "--tools", "",
-                "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
+    def command(self, home: str = "") -> list[str]:
+        # Switching users can reset HOME and PATH, so they are set again after it. The credential never goes in here:
+        # everyone can read a command line.
+        again = ["/usr/bin/env", *(f"{k}={v}" for k, v in self.environment(home).items() if k not in self.CREDENTIALS)
+                 ] if self.prefix else []
+        return [*self.prefix, *again, self.claude, "-p", "--model", self.model, "--output-format", "json",
+                "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
                 "--no-session-persistence", "--system-prompt", PROMPT]
 
     def environment(self, home: str) -> dict[str, str]:
@@ -133,9 +145,11 @@ class ClaudeJudge:
     def ask(self, request: dict) -> str:
         question = render(request, secrets.token_hex(8))
         with tempfile.TemporaryDirectory(prefix="clean-audio-judge-") as empty:
+            if self.user:
+                os.chown(empty, self.user.pw_uid, self.user.pw_gid)
             try:
-                res = subprocess.run(self.command(), input=question, capture_output=True, text=True, errors="replace",
-                                     timeout=self.timeout, cwd=empty, env=self.environment(empty))
+                res = subprocess.run(self.command(empty), input=question, capture_output=True, text=True,
+                                     errors="replace", timeout=self.timeout, cwd=empty, env=self.environment(empty))
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise JudgeUnavailable(type(exc).__name__) from exc
         try:

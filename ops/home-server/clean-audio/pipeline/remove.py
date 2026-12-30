@@ -199,6 +199,14 @@ class Method:
         return _splice(audio, self.background(audio, rate, layout), rate, spans, self.fade)
 
 
+def wider(method: Method, layout: str, channels: int, separator: Separator | None) -> Method | None:
+    """What to use where the voice turns out to be outside the centre too, or None if `method` covers that already or
+    there is no voice model."""
+    if not method.name.startswith("centre-") or separator is None:
+        return None
+    return make_method("mix-separate", separator, method.fade)
+
+
 def has_centre(layout: str, channels: int) -> bool:
     return channels > 2 and "FC" in speakers(layout, channels)
 

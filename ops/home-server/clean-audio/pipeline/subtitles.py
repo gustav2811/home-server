@@ -16,11 +16,15 @@ TEXT_CODECS = ("subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text")
 MAX_BYTES = 8 * 1024 * 1024         # a film's subtitles are about 100 KB
 
 _TIME = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})")
-_TAG = re.compile(r"<[^<>\n]{1,300}>|\{\\[^}\n]*\}")
+# Only real tags. "<banana>" is text, and some players show it.
+_MARKUP = r"</?(?:i|b|u|s|c|v|font|span|lang|ruby|rt|p|div|em|strong)\b[^<>\n]{0,300}>"
+_TAG = re.compile(_MARKUP + r"|</?br\b[^<>\n]{0,20}>|<\d[\d:.]*>|\{\\[^}\n]*\}", re.I)
 _SOUND = re.compile(r"\[[^\]]*\]|\([^)]*\)")
 _NOTE = re.compile(r"[\u266a\u266b\u266c#]+(?=\s|$)|[\u266a\u266b\u266c]+")
 _LABEL = re.compile(r"[A-Z][A-Z0-9 .'&#-]{0,30}:(?=\s|$)")
-_WORD = re.compile(r"[^\s<\[(\u266a\u266b\u266c]+")
+_CHUNK = r"[^\s<\[(\])\u266a\u266b\u266c]+"
+# "ban<i>ana</i>" is one word with a tag inside it.
+_WORD = re.compile(rf"{_CHUNK}(?:(?<=\w)(?:{_MARKUP})+(?=\w){_CHUNK})*", re.I)
 _DASHED = re.compile(r"(?<=\w)([!?.,\"'\u2019\u201d]*(?:--+|[\u2014\u2013]|\u2026|\.\.\.+))(?=[\"'\u201c]?\w)")
 _DRAWING = re.compile(r"^\s*m\s+-?\d+(\.\d+)?\s+-?\d+")
 
@@ -40,7 +44,7 @@ def parse_srt(text: str) -> list[Cue]:
         h, m, s, f, h2, m2, s2, f2 = _TIME.search(lines[i]).groups()
         a = int(h) * 3600 + int(m) * 60 + int(s) + int(f.ljust(3, "0")) / 1000
         b = int(h2) * 3600 + int(m2) * 60 + int(s2) + int(f2.ljust(3, "0")) / 1000
-        words = re.sub(r"</?font[^>]*>|\{\\[^}]*\}", "", "\n".join(body)).replace("\\h", " ").strip()
+        words = re.sub(r"</?font[^>]*>|\{\\[^}]*\}|&shy;", "", "\n".join(body)).replace("\\h", " ").strip()
         words = "".join(c for c in words if c == "\n" or c.isprintable())
         if words and b > a and not _DRAWING.match(words) and (a, b, words) not in seen:
             seen.add((a, b, words))  # ASS often repeats a line for its shadow
@@ -118,8 +122,9 @@ class Piece:
     text: str
 
 
-def pieces(text: str) -> list[Piece]:
-    """Splits a cue. Only `word` pieces are spoken: "[door slams]", "TOM:" and formatting are not."""
+def pieces(text: str, whole: bool = False) -> list[Piece]:
+    """Splits a cue. Only `word` pieces are spoken: "[door slams]", "TOM:" and formatting are not. With `whole`, the
+    words in brackets and labels count too."""
     out: list[Piece] = []
     at, fresh = 0, True             # fresh: nothing but tags and a dash since the line began
     while at < len(text):
@@ -133,7 +138,7 @@ def pieces(text: str) -> list[Piece]:
             at += 1
             continue
         for kind, pattern in (("tag", _TAG), ("sound", _SOUND), ("note", _NOTE), ("label", _LABEL), ("word", _WORD)):
-            if kind == "label" and not fresh:
+            if kind == "label" and not fresh or whole and kind in ("sound", "label"):
                 continue
             if m := pattern.match(text, at):
                 break
@@ -148,13 +153,25 @@ def pieces(text: str) -> list[Piece]:
             for part in _DASHED.sub(lambda d: d.group(1) + "\n", chunk).split("\n"):
                 word = re.search(r"\w", part) or re.search(r"\*{2,}", part)
                 out.append(Piece("word" if word else "mark", part))
-        if kind != "tag" and out[-1].text not in ("-", "\u2013", "\u2014"):
+        if kind not in ("tag", "sound") and out[-1].text not in ("-", "\u2013", "\u2014"):
             fresh = False
     return out
 
 
-def spoken(text: str) -> list[str]:
-    return [p.text for p in pieces(text) if p.kind == "word"]
+def spoken(text: str, whole: bool = False) -> list[str]:
+    return [_TAG.sub("", p.text) for p in pieces(text, whole) if p.kind == "word"]
+
+
+def listed_words(text: str, matcher: Matcher) -> list[str]:
+    """The spoken words, or all of them if a listed one is in brackets or in a label: "(You banana!)" is usually
+    said, by someone out of view."""
+    plain, whole = spoken(text), spoken(text, True)
+    if plain == whole:
+        return plain
+
+    def hits(words: list[str]) -> list[list[str]]:
+        return [words[h.first:h.last + 1] for h in matcher.find(words)]
+    return whole if hits(whole) != hits(plain) else plain
 
 
 # ---------- cleaning ----------
@@ -205,9 +222,14 @@ def _no_empty_tags(text: str) -> str:
     return text
 
 
-def clean_text(text: str, gone: Iterable[int]) -> str:
+def _tidy_brackets(text: str) -> str:
+    text = re.sub(r"\[[\s.,!?;:-]*\]|\([\s.,!?;:-]*\)", "", text)
+    return re.sub(r"(?<=[\[(]) +| +(?=[\])])", "", text)
+
+
+def clean_text(text: str, gone: Iterable[int], whole: bool = False) -> str:
     """The cue without its nth spoken words, tidied. "" if nothing worth showing is left."""
-    gone, parts = set(gone), pieces(text)
+    gone, parts = set(gone), pieces(text, whole)
     if not gone:
         return text
     count, lost = 0, []
@@ -249,7 +271,8 @@ def clean_text(text: str, gone: Iterable[int]) -> str:
             line.append(p)
             continue
         had = any(id(q) in lost_ids for q in line)
-        left = [q for q in line if id(q) not in lost_ids]
+        # A tag inside a lost word stays: its other half may be elsewhere.
+        left = [Piece("tag", "".join(_TAG.findall(q.text))) if id(q) in lost_ids else q for q in line]
         if had and not any(q.kind == "word" for q in left):
             # Nothing said here any more. Keep a sound description, and any tag that spans lines.
             left = [q for q in left if q.kind in ("sound", "tag")]
@@ -258,7 +281,7 @@ def clean_text(text: str, gone: Iterable[int]) -> str:
     out = []
     for had, body in lines:
         if had:
-            body = _no_empty_tags(body)
+            body = _tidy_brackets(_no_empty_tags(body))
             body = re.sub(r"([\u2014\u2013-])(\s+[\u2014\u2013-])+(?=\s|\w|$)", r"\1", body)
             body = re.sub(r"[ \t]{2,}", " ", body)
             body = re.sub(r"\s+(?=(?:</[^<>]+>)*[.,!?;:](?:\s|$))", "", body)  # a mark left on its own
@@ -277,8 +300,18 @@ def scrub(text: str, matcher: Matcher, allowed: list[str]) -> str:
     except the ones deliberately kept."""
     left = [normalise(w) or w for w in allowed]
     hits = []
-    words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s\[\]()<>\u266a]+", _TAG.sub(
-        lambda t: " " * len(t.group()), text))]
+    # Without the tags, but knowing where each letter came from: a tag inside a word must not hide it.
+    bare, at, end = "", [], 0
+    for t in [*_TAG.finditer(text), None]:
+        stop = t.start() if t else len(text)
+        bare += text[end:stop]
+        at += range(end, stop)
+        if t:
+            if not (re.search(r"\w$", text[:stop]) and re.match(r"\w", text[t.end():])):
+                bare += " "
+                at.append(stop)
+            end = t.end()
+    words = [(m.group(), at[m.start()], at[m.end() - 1] + 1) for m in re.finditer(r"[^\s\[\]()<>\u266a]+", bare)]
     for h in matcher.find([w for w, *_ in words]):
         chunk = [normalise(w) or w for w, *_ in words[h.first:h.last + 1]]
         if all(w in left for w in chunk):
@@ -287,9 +320,9 @@ def scrub(text: str, matcher: Matcher, allowed: list[str]) -> str:
         else:
             hits.append((words[h.first][1], words[h.last][2]))
     for a, b in reversed(hits):
-        text = text[:a] + text[b:]
+        text = text[:a] + "".join(_TAG.findall(text[a:b])) + text[b:]
     if hits:
-        text = re.sub(r"\[\s*\]|\(\s*\)", "", re.sub(r"[ \t]{2,}", " ", text))
+        text = _tidy_brackets(re.sub(r"[ \t]{2,}", " ", _no_empty_tags(text)))
         text = "\n".join(s for s in (r.strip() for r in text.split("\n")) if s)
         text = text if re.search(r"\w", _TAG.sub("", text)) else ""
     return text
@@ -339,13 +372,14 @@ def clean_cues(cues: Sequence[Cue], tokens: Sequence[Token], removed: set[int], 
     for cue, group in zip(cues, groups):
         # A made-up cue is its tokens joined by spaces, so it can't be split differently from them.
         texts = [t.text for t in group]
-        if not generated and spoken(cue.text) != texts:
+        whole = not generated and spoken(cue.text) != texts
+        if whole and spoken(cue.text, True) != texts:
             raise ValueError(f"cue {cue.i} doesn't match its words")
         gone = [n for n, t in enumerate(group) if t.i in removed]
         if generated:
             text = clean_text(" ".join(texts), _renumber(texts, gone))
         else:
-            text = clean_text(cue.text, gone)
+            text = clean_text(cue.text, gone, whole)
         allowed = [t.text for t in group if t.i in kept]
         text = scrub(text, matcher, allowed)
         if generated:

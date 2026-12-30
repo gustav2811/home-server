@@ -16,6 +16,8 @@ from contract.media import RATE, make_clip, read_audio
 from pipeline import build, manual
 from pipeline.__main__ import main
 from pipeline.manual import CutsError, HandCut, parse_cuts
+from pipeline.recognise import FasterWhisper
+from pipeline.remove import VOC_FT_SHA256
 from pipeline.standins import Ear, FixedJudge, TrueBackground
 
 LINES = ["We should look at the garden.", "What the banana are you doing?"]
@@ -86,6 +88,26 @@ class Commands(unittest.TestCase):
                 self.assertLess(level(sounds[name][:, at]), 0.5 * level(sounds["original"][:, at]))
             self.assertTrue((self.tmp / layout / "compare.json").exists())
 
+    def test_the_models_come_from_the_config(self):
+        (self.tmp / "small").mkdir()
+        config = load_config(models={"folder": str(self.tmp), "threads": 2, "recogniser": {"model": "small"},
+                                     "checker": {"engine": "faster-whisper", "model": "small"},
+                                     "separator": {"model": "other.onnx"}})
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLEAN_AUDIO_MODELS", None)
+            ear, voice = build.make_recogniser("recogniser", config), build.make_separator(config)
+            self.assertEqual((ear.model, ear.threads), (self.tmp / "small", 2))
+            self.assertIsInstance(build.make_recogniser("checker", config), FasterWhisper)
+            self.assertEqual((voice.path, voice.threads, voice.sha256), (self.tmp / "other.onnx", 2, VOC_FT_SHA256))
+            os.environ["CLEAN_AUDIO_MODELS"] = "/env"
+            self.assertEqual(build.make_separator(config).path, Path("/env/other.onnx"))
+            self.assertEqual(build.make_separator(config, "/given").path, Path("/given/other.onnx"))
+        config["models"]["separator"]["sha256"] = "abc"
+        self.assertEqual(build.make_separator(config).sha256, "abc")
+        config["models"]["recogniser"]["engine"] = "other"
+        with self.assertRaises(ValueError):
+            build.make_recogniser("recogniser", config)
+
     def test_process_writes_only_to_its_folder(self):
         clip = make_clip(self.tmp / "a.mkv", LINES, extras=False)
         words = Path(__file__).parent.parent / "words.example.json"
@@ -98,7 +120,7 @@ class Commands(unittest.TestCase):
                                        "--out", self.tmp / "out")
         self.assertEqual((code, err, json.loads(out)["removed"]), (0, "", 1))
         self.assertEqual({p.name for p in (self.tmp / "out").iterdir()},
-                         {"clean.m4a", "clean.srt", "record.json", "transcript.json", "details.json"})
+                         {"clean.m4a", "clean.srt", "record.json", "transcript.json", "details.json", "heard.json"})
         self.assertEqual(clip.path.read_bytes(), before)
 
     def test_refusals(self):
@@ -113,7 +135,7 @@ class Commands(unittest.TestCase):
                 self.call("cut", clip.path, *rest, out)
         code, _, err = self.call("cut", clip.path, *rest, self.tmp / "out")  # stereo needs a model
         self.assertEqual(code, 1)
-        self.assertIn("CLEAN_AUDIO_MODELS", err)
+        self.assertIn("no voice model at /var/lib/clean-audio/models/", err)
         (self.tmp / "cuts.txt").write_text("100 200\n")
         code, _, err = self.call("cut", clip.path, "--method", "silence", *rest, self.tmp / "out")
         self.assertEqual((code, "past the end" in err), (1, True))

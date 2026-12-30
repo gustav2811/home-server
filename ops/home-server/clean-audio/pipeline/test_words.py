@@ -5,7 +5,7 @@ from pathlib import Path
 from contract.config import WordList
 from contract.record import Cue, Token
 
-from pipeline.find import flag, merge, understood
+from pipeline.find import flag, heard_in, merge, understood
 from pipeline.words import Matcher
 
 WORDS = WordList.load(Path(__file__).parent.parent / "words.example.json")
@@ -26,6 +26,32 @@ class Matching(unittest.TestCase):
                      "superbananas", "banana-head", "half-banana", "bana\u2019na-banana", "what...banana"):
             with self.subTest(text):
                 self.assertIn("strong", {h.category for h in M.find([text])})
+
+    def test_disguises(self):
+        for text in ("ban\u0430na", "b\u00e1n\u00e3na", "\uff42\uff41\uff4e\uff41\uff4e\uff41", "ban\u200bana",
+                     "ban\u00adana", "b4n4na", "b@nana", "_banana_", "banana_what", "what,banana", "Banana.What?",
+                     "banana;no", "banana&co", "banana*", "banana'd", "banana\u2019ll", "\u0392\u0391\u039d\u0391\u039d\u0391"):
+            with self.subTest(text):
+                self.assertEqual([h.category for h in M.find([text])], ["strong"])
+
+    def test_a_mark_doesnt_make_any_long_word_match(self):
+        for text in ("wonderful*", "good*night", "p*tato", "user@example.com", "h3llo", "5:30"):
+            with self.subTest(text):
+                self.assertEqual(M.find([text]), [])
+
+    def test_a_phrase_ends_at_a_long_pause(self):
+        words, close = ["oh", "my", "pumpkin"], [(1.0, 1.3), (1.4, 1.7), (3.0, 3.5)]
+        self.assertEqual([(h.first, h.last) for h in M.find(words, times=close)], [(0, 2)])
+        far = [*close[:2], (42.0, 42.5)]
+        self.assertEqual([(h.first, h.last) for h in M.find(words, times=far)], [(2, 2)])
+        tokens = [Token(i, w, a, b, "asr", 0.9) for i, (w, (a, b)) in enumerate(zip(words, far))]
+        self.assertEqual([f.tokens for f in flag(tokens, [], M)], [[2]])
+
+    def test_the_same_word(self):
+        for a, b, same in (("Banana!", "banana's", True), ("bandana", "banana", True), ("pumpkin", "turnip", False),
+                           ("b\u0430nana", "banana", True), ("", "", False)):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(M.same(a, b), same)
 
     def test_innocent_neighbours(self):
         for text in ("bandana", "ban", "b", "***", "*", "pump", "oh my", "great", "cucumbers", "turn nip", "b-"):
@@ -99,6 +125,19 @@ class Merging(unittest.TestCase):
         self.assertGreater(match["agree"], 0.95)
         t = tokens[flag(tokens, cues, M)[0].tokens[0]]
         self.assertAlmostEqual(t.start, 3.0 * 250 + 4.5 + 0.8, places=2)
+
+    def test_a_word_isnt_stretched_over_a_silence(self):
+        tokens, _ = merge([], [Token(0, "banana", 3.0, 33.0, "asr", 0.9)])
+        self.assertEqual((tokens[0].start, tokens[0].end), (30.0, 33.0))
+
+    def test_what_was_heard_can_be_taken_back_out(self):
+        cues = [cue("That turnip came home at last")]
+        heard = said("that turn of came home")
+        tokens, _ = merge(cues, heard)
+        again = heard_in(tokens)
+        self.assertEqual([t.text.lower() for t in again], [t.text for t in heard])
+        self.assertTrue(all(abs(a.start - b.start) < 0.1 for a, b in zip(again, heard)))
+        self.assertEqual([t.text for t in merge(cues, again)[0]], [t.text for t in tokens])
 
     def test_songs_can_be_left_alone(self):
         cues = [cue("\u266a my banana \u266a")]

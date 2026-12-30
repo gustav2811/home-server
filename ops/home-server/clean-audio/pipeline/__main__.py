@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("file", type=Path)
         sub.add_argument("--out", required=True, help="output folder, outside the library")
         sub.add_argument("--config", help="clean-audio.json; defaults apply without it")
-        sub.add_argument("--models", help="folder with the models; default $CLEAN_AUDIO_MODELS")
+        sub.add_argument("--models", help="folder with the models; default $CLEAN_AUDIO_MODELS, then the config")
         if name == "process":
             sub.add_argument("--kind", choices=(FILM, EPISODE), required=True)
             sub.add_argument("--words", help="word list; default from the config")
@@ -55,13 +55,13 @@ def main(argv: list[str] | None = None) -> int:
             return _process(args, config, out)
         cuts = manual.parse_cuts(sys.stdin.read() if str(args.cuts) == "-" else args.cuts.read_text("utf-8"))
         if args.command == "compare":
-            report = manual.compare(args.file, cuts, out, config, build.make_separator(build.model_folder(args.models)))
+            report = manual.compare(args.file, cuts, out, config, build.make_separator(config, args.models))
             print(json.dumps({"scenes": len(report["scenes"]), "methods": report["methods"], "out": str(out)}))
             return 0
         method = args.method or _default_method(args.file, config)
         needs_model = method in ("centre-separate", "mix-separate")
         report = manual.make_cuts(args.file, cuts, method, out, config,
-                                  build.make_separator(build.model_folder(args.models)) if needs_model else None)
+                                  build.make_separator(config, args.models) if needs_model else None)
         for warning in report["warnings"]:
             print(f"warning: {warning}", file=sys.stderr)
         print(json.dumps(report, indent=1, ensure_ascii=False))
@@ -91,7 +91,11 @@ def _process(args: argparse.Namespace, config: dict, out: Path) -> int:
     write_json(out / "record.json", to_dict(result.record))
     write_json(out / "transcript.json", to_dict(result.transcript))
     write_json(out / "details.json", result.details)
+    if result.heard:
+        write_json(out / "heard.json", to_dict(result.heard))
     record = result.record
+    if deaf := result.details.get("checker_cannot_hear"):
+        print(f"warning: the checker's vocabulary lacks {len(deaf)} listed words; see details.json", file=sys.stderr)
     print(json.dumps({"status": record.status, "why": record.error or record.hold_reason, "title": result.audio_title,
                       "removed": len(record.removed), "kept": len(record.words) - len(record.removed),
                       "files": files}, indent=1, ensure_ascii=False))
