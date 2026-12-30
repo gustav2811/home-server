@@ -1,0 +1,27 @@
+name: ebooks
+services:
+  cwa:
+    # Calibre-Web-Automated v4.0.8
+    image: ghcr.io/crocodilestick/calibre-web-automated@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Africa/Johannesburg
+    ports:
+      - "127.0.0.1:8083:8083"
+    volumes:
+      - type: bind
+        source: /opt/ebooks/config
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/ebooks/inbox
+        target: /cwa-book-ingest
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/home-storage/household/ebooks/library
+        target: /calibre-library
+        bind:
+          create_host_path: false

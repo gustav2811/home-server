@@ -73,7 +73,7 @@ services:
   # the searches stay private. Reached by Sonarr and Radarr at prowlarr:9696.
   prowlarr:
     <<: *app
-    image: lscr.io/linuxserver/prowlarr@sha256:431d7efebcef466e56adaa40a7a2fa2b0e85159a037b8bf465eaadbf0cf5bedf
+    image: lscr.io/linuxserver/prowlarr@sha256:5411875d60114c4cedeb0a681b531da790b22e1901d7b15563a742dccea6e628
     network_mode: service:gluetun
     depends_on:
       gluetun:
@@ -110,7 +110,7 @@ services:
 
   sonarr:
     <<: *app
-    image: lscr.io/linuxserver/sonarr@sha256:b5f192993722f6e97b561c3ee3536cf42190db770db30e2723cc1117da093374
+    image: lscr.io/linuxserver/sonarr@sha256:8f4571cb63ab8f187723a0aa23c9346f5d12b85352e864267e1885ccbafca535
     depends_on:
       qbittorrent:
         condition: service_healthy
@@ -133,7 +133,7 @@ services:
 
   radarr:
     <<: *app
-    image: lscr.io/linuxserver/radarr@sha256:90fc402fd050506460369cf263feb1193888ebd06cbf5fa665e9a247f9c02b83
+    image: lscr.io/linuxserver/radarr@sha256:aadd795db4c32fd8a94afce373491d37e8030a1c876b845b5eb37f18e79b9bda
     depends_on:
       qbittorrent:
         condition: service_healthy
@@ -156,7 +156,7 @@ services:
 
   bazarr:
     <<: *app
-    image: lscr.io/linuxserver/bazarr@sha256:5730b1bccef8e0b2b12f8ea704c85195a400824afc3ecaa8e1e66dc09200fdd8
+    image: lscr.io/linuxserver/bazarr@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada
     ports:
       - "127.0.0.1:6767:6767"
     healthcheck:
@@ -181,7 +181,7 @@ services:
 
   qbittorrent:
     <<: *app
-    image: lscr.io/linuxserver/qbittorrent@sha256:c848051844a2e2c34e557cafe74f548fe46b3fa27560e3af95904c3a51284b2b
+    image: lscr.io/linuxserver/qbittorrent@sha256:d8a89f6696f87d5c8490cdea6c18ce997841dd86444920c17989eb4faddd345a
     environment:
       PUID: "1000"
       PGID: "1000"
