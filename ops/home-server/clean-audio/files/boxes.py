@@ -3,6 +3,7 @@ other, their enabled flags, and which boxes a remux would drop. Below that, the
 picture settings of an MKV that mkvmerge -J leaves out."""
 from __future__ import annotations
 
+import io
 import os
 import struct
 from dataclasses import dataclass, field
@@ -158,6 +159,8 @@ def set_choice(path: str | Path, track_id: int, enabled: bool, group: int) -> No
 PICTURE = {0x9A: "interlaced", 0x9D: "field-order", 0x54B3: "aspect-ratio-type"}  # those mkvmerge may drop, by
 # mkvpropedit's names
 OBSOLETE = {0x2383E3, 0x2FB523}  # FrameRate and GammaValue
+PIXELS, DISPLAY = (0xB0, 0xBA), (0x54B0, 0x54BA)  # width and height
+_COLOUR, _MASTERING = 0x55B0, 0x55D0  # the two settings that hold others
 _SEGMENT, _TRACKS, _ENTRY, _NUMBER, _VIDEO = 0x18538067, 0x1654AE6B, 0xAE, 0xD7, 0xE0
 
 
@@ -205,3 +208,20 @@ def mkv_pictures(path: str | Path) -> dict[int, dict[int, bytes]]:
                             parts[leaf] = value
             out[number] = parts
     return out
+
+
+def same_setting(key: int, was: bytes, now: bytes) -> bool:
+    """The colour settings may come in another order."""
+    def parts(ident: int, data: bytes):
+        if ident not in (_COLOUR, _MASTERING):
+            return data
+        fh, found = io.BytesIO(data), []
+        while leaf := _element(fh, len(data)):
+            fh.seek(leaf[1])
+            found.append((leaf[0], parts(leaf[0], fh.read(leaf[2] - leaf[1]))))
+        return sorted(found)
+
+    try:
+        return was == now or key == _COLOUR and parts(key, was) == parts(key, now)
+    except ValueError:
+        return False

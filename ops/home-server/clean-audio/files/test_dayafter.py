@@ -220,14 +220,22 @@ class DuringTheRewrite(WithTorrents, Races):
             self.rewrite(film, ORIGINAL, self.replacer(on_step=self.at("written", lambda: self.upgrade(film))))
         self.newer_wins(film)
 
-    def test_our_link_goes_only_if_the_torrent_has_the_original(self):
-        film = self.download(ORIGINAL, "film.mkv", "Film.mkv")
+    def test_our_link_stays_for_the_day_beside_the_torrent(self):
+        """The torrent is removed with its files on the first day, and then the new file turns out damaged."""
+        film, original = self.download(ORIGINAL, "film.mkv", "Film.mkv"), sha(clip(ORIGINAL).path)
         self.fake.add(A, ["film.mkv"])
-        during = []
-        result = self.swap(film, ORIGINAL, self.replacer(self.qb, self.at(
-            "prepared", lambda: during.extend(self.shas(self.hold)))))
-        self.assertEqual((during, result.held, self.shas(self.hold)), ([sha(clip(ORIGINAL).path)], None, []))
-        self.assertEqual(self.replacer(self.qb).pending()[0].torrent, A)
+        self.swap(film, ORIGINAL, self.replacer(self.qb))
+        self.assertEqual((self.shas(self.hold), self.replacer(self.qb).pending()[0].torrent), ([original], A))
+        self.fake.torrents.clear()
+        (self.down / "film.mkv").unlink()
+        stat = os.stat(film)
+        with open(film, "r+b") as fh:
+            fh.seek(stat.st_size // 2)
+            fh.write(b"\0" * 64)
+        os.utime(film, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        with self.assertRaisesRegex(DriveTrouble, "back in its place"):
+            self.finish()
+        self.assertEqual(sha(film), original)
 
     def test_a_dry_run_leaves_nothing(self):
         film, held = self.put(ORIGINAL), []
@@ -248,19 +256,17 @@ class Owner(WithTorrents):
         return film
 
     def test_an_upgrade_under_another_name(self):
-        """Never deleted by itself. discard closes it, and the torrent stays."""
+        """Never deleted by itself. discard lets our link go, and the torrent stays."""
         film = self.swapped()
         film.unlink()
         shutil.copyfile(clip(NEWER).path, film.with_name("Film.1080p.mkv"))
         self.finish()
         said = self.finish(30)[0]
         job = self.replacer(self.qb).pending()[0]
-        self.assertRegex(said, f"discard with {job.id} to close this; the torrent")
-        with self.assertRaisesRegex(Refused, "with its torrent"):
-            self.replacer(self.qb).decide(job.id, True, dry_run=False)
-        self.assertIn("would close", self.replacer(self.qb).decide(job.id, False))
-        self.assertIn("left alone", self.replacer(self.qb).decide(job.id, False, dry_run=False))
-        self.assertEqual((self.finish(), self.fake.deleted), ([], []))
+        self.assertRegex(said, f"restore with {job.id}, or discard")
+        self.assertIn("would delete", self.replacer(self.qb).decide(job.id, False))
+        self.assertIn("deleted", self.replacer(self.qb).decide(job.id, False, dry_run=False))
+        self.assertEqual((self.finish(), self.fake.deleted, self.shas(self.hold)), ([], [], []))
         self.assertEqual(sha(self.down / "film.mkv"), sha(clip(ORIGINAL).path))
 
     def test_a_closed_episode_still_keeps_its_season_pack(self):

@@ -391,19 +391,14 @@ class SafeReplacer:
         self.step("linked")
 
     def _share(self, job: Job) -> None:
-        """After the swap a download with the same storage is the second copy, so ours isn't needed."""
+        """Notes which download has the same storage. Our own link stays for the day all the same: it takes no space,
+        and someone may remove the torrent with its files before the new file has been read again."""
         if not job.held:
             return
         try:
             job["torrent"] = self.downloads.copy_of(Path(job.held))
         except Exception:
-            return  # can't tell, so keep our own link; finish_held asks again
-        if job.torrent and os.stat(job.held).st_nlink > 1:
-            self._save(job)
-            self._drop_link(job)
-            job["held"] = None
-        else:
-            job["torrent"] = None
+            return  # finish_held asks again
         self._save(job)
 
     def _unchanged(self, job: Job, before: os.stat_result) -> None:

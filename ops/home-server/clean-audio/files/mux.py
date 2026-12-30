@@ -6,6 +6,7 @@ An AVI becomes an MKV through mkvmerge, which keeps the picture's packets and ti
 """
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Sequence
@@ -209,9 +210,17 @@ def check_additions(result: Comparison, additions: Sequence[Addition], prepared:
                        f"{', '.join(f'{x.end:.3f}' for x in sounds)} s")
         n = sum(t["codec_type"] == "audio" for t in result.new.streams[:position])
         _, noise = run(["ffmpeg", "-v", "error", "-i", result.new.path, "-map", f"0:a:{n}", "-f", "null", "-"])
-        if noise.strip():
-            out.append(f"{where}: doesn't decode cleanly: {noise.strip()[:200]}")
+        if noise := _about(s, result.new.streams, noise):
+            out.append(f"{where}: doesn't decode cleanly: {noise[:200]}")
     return out
+
+
+def _about(stream: dict, streams: Sequence[dict], messages: str) -> str:
+    """Without what another codec's reader says. Opening a file makes ffmpeg look at every track, and ffmpeg 8 says
+    "Error parsing Opus packet header" about some good Opus tracks."""
+    others = {s.get("codec_name") for s in streams} - {stream.get("codec_name")}
+    return "\n".join(ln for ln in messages.splitlines()
+                     if ln.strip() and not ((m := re.match(r"\[(\w+) @ ", ln)) and m[1] in others))
 
 
 def target_kind(path: Path) -> str:

@@ -103,6 +103,9 @@ class Library(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.lay_out(self.tmp / "drive")
 
+    def shas(self, folder: Path) -> list[str]:
+        return [sha(p) for p in sorted(folder.rglob("*")) if p.is_file()]
+
     def lay_out(self, root: Path) -> None:
         self.root = root
         self.lib, self.hold, self.state = root / "household", root / "holding", self.tmp / "state"

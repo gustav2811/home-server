@@ -41,7 +41,7 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
   been read a day later.
 - **The original has a second name** in the holding folder before anything is written, also when a download shares its
   storage. If another file replaces the title during the rewrite, that name stays until the file has been read in full.
-  After the swap it goes at once if the torrent still has the original. A dry run makes no such name.
+  It stays until the read a day later, also when a torrent still has the original. A dry run makes no such name.
 - **Our own tracks** are known by code, flags and exact name: `Clean`, or `warning.text` with any number in it. After
   a change of `warning.text`, a redo of a very sweary title is refused until its old tracks are stripped with the old text.
 - **Timing.** The clean track's encoder priming is left out, so its first packet plays at time 0 on every player. The
@@ -49,6 +49,8 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
   English sound, is refused.
 - **Comparison.** `HARMLESS` in `compare.py` lists every difference that is accepted, with the reason. Anything else
   refuses the swap, so some valid files will be refused: MP4s with timecode tracks, chapter pictures or unusual tags.
+  mkvmerge rewrites a few things inside the packets of an MKV that ffmpeg or HandBrake wrote. Then both files are read
+  once more, and each packet that differs has to be the old one with exactly such a rewrite, byte by byte.
 - **Read-back.** The file is synced, dropped from memory and read with `O_DIRECT`. That proves what the drive returns,
   not what is on its platters: a drive may still answer from its own memory. The second read, a day later, covers that.
 - **Modified time** is new, because Jellyfin uses it to notice that a file's tracks changed. Owner, group, mode and
@@ -105,7 +107,8 @@ Known gaps:
 - For microseconds, an upgrade that lands during the swap is under a hidden name and ours is under the title's. A
   program that opens the title just then sees our file.
 - Reading a newer file means decoding all of it, which can take an hour or more for a 4K film. A newer file with any
-  decoding error is reported instead of accepted.
+  decoding error is reported instead of accepted. With ffmpeg 8 that includes every newer file with Opus sound, because
+  it ends with a harmless message.
 - MKV block additions, such as some HDR10+ data, aren't compared. mkvmerge copies them.
 - A file name that isn't valid UTF-8 is refused.
 - Hidden temporary names (`.clean-audio-*.tmp`) should be ignored by Jellyfin, Sonarr and Radarr. Check that in M0.

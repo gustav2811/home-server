@@ -177,11 +177,11 @@ class Torrents(WithTorrents):
     def test_a_film_whose_torrent_has_stopped(self):
         film = self.download("stereo.mkv", "film.mkv", "Film.mkv")
         self.fake.add(A, ["film.mkv"], "uploading")
-        self.assertIsNone(self.replace(film).held)  # the download is the second copy
+        self.assertTrue(self.replace(film).held.exists())  # beside the download, for the first day
         self.assertEqual(sha(self.down / "film.mkv"), sha(clip("stereo.mkv").path))
         self.assertEqual(self.finish(0.5), [])
         self.assertIn("still seeding", self.finish(0.5)[1])
-        self.assertEqual(self.fake.deleted, [])
+        self.assertEqual((self.fake.deleted, self.shas(self.hold)), ([], []))
         self.fake.torrents[A]["state"] = "stoppedUP"
         self.assertIn("would be", self.finish(1, dry_run=True)[0])
         self.assertEqual(self.fake.deleted, [])
@@ -200,9 +200,10 @@ class Torrents(WithTorrents):
             fh.seek(stat.st_size // 2)
             fh.write(b"\0" * 64)
         os.utime(film, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        with self.assertRaisesRegex(Exception, "torrent, which stays"):
+        with self.assertRaisesRegex(Exception, "back in its place"):
             self.finish()
-        self.assertEqual((self.fake.deleted, sha(self.down / "film.mkv")), ([], sha(clip("stereo.mkv").path)))
+        original = sha(clip("stereo.mkv").path)
+        self.assertEqual((self.fake.deleted, sha(self.down / "film.mkv"), sha(film)), ([], original, original))
 
     def test_qbittorrent_away_during_the_swap(self):
         """The original is linked, and its torrent is found and removed a day later all the same."""

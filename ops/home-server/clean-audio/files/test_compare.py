@@ -9,7 +9,8 @@ from contract import media
 from contract.interfaces import Addition
 
 from . import boxes, mux
-from .compare import compare, probe
+from . import compare as module
+from .compare import compare, packets, probe, same_shape
 from .fixtures import _CACHE, additions, clip, decodes, lag
 
 VIDEO = ["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24000/1001:duration=3"]
@@ -145,6 +146,17 @@ class RoundTrip(Tmp):
                 self.assertEqual(self.build(source, self.sound())[1], [])
         self.assertTrue(boxes.read(self.tmp / "out-hevc.mp4").faststart)
 
+    def test_damaged_clean_track_beside_opus(self):
+        """ffmpeg 8 complains about good Opus tracks. That is ignored, and a complaint about ours isn't."""
+        source, adds = self.tmp / "opus.mkv", self.sound()
+        ff(*VIDEO, *AUDIO, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "libopus", source)
+        self.assertEqual(self.build(source, adds)[1], [])
+        data = bytearray(adds[0].path.read_bytes())
+        middle = data.index(b"mdat") + 8000
+        data[middle:middle + 2000] = b"\xff" * 2000
+        adds[0].path.write_bytes(data)
+        self.assertRegex("\n".join(self.build(source, adds)[1]), r"doesn't decode cleanly: \[aac @")
+
     def test_avi_with_b_frames(self):
         """AVI has no B-frame times, so the picture must decode to the same frames in the same order."""
         for codec in ("mpeg4", "libxvid"):
@@ -159,6 +171,114 @@ class RoundTrip(Tmp):
                 hashes = [[ln.split(b",")[-1] for ln in f.splitlines() if not ln.startswith(b"#")] for f in frames]
                 self.assertEqual(*hashes)
                 self.assertGreater(len(hashes[0]), 60)
+
+
+class WrittenByFfmpeg(Tmp):
+    """mkvmerge rewrites some things in an MKV that ffmpeg or HandBrake wrote. Those pass, and a real change doesn't."""
+
+    def film(self, *codec: str) -> tuple[Path, Path]:
+        """(source, new file), with colours, key pictures every second and a subtitle of two lines."""
+        srt, source = self.tmp / "in.srt", self.tmp / "ffmpeg.mkv"
+        srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nWe should look\nat the garden\n\n")
+        ff(*VIDEO, *AUDIO, "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-pix_fmt", "yuv420p", *codec, "-g", "24",
+           "-color_range", "tv", "-colorspace", "bt709", "-color_trc", "bt709", "-color_primaries", "bt709",
+           "-c:a", "ac3", "-c:s", "srt", source)
+        out, differences = self.build(source, self.sound())
+        self.assertEqual(differences, [])
+        return source, out
+
+    def rewritten(self, source: Path, out: Path, stream: int) -> tuple[object, list[tuple[bytes, bytes]]]:
+        """The check for this track, and every packet that isn't the same any more."""
+        films, reads = [probe(source), probe(out)], [packets(source)[stream], packets(out)[stream]]
+        track = films[0].streams[stream]
+        pairs = list(zip(*(module._contents(f, f.streams[stream], p) for f, p in zip(films, reads))))
+        self.assertNotIn(None, [x for pair in pairs for x in pair])
+        same = module._REWRITES[track["codec_name"]](module._settings(films[0], track))
+        changed = [(a, b) for a, b in pairs if a != b]
+        self.assertTrue(changed and all(same(a, b) for a, b in changed))
+        for a, b in changed:
+            self.assertFalse(same(a, b[:-1] + bytes([b[-1] ^ 1])))
+            self.assertFalse(same(a, b[:-1]))
+            self.assertFalse(same(a, b + b[-1:]))
+        return same, changed
+
+    def test_hevc(self):
+        source, out = self.film("-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none:min-keyint=24")
+        same, changed = self.rewritten(source, out, 0)
+        self.assertGreater(len(changed), 1)  # not only the first picture
+        was, now = changed[-1]
+        extra = module._units(now[:-len(was)], 4)
+        self.assertEqual({u[0] >> 1 & 63 for u in extra} - {32, 33, 34, 39}, set())
+        other = extra[0][:-1] + bytes([extra[0][-1] ^ 1])
+        self.assertFalse(same(was, len(other).to_bytes(4, "big") + other + was))
+        self.assertFalse(same(was, was + now[:-len(was)]))
+
+    def test_h264(self):
+        source, out = self.film("-c:v", "libx264", "-preset", "ultrafast", "-b:v", "3M", "-maxrate", "3M", "-bufsize",
+                                "3M", "-x264-params", "aud=1:nal-hrd=cbr:filler=1")
+        same, changed = self.rewritten(source, out, 0)
+        kinds = {u[0] & 31 for was, _ in changed for u in module._units(was, 4)}
+        self.assertLessEqual({9, 12}, kinds)
+        was, now = max(changed, key=lambda c: len(module._units(c[1], 4)))
+        units = module._units(now, 4)
+        self.assertFalse(same(was, b"".join(len(u).to_bytes(4, "big") + u for u in units[1:])))
+        self.assertFalse(same(was, b"".join(len(u).to_bytes(4, "big") + u for u in reversed(units))))
+
+    def test_a_wrong_profile_in_the_header(self):
+        """As in one real file. The settings themselves are right, so players show the same."""
+        source, _ = self.film("-c:v", "libx264", "-preset", "ultrafast", "-profile:v", "baseline")
+        settings = module._settings(probe(source), probe(source).streams[0])
+        data = source.read_bytes()
+        self.assertEqual(data.count(settings), 1)
+        source.write_bytes(data.replace(settings, settings[:2] + b"\0" + settings[3:]))
+        out, differences = self.build(source, self.sound())
+        self.assertEqual(differences, [])
+        was, now = (module._settings(probe(p), probe(p).streams[0]) for p in (source, out))
+        self.assertEqual((was[2], now), (0, settings))
+        for n in range(len(now)):
+            self.assertFalse(module._same_h264_settings(was, now[:n] + bytes([now[n] ^ 1]) + now[n + 1:]), n)
+
+    def test_subtitles(self):
+        source, out = self.film("-c:v", "libx264", "-preset", "ultrafast")
+        same, changed = self.rewritten(source, out, 2)
+        self.assertEqual(changed, [(b"We should look\nat the garden", b"We should look\r\nat the garden")])
+        for now in (b"We should look at the garden", b"We should look\r\n\r\nat the garden", b"at the garden"):
+            self.assertFalse(same(changed[0][0], now))
+
+    def test_a_changed_picture_beside_harmless_ones(self):
+        """In a key picture that also got copies of the settings."""
+        source, out = self.film("-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none:min-keyint=24")
+        keys = [p for p in json.loads(media.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                 "packet=pos,size,flags", "-of", "json", out]).stdout)["packets"]
+                if "K" in p["flags"]]
+        data = bytearray(out.read_bytes())
+        data[int(keys[1]["pos"]) + int(keys[1]["size"]) - 40] ^= 1
+        out.write_bytes(data)
+        self.assertTrue(any("track 0" in d and "different content" in d for d in compare(source, out).differences))
+
+    def test_the_order_of_the_colours(self):
+        one, two = bytes.fromhex("55ba810155b1810155bb8101"), bytes.fromhex("55b1810155bb810155ba8101")
+        self.assertTrue(boxes.same_setting(0x55B0, one, two))
+        for other in ("55b1810155bb810155ba8102", "55b1810155bb8101", "55b1810155bb810155ba810155ba8101", "", "00"):
+            self.assertFalse(boxes.same_setting(0x55B0, one, bytes.fromhex(other)), other)
+        self.assertFalse(boxes.same_setting(0x54B0, one, two))
+
+    def test_a_shape_given_as_a_ratio(self):
+        source = self.tmp / "ratio.mkv"
+        shutil.copy(clip("stereo.mkv").path, source)
+        wide, high = (int.from_bytes(boxes.mkv_pictures(source)[1][k], "big") for k in boxes.PIXELS)
+        media.run(["mkvpropedit", "-q", source, "--edit", "track:v1", "--set", "display-width=16", "--set", "display-height=9"])
+        out, differences = self.build(source, additions("stereo.mkv"))
+        self.assertEqual(differences, [])
+        self.assertNotEqual(boxes.mkv_pictures(out)[1][0x54B0], b"\x10")
+        media.run(["mkvpropedit", "-q", out, "--edit", "track:v1", "--set", f"display-width={wide * 3 // 4}", "--set",
+                   f"display-height={high}"])
+        self.assertTrue(any("picture setting 0x54b0" in d for d in compare(source, out).differences))
+        for was, now, pixels, same in (((16, 9), (1280, 720), (1280, 720), True), ((16, 9), (1024, 576), (720, 576), True),
+                                       ((16, 9), (853, 480), (720, 480), True), ((4, 3), (1280, 720), (1280, 720), False),
+                                       ((16, 9), (1280, 700), (1280, 720), False), ((16, 9), (640, 360), (1280, 720), False),
+                                       ((1280, 720), (1280, 720), (1920, 1080), False), ((0, 0), (0, 0), (1280, 720), False)):
+            self.assertEqual(same_shape(was, now, pixels), same, (was, now, pixels))
 
 
 class Differences(Tmp):

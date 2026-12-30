@@ -9,16 +9,19 @@ our own box reader for MP4.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import struct
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Iterator, Sequence
 
 from . import boxes
 from .tools import ToolFailed, popen, run
@@ -38,7 +41,15 @@ HARMLESS = {
     "a packet duration where the MKV had none": "mkvmerge writes the codec's fixed packet length",
     "chapter UIDs": "mkvmerge renumbers small ones; a tag that points at one would show up as a lost tag",
     "the default flag, AVI only": "an AVI has none; the first track of each kind gets it",
-    "HEVC in MKV: a copy of the codec settings in front of the first picture": "mkvmerge adds it; checked byte by byte",
+    "HEVC in MKV: copies of the codec settings in front of a picture": "mkvmerge adds them; checked byte by byte",
+    "H.264 in MKV: access unit delimiters and filler data": "mkvmerge drops them. They hold no picture; everything else "
+                                                            "in the packet is checked byte by byte",
+    "H.264 in MKV: a wrong copy of the profile in the header of the codec settings": "mkvmerge copies it again from the "
+                                                                                    "settings themselves, which are the same",
+    "SubRip in MKV: how a line break inside a subtitle is written": "mkvmerge makes each one CR LF; checked byte by byte",
+    "the order of an MKV's colour settings": "the same settings with the same values",
+    "a name or tag that is empty": "the same as none; mkvmerge leaves it out",
+    "an MKV display size that is only a ratio, such as 16x9": "mkvmerge writes the same shape in pixels",
     "the frame rate and gamma fields of old MKVs": "the standard dropped them, and so does mkvmerge",
     "the bit depth label on DTS sound": "mkvmerge reads it from the stream itself",
     "lacing, content compression, cue and cluster layout, box order": "packaging; the packets are compared unpacked",
@@ -168,7 +179,7 @@ def _tags(tags: dict[str, str]) -> dict[str, str]:
     out = {}
     for key, value in tags.items():
         key = key.lower().removeprefix("movie/")
-        if not _STATS.match(key) and key not in _SKIP_TAGS:
+        if value and not _STATS.match(key) and key not in _SKIP_TAGS:
             out[key] = language(value) if key == "language" else value
     if out.get("language") == "und":
         del out["language"]
@@ -228,26 +239,101 @@ def compare_stream(where: str, a: dict, b: dict, kind: str) -> list[str]:
     return out + _diff(where, _tags(a.get("tags", {})), _tags(b.get("tags", {})))
 
 
-def _hevc_prefix(old: Probe, now: Probe, a: dict, b: dict) -> bool:
-    """True if the new first picture is the old one behind parameter sets that the codec settings already hold."""
-    def first(probe: Probe, stream: dict) -> bytes:
-        return run(["ffmpeg", "-v", "error", "-i", probe.path, "-map", f"0:{stream['index']}", "-c", "copy",
-                    "-frames:v", "1", "-f", "data", "-"])[0]
+# ---------- what mkvmerge rewrites inside a packet ----------
+# Each rule gets the original's codec settings and returns a check of one packet, before and after.
 
-    dump = json.loads(run(["ffprobe", "-v", "error", "-select_streams", a["index"], "-show_data", "-show_entries",
-                           "stream=extradata", "-of", "json", old.path])[0])["streams"][0].get("extradata", "")
-    settings = bytes.fromhex("".join(re.sub(r"\s", "", line[10:50]) for line in dump.strip().splitlines()))
-    was, is_now = first(old, a), first(now, b)
-    if not was or not is_now.endswith(was):
-        return False
-    extra, at = is_now[:-len(was)], 0
-    while at < len(extra):
-        size = int.from_bytes(extra[at:at + 4], "big")
-        unit = extra[at + 4:at + 4 + size]
-        if not size or len(unit) != size or unit not in settings:
-            return False
-        at += 4 + size
-    return True
+def _units(data: bytes, width: int) -> list[bytes] | None:
+    """The parts of an H.264 or HEVC packet, each behind its length. None if they don't add up."""
+    found, at = [], 0
+    while at < len(data):
+        size = int.from_bytes(data[at:at + width], "big")
+        unit = data[at + width:at + width + size]
+        if not size or len(unit) != size:
+            return None
+        found.append(unit)
+        at += width + size
+    return found
+
+
+def _hevc_rewrite(settings: bytes) -> Callable[[bytes, bytes], bool]:
+    """The old packet behind copies of units that the codec settings hold."""
+    if len(settings) < 23 or settings[0] != 1:
+        return lambda was, now: False
+    known, at = set(), 23
+    for _ in range(settings[22]):
+        count = int.from_bytes(settings[at + 1:at + 3], "big")
+        at += 3
+        for _ in range(count):
+            size = int.from_bytes(settings[at:at + 2], "big")
+            known.add(settings[at + 2:at + 2 + size])
+            at += 2 + size
+
+    def same(was: bytes, now: bytes) -> bool:
+        extra = _units(now[:len(now) - len(was)], (settings[21] & 3) + 1) if was and now.endswith(was) else None
+        return bool(extra) and known.issuperset(extra)
+    return same
+
+
+def _h264_rewrite(settings: bytes) -> Callable[[bytes, bytes], bool]:
+    """The old packet without its access unit delimiters (9) and filler data (12)."""
+    if len(settings) < 7 or settings[0] != 1:
+        return lambda was, now: False
+    width = (settings[4] & 3) + 1
+
+    def same(was: bytes, now: bytes) -> bool:
+        units = _units(was, width)
+        return units is not None and _units(now, width) == [u for u in units if u[0] & 31 not in (9, 12)]
+    return same
+
+
+def _same_h264_settings(was: bytes, now: bytes) -> bool:
+    """Bytes 1 to 3 of the header repeat those of the first unit, which starts at byte 8."""
+    return len(was) == len(now) > 11 and was[0] == now[0] and was[4:] == now[4:] and now[1:4] == now[9:12]
+
+
+def _subrip_rewrite(_: bytes) -> Callable[[bytes, bytes], bool]:
+    return lambda was, now: now == re.sub(rb"\r\n|\r|\n", b"\r\n", was)
+
+
+_REWRITES = {"hevc": _hevc_rewrite, "h264": _h264_rewrite, "subrip": _subrip_rewrite}
+
+
+def _settings(film: Probe, stream: dict) -> bytes:
+    shown = json.loads(run(["ffprobe", "-v", "error", "-select_streams", stream["index"], "-show_data", "-show_entries",
+                            "stream=extradata", "-of", "json", film.path])[0])["streams"][0].get("extradata", "")
+    return bytes.fromhex("".join(re.sub(r"\s", "", line[10:50]) for line in shown.strip().splitlines()))
+
+
+def _contents(film: Probe, stream: dict, listed: Packets) -> Iterator[bytes | None]:
+    """The bytes of each packet, or None for one that isn't what its fingerprint in `listed` says."""
+    with tempfile.TemporaryFile() as errors:
+        proc = popen(["ffmpeg", "-v", "error", "-i", film.path, "-map", f"0:{stream['index']}", "-c", "copy",
+                      "-copyinkf", "-copypriorss", "1", "-f", "data", "-"], stdout=subprocess.PIPE, stderr=errors,
+                     bufsize=1 << 20)
+        try:
+            for *_, size, fingerprint in listed:
+                data = proc.stdout.read(size)
+                if len(data) < size and (code := proc.wait()):
+                    errors.seek(0)
+                    raise ToolFailed("ffmpeg", code, errors.read().decode(errors="replace"))
+                yield data if hashlib.sha256(data).digest()[:16] == fingerprint else None
+        finally:
+            proc.kill()
+            proc.stdout.close()
+            proc.wait()
+
+
+def _undo_rewrites(old: Probe, now: Probe, a: dict, b: dict, x: Packets, y: Packets) -> Packets:
+    """`y`, with the original's fingerprint on each packet in which a rewrite from HARMLESS is all that changed. It
+    takes one more read of both files, and only when something differs."""
+    same = _REWRITES[a["codec_name"]](_settings(old, a))
+    out = Packets(y.data[:])
+    with closing(_contents(old, a, x)) as before, closing(_contents(now, b, y)) as after:
+        for n, (was, is_now) in enumerate(zip(before, after)):
+            if x.content(n) != y.content(n) and None not in (was, is_now) and same(was, is_now):
+                at = n * _PACKET.size
+                out.data[at + _CONTENT.start:at + _CONTENT.stop] = x.content(n)
+    return out
 
 
 def label(stream: dict, n: int) -> str:
@@ -279,11 +365,15 @@ def compare(original: str | Path, new: str | Path, dropped: Sequence[int] = (), 
     for n, (a, b) in enumerate(zip(wanted, now.streams)):
         where = label(a, n)
         x, y = a_packets.get(a["index"], Packets()), b_packets.get(b["index"], Packets())
-        if (a.get("codec_name") == "hevc" and old.kind == now.kind == MKV and x.content(0) != y.content(0)
-                and _hevc_prefix(old, now, a, b)):
-            y = Packets(y.data[:])
-            y.data[_CONTENT] = x.data[_CONTENT]
-            b = {**b, "field_order": a.get("field_order")}  # ffprobe reads it from that first picture
+        if (a.get("codec_name") in _REWRITES and a["codec_name"] == b.get("codec_name") and old.kind == now.kind == MKV
+                and len(x) == len(y) and any(p[4:] != q[4:] for p, q in zip(x, y))):
+            first, y = y.content(0), _undo_rewrites(old, now, a, b, x, y)
+            if a["codec_name"] == "hevc" and first != x.content(0) == y.content(0):
+                b = {**b, "field_order": a.get("field_order")}  # ffprobe reads it from that first picture
+        if (a.get("codec_name") == b.get("codec_name") == "h264" and old.kind == now.kind == MKV
+                and a.get("extradata_hash") != b.get("extradata_hash")
+                and _same_h264_settings(_settings(old, a), _settings(now, b))):
+            b = {**b, "extradata_hash": a.get("extradata_hash")}
         out += compare_stream(where, a, b, old.kind) + compare_packets(where, x, y, old.kind, a["codec_type"], now.kind)
 
     for name, xs, ys in (("cover picture", old.pictures, now.pictures), ("attachment", old.attachments, now.attachments)):
@@ -350,6 +440,14 @@ def mkv_tags(path: Path) -> Counter:
     return out
 
 
+def same_shape(was: Sequence[int], now: Sequence[int], pixels: Sequence[int]) -> bool:
+    """`was` is a bare ratio such as 16x9, and `now` is the picture's own size, stretched one way to that ratio."""
+    (w, h), (wide, high) = was, now
+    if not (0 < w < pixels[0] and 0 < h < pixels[1] and math.gcd(w, h) == 1):
+        return False
+    return high == pixels[1] and abs(wide * h - high * w) < h or wide == pixels[0] and abs(wide * h - high * w) < w
+
+
 def _compare_mkv(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
     a, b = identify(old.path), identify(now.path)
     out = []
@@ -363,9 +461,13 @@ def _compare_mkv(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
     missing("the file", ca, cb, _SKIP_CONTAINER.__contains__)
     kept = [t for n, t in enumerate(a["tracks"]) if n not in dropped]
     for n, (x, y) in enumerate(zip(kept, b["tracks"])):
-        dts = x.get("codec") == "DTS"
+        dts, avc = x.get("codec") == "DTS", "H.264" in x.get("codec", "") and "H.264" in y.get("codec", "")
         x, y = x["properties"], y["properties"]
-        missing(f"track {n}", x, y, lambda key: _SKIP_TRACK.match(key) or dts and key == "audio_bits_per_sample")
+        shape = same_shape(*(tuple(int(v) for v in p.get(key, "0x0").split("x")) for p, key in (
+            (x, "display_dimensions"), (y, "display_dimensions"), (x, "pixel_dimensions"))))
+        settings = avc and _same_h264_settings(*(bytes.fromhex(p.get("codec_private_data", "")) for p in (x, y)))
+        missing(f"track {n}", x, y, lambda key: _SKIP_TRACK.match(key) or dts and key == "audio_bits_per_sample"
+                or shape and key == "display_dimensions" or settings and key == "codec_private_data")
         if (u := x.get("language_ietf")) and u != y.get("language_ietf"):
             out.append(f"track {n}: language_ietf was {u!r}, now {y.get('language_ietf')!r}")
     for x, y in zip(a["attachments"], b["attachments"]):  # their number is compared by the caller
@@ -374,8 +476,11 @@ def _compare_mkv(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
     shown = [boxes.mkv_pictures(p.path) for p in (old, now)]
     for n, pair in enumerate(zip(kept, b["tracks"])):  # mkvmerge -J leaves some of these out
         x, y = (s.get(t["properties"].get("number"), {}) for s, t in zip(shown, pair))
+        shape = same_shape(*([int.from_bytes(s.get(k, b""), "big") for k in keys] for s, keys in (
+            (x, boxes.DISPLAY), (y, boxes.DISPLAY), (x, boxes.PIXELS))))
         out += [f"track {n}: picture setting {boxes.PICTURE.get(k, hex(k))} was {v.hex()}, now {y.get(k, b'').hex() or None}"
-                for k, v in x.items() if k not in boxes.OBSOLETE and y.get(k) != v]
+                for k, v in x.items() if k not in boxes.OBSOLETE and not boxes.same_setting(k, v, y.get(k, b""))
+                and not (shape and k in boxes.DISPLAY)]
     gone = {str(t["properties"].get("uid")) for n, t in enumerate(a["tracks"]) if n in dropped}
     before = Counter({k: v for k, v in mkv_tags(old.path).items() if not any(t[1] in gone for t in k[0])})
     ours = {str(t["properties"].get("uid")) for t in b["tracks"][len(kept):]}

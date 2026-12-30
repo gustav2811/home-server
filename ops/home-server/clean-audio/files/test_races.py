@@ -50,9 +50,6 @@ class Races(Library):
         self.time += DAY
         return " ".join(self.replacer().finish_held(dry_run=False))
 
-    def shas(self, folder: Path) -> list[str]:
-        return [sha(p) for p in sorted(folder.rglob("*")) if p.is_file()]
-
     def newer_wins(self, source: Path, name: str = "stereo.mkv", newer: str = "5.1.mkv") -> None:
         """The newer file is alone in the library; ours is gone; the original waits until the newer was read."""
         self.assertEqual(self.visible(), [f"movies/{source.name}"])
@@ -211,7 +208,8 @@ class NewerFiles(Races):
         def scribble(data, temp):
             half = len(data) // 2
             temp.write_bytes(data[:half] + os.urandom(20000) + data[half + 20000:])
-        self.assertIn("without errors", self.judge(scribble))
+        # ffmpeg 6 lists the errors, ffmpeg 8 gives up. Either way the original stays.
+        self.assertRegex(self.judge(scribble), "without errors|can't be read")
 
 
 class Checks(Races):
