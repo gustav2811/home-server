@@ -89,7 +89,7 @@ that a planted "kept" word would stand out.
 
 To qualify, the reviewer needs all five M1 titles finished, at least 60 of the owner's verdicts, 95% agreement, and
 more than half right among both the words the owner removed and those the owner kept. `Batch.save` writes `payload.json` for the reviewer and `private/key.json`, which the reviewer's
-user must not be able to read. Reading whole titles needs the transcript of the *clean* track, which nothing saves yet.
+user must not be able to read. The transcript of the clean track, for reading whole titles, is in `Store.load_heard`; no command uses it yet.
 
 ## Tests
 
