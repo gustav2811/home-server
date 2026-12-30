@@ -24,6 +24,26 @@ This folder holds the host backup job for the Home Assistant Container running o
 
 The separate household HA account, the wife's Tailscale membership, and both iOS Companion app setups still need owner setup.
 
+## Automatic updates
+
+`homeassistant-update.timer` runs `auto_update.py` daily at 06:30 SAST, after the 06:15 backup (since 30 Dec 2026).
+
+- It installs the newest stable release, except a month's first release (`x.y.0`), which waits for its first patch.
+- It needs a verified off-site backup less than 26 hours old and 10 GB free, and shares the backup's lock.
+- It stops Home Assistant, copies `config` to `/opt/homeassistant/rollback/config`, pins the new digest in `/opt/homeassistant/.env` and starts it. If the release is unhealthy, in recovery mode or restarting after 7 minutes, it restores both the config copy and the old image, and does not try that release again (`/var/lib/homeassistant-update/state.json`).
+- Failures go to the owner's phone through ntfy. Successful updates are only in the journal.
+- A missed day is not caught up later, so a power cut cannot cause an evening restart.
+- Custom integrations (Fluvy, Sonoff) are not updated: HACS was never set up, so they need a manual update. A broken custom integration does not trigger a rollback.
+- Home Assistant is no longer in the weekly image review.
+
+Check: `sudo journalctl -u homeassistant-update -n 20` or `sudo python3 /opt/homeassistant/auto_update.py --check` (this downloads the image but installs nothing). Pause: `sudo systemctl disable --now homeassistant-update.timer`. Tests: `python3 -m unittest test_auto_update` in this folder.
+
+A manual rollback must restore `rollback/config` together with the old digest: an older release cannot open a database that a newer one has migrated.
+
+## Phone app works away from home but not on home Wi-Fi
+
+The Companion app switches to its **internal URL** on the home Wi-Fi. If that is still `http://192.168.10.78:8123`, it has been blocked since the 10 Dec firewall change, even with Tailscale on. Set the internal URL to the Serve URL, or clear it.
+
 ## Encrypted backups
 
 - Source: `/opt/homeassistant/config`, including `.storage` and the Recorder database.

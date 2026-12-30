@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Home Assistant update, after the 06:15 backup
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 Africa/Johannesburg
+# Not Persistent: a catch-up run after a power cut could restart Home
+# Assistant in the evening. A missed day is picked up the next morning.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

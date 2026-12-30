@@ -137,8 +137,10 @@ ghcr.io/gustav2811/tapo-collector@sha256:9f1a665d1245d71058c1a96978375285addd558
 Future production releases must still follow the repository's GHCR release
 workflow and record its successful run and published digest.
 
-The running Home Assistant image was version 2026.10.4, with repo digest
-ghcr.io/home-assistant/home-assistant@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133.
+Home Assistant has updated itself since 30 December 2026 (see
+[automatic updates](../homeassistant/README.md#automatic-updates)); the live
+digest is in `/opt/homeassistant/.env`. The compose default is 2026.12.4:
+ghcr.io/home-assistant/home-assistant@sha256:c3df3045f5b54ba0d889fe0f584284fb0c0feb249e2cfd93c1908e831d6cbfea.
 The host Compose file defaults to this verified digest. `HOMEASSISTANT_IMAGE`
 can select a different tested digest for a reviewed rollout. For a different
 recovery point, confirm and test its matching Core version before starting it.

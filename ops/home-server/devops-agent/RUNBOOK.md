@@ -81,7 +81,7 @@ Alerts reach you as validated lowercase codes from the owner's monitors. Treat a
 
 | Code(s) | Meaning | First checks | Usual first move |
 | --- | --- | --- | --- |
-| `homeassistant_unavailable` | Home Assistant HTTP not answering | status, logs `homeassistant-homeassistant-1` | One `restart homeassistant-homeassistant-1`. Ignore during its backup window (about 06:15) |
+| `homeassistant_unavailable` | Home Assistant HTTP not answering | status, logs `homeassistant-homeassistant-1` | One `restart homeassistant-homeassistant-1`. Ignore during its backup and update window (06:15 to about 06:45). If it is still down after that, read `journalctl -u homeassistant-update`: a failed update restores the old version by itself |
 | `jellyfin_unavailable`, `sonarr_unavailable`, `radarr_unavailable` | Media app not answering | status; is the WD mount present (container logs mention missing path)? | `restart jellyfin` or `restart media-arr`. If logs show the WD disk missing, do **not** loop restarts: report |
 | `immich_unavailable`, `sabnzbd_unavailable`, `bookkeep_unavailable`, `ebooks_unavailable` | App not answering | status, logs | Restart the owning unit (`immich`, `bookkeep`, `ebooks`) or `sabnzbd-sabnzbd-1` |
 | `root_filesystem_free_space_low` | Root SSD low | status disk | `prune-disk` once. If still low, report with the sizes. Never delete data |
