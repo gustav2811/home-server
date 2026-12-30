@@ -4,11 +4,12 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Collection, Sequence
 
 from contract.config import WordList, normalise
 from contract.record import GROUPS
 
+CLOSE = 1.0                         # seconds; as far apart as words said together can be
 PAUSE = 10.0                        # seconds; words further apart than this don't make a phrase. The silence between
                                     # the parts isn't cut: see apart()
 _HIDDEN = re.compile(r"[*#@$%_]")
@@ -121,10 +122,13 @@ class Matcher:
         return {*self.words, *(w for p in self.phrases for w in p)} - {"".join(p) for p in self.phrases}
 
     def find(self, texts: Sequence[str | None], heard: bool = False,
-             times: Sequence[tuple[float, float]] | None = None) -> list[Hit]:
+             times: Sequence[tuple[float, float]] | None = None, breaks: Collection[int] | None = ()) -> list[Hit]:
         """Hits in a run of words, longest first where they nest. None breaks the run without ending it: it is a word
         with nothing to look at. heard=True also applies the known mishearings. With `times`, the (start, end) of each
-        word, a very long pause ends a phrase."""
+        word, a very long pause ends a phrase.
+        A phrase with a word that is also listed by itself is stricter, because that word goes anyway and the others may
+        be innocent: it ends at a pause over CLOSE and at `breaks`, the words that begin a new sentence or speaker.
+        With None such phrases aren't looked for, only the word."""
         parts: list[tuple[str, int]] = []
         found: list[Hit] = []
         for i, raw in enumerate(texts):
@@ -140,15 +144,19 @@ class Matcher:
                         parts.append((norm, i))
         sequences = [*self.phrases.items(), *(self.misheard.items() if heard else ())]
         by_first: dict[str, list[tuple[tuple[str, ...], str]]] = {}
+        strict = {seq for seq, _ in sequences if len(seq) > 1 and any(self._word(w) for w in seq)}
         for seq, group in sequences:
+            if seq in strict and breaks is None:
+                continue
             by_first.setdefault(seq[0], []).append((seq, group))
         for at, (norm, i) in enumerate(parts):
             for form in _forms(norm):
                 for seq, group in by_first.get(form, ()):
                     span = parts[at:at + len(seq)]
                     if (len(span) == len(seq) and all(w in _forms(n) for w, (n, _) in zip(seq, span))
-                            and (times is None or all(times[k][0] - times[j][1] <= PAUSE
-                                                      for (_, j), (_, k) in zip(span, span[1:]) if j != k))):
+                            and (times is None or all(times[k][0] - times[j][1] <= (CLOSE if seq in strict else PAUSE)
+                                                      for (_, j), (_, k) in zip(span, span[1:]) if j != k))
+                            and not (seq in strict and any(b in breaks for b in range(i + 1, span[-1][1] + 1)))):
                         found.append(Hit(group, i, span[-1][1]))
         out: list[Hit] = []
         for h in sorted(set(found), key=lambda h: (h.first - h.last, h.first, GROUPS.index(h.category))):

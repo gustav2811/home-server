@@ -33,6 +33,7 @@ from .words import Matcher, apart
 
 BATCH = 100                         # flagged words per question: a very sweary film would overrun the answer
 MAX_REASON = 300
+CLOSED = "Makes a listed phrase with the words around it"
 REACH = 1.0                         # seconds; a cut doesn't jump over a longer pause than this
 
 PROMPT = """\
@@ -300,19 +301,22 @@ def set_times(words: Sequence[WordRecord], tokens: Sequence[Token], config: dict
         w.cut_end = round(max(end, min(end + after, high)), 3)
 
 
-def _split(words: Sequence[WordRecord], tokens: Sequence[Token]) -> list[WordRecord]:
+def _parts(w: WordRecord, tokens: Sequence[Token]) -> list[WordRecord]:
     """A removed phrase with a pause in it becomes one record for each part, so that the pause isn't cut."""
-    out: list[WordRecord] = []
-    for w in words:
-        runs = apart([(tokens[i].start, tokens[i].end) for i in w.cut_tokens], REACH) if w.decision == REMOVE else []
-        if len(runs) < 2:
-            out.append(w)
-            continue
-        for a, b in runs:
-            cut = w.cut_tokens[a:b + 1]
-            mine = [i for i in w.tokens if cut[0] <= i <= cut[-1]] or cut
-            out.append(replace(w, tokens=mine, cut_tokens=cut, start=tokens[mine[0]].start,
-                               end=max(tokens[i].end for i in mine), text=" ".join(tokens[i].text for i in mine)))
+    runs = apart([(tokens[i].start, tokens[i].end) for i in w.cut_tokens], REACH) if w.decision == REMOVE else []
+    if len(runs) < 2:
+        return [w]
+    out = []
+    for a, b in runs:
+        cut = w.cut_tokens[a:b + 1]
+        mine = [i for i in w.tokens if cut[0] <= i <= cut[-1]] or cut
+        out.append(replace(w, tokens=mine, cut_tokens=cut, start=tokens[mine[0]].start,
+                           end=max(tokens[i].end for i in mine), text=" ".join(tokens[i].text for i in mine)))
+    return out
+
+
+def _split(words: Sequence[WordRecord], tokens: Sequence[Token]) -> list[WordRecord]:
+    out = [part for w in words for part in _parts(w, tokens)]
     for n, w in enumerate(out):
         w.id = f"w{n}"
     return out
@@ -321,7 +325,8 @@ def _split(words: Sequence[WordRecord], tokens: Sequence[Token]) -> list[WordRec
 def match_subtitles(transcript: Transcript, records: list[WordRecord], words: WordList, config: dict,
                     level: str = "launch") -> list[WordRecord]:
     """Adds a record for every listed word that is still there once the removed ones are gone, such as a phrase that
-    closes over a removed word, and returns those. The subtitles must never lose a word that the sound keeps."""
+    closes over a removed word, and returns those. A kept word in it becomes a removed one. The subtitles must never
+    lose a word that the sound keeps."""
     tokens, added = transcript.tokens, []
     while True:
         gone = {i for w in records if w.decision == REMOVE for i in w.cut_tokens}
@@ -331,6 +336,16 @@ def match_subtitles(transcript: Transcript, records: list[WordRecord], words: Wo
         if not found:
             return added
         f, left = found[0]
+        for n, k in enumerate(records[:]):
+            if k.decision == KEEP and set(k.tokens) & set(left):
+                left = [i for i in left if i not in k.tokens]
+                _limit(k, CLOSED)
+                records[n], *more = parts = _parts(k, tokens)
+                for w in more:
+                    w.id = f"w{len(records)}"
+                    records.append(w)
+                set_times(parts, tokens, config)
+                added += parts
         runs: list[list[int]] = []
         for i in left:
             if runs and i == runs[-1][-1] + 1 and tokens[i].start - tokens[i - 1].end <= REACH:
@@ -340,7 +355,7 @@ def match_subtitles(transcript: Transcript, records: list[WordRecord], words: Wo
         for run in runs:
             w = WordRecord(id=f"w{len(records)}", start=tokens[run[0]].start, end=max(tokens[i].end for i in run),
                            category=f.category, source=f.source, text=" ".join(tokens[i].text for i in run),
-                           decision=REMOVE, reason="Makes a listed phrase with the words around it", tokens=run,
+                           decision=REMOVE, reason=CLOSED, tokens=run,
                            cut_tokens=list(run), confidence=f.confidence, decided_by="limit")
             set_times([w], tokens, config)
             records.append(w)

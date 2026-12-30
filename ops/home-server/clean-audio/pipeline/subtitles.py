@@ -162,6 +162,23 @@ def spoken(text: str, whole: bool = False) -> list[str]:
     return [_TAG.sub("", p.text) for p in pieces(text, whole) if p.kind == "word"]
 
 
+def new_starts(text: str, whole: bool = False) -> set[int]:
+    """The numbers of the spoken words that begin a new sentence or a new speaker's words. One more than the last word
+    means that the cue ends with a finished sentence."""
+    out: set[int] = set()
+    count, fresh = 0, True          # fresh: no word yet on this line
+    for p in pieces(text, whole):
+        if p.kind == "line":
+            fresh = True
+        elif p.kind == "label" or p.kind == "mark" and (p.text in ".?!" or fresh and p.text[0] in "->\u2013\u2014"):
+            out.add(count)
+        elif p.kind == "word":
+            count, fresh = count + 1, False
+            if sentence_ends(_TAG.sub("", p.text)):
+                out.add(count)
+    return out
+
+
 def listed_words(text: str, matcher: Matcher) -> list[str]:
     """The spoken words, or all of them if a listed one is in brackets or in a label: "(You banana!)" is usually
     said, by someone out of view."""
@@ -180,6 +197,11 @@ _LEAD = re.compile(r"^[^\w*']+")
 _TRAIL = re.compile(r"[^\w*']+$")
 _ENDS = ".?!\u2026"
 _OPEN, _CLOSE = "\"\u201c\u00ab", "\"\u201d\u00bb"
+
+
+def sentence_ends(text: str) -> bool:
+    """Three dots don't count: the speaker goes on."""
+    return bool(re.search(r"(?<!\.)[.?!][\"\u201d'\u2019)\]]*$", text))
 
 
 def _ends_sentence(text: str) -> bool:
@@ -312,7 +334,8 @@ def scrub(text: str, matcher: Matcher, allowed: list[str]) -> str:
                 at.append(stop)
             end = t.end()
     words = [(m.group(), at[m.start()], at[m.end() - 1] + 1) for m in re.finditer(r"[^\s\[\]()<>\u266a]+", bare)]
-    for h in matcher.find([w for w, *_ in words]):
+    # Of a phrase with a listed word in it only that word: where sentences end was decided with the whole transcript.
+    for h in matcher.find([w for w, *_ in words], breaks=None):
         chunk = [normalise(w) or w for w, *_ in words[h.first:h.last + 1]]
         if all(w in left for w in chunk):
             for w in chunk:

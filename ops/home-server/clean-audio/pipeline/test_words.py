@@ -40,13 +40,38 @@ class Matching(unittest.TestCase):
                 self.assertEqual(M.find([text]), [])
 
     def test_a_phrase_ends_at_a_very_long_pause(self):
-        words, close = ["oh", "my", "pumpkin"], [(1.0, 1.3), (1.4, 1.7), (3.0, 3.5)]
-        self.assertEqual([(h.first, h.last) for h in M.find(words, times=close)], [(0, 2)])
-        self.assertEqual([(h.first, h.last) for h in M.find(words, times=[*close[:2], (8.0, 8.5)])], [(0, 2)])
-        far = [*close[:2], (42.0, 42.5)]
-        self.assertEqual([(h.first, h.last) for h in M.find(words, times=far)], [(2, 2)])
-        tokens = [Token(i, w, a, b, "asr", 0.9) for i, (w, (a, b)) in enumerate(zip(words, far))]
-        self.assertEqual([f.tokens for f in flag(tokens, [], M)], [[2]])
+        slow = Matcher(WordList.parse({"blasphemy": {"phrases": ["oh my garden"]}}))
+        for m, last, longest in ((slow, "garden", 6.5), (M, "pumpkin", 0.9)):  # stricter with a word listed by itself
+            words, close = ["oh", "my", last], [(1.0, 1.3), (1.4, 1.7)]
+            alone = [[2]] if m is M else []
+            for pause, expected in ((longest, [[0, 1, 2]]), (longest + 5, alone)):
+                times = [*close, (1.7 + pause, 2.2 + pause)]
+                with self.subTest(last=last, pause=pause):
+                    self.assertEqual([[*range(h.first, h.last + 1)] for h in m.find(words, times=times)], expected)
+                    tokens = [Token(i, w, a, b, "asr", 0.9) for i, (w, (a, b)) in enumerate(zip(words, times))]
+                    self.assertEqual([f.tokens for f in flag(tokens, [], m)], expected)
+
+    def test_a_listed_word_doesnt_make_a_phrase_with_the_next_sentence(self):
+        def found(*lines, gap=0.7):
+            cues, at = [], 1.0
+            for i, line in enumerate(lines):
+                cues.append(cue(line, at, i=i))
+                at = cues[-1].end + gap
+            tokens, _ = merge(cues, [])
+            return [f.text for f in flag(tokens, cues, M)]
+        self.assertEqual(found("Look, banana you!"), ["banana you!"])
+        self.assertEqual(found("Look, banana", "you there."), ["banana you"])
+        self.assertEqual(found("Look, banana... you."), ["banana... you."])
+        for lines in (["Look at the banana.", "You are here."], ["A banana? You are here."],
+                      ["- A banana", "- You are here."], ["- A banana\n- You are here."], ["A banana", "TOM: You are here."],
+                      ['"A banana!" You are here.'], ["A <i>banana.</i> You are here."]):
+            with self.subTest(lines):
+                self.assertEqual([t.strip('.?!"') for t in found(*lines)], ["banana"])
+        self.assertEqual(found("Look, a banana", "you are here.", gap=3), ["banana"])
+        heard = said("a banana you are")    # without subtitles
+        self.assertEqual([f.tokens for f in flag(heard, [], M)], [[1, 2]])
+        heard[1].text = "banana."
+        self.assertEqual([f.tokens for f in flag(heard, [], M)], [[1]])
 
     def test_the_same_word(self):
         for a, b, same in (("Banana!", "banana's", True), ("bandana", "banana", True), ("pumpkin", "turnip", False),

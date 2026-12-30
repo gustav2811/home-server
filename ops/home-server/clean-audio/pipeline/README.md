@@ -43,7 +43,8 @@ an empty folder that only that user can open.
 - **Opposite phase:** where two channels are clearly upside down to each other, their sum would lose the voice, so only
   the louder one is listened to. This is judged four times a second and adds no listening.
 - **A phrase with a pause in it** is still a phrase, up to 10 seconds. Claude gets one question about it, and each part
-  is cut on its own.
+  is cut on its own. If one of its words is also listed by itself, the phrase ends at a full stop, a new speaker or a
+  pause over 1 second, and only the listed word goes.
 - **Subtitles never lose a listed word that the sound keeps.** What is still listed after the cuts, such as a phrase
   that closes over a removed word, goes too. If the subtitles would lose anything else, the title is held.
 - **Anything the checker hears goes**, except the very word Claude kept, recognised by the words around it.
@@ -83,6 +84,8 @@ and it took 11 minutes, which says little about the server.
 - A new or better subtitle file only helps if something processes the title again: the video's fingerprint doesn't
   change. A saved transcript replayed elsewhere doesn't have words in brackets that only a newer word list contains.
 - An upside-down voice under louder music that isn't upside down is still lost in the mix.
+- A phrase of words that aren't listed on their own, with a pause of over 10 seconds in it, isn't found. The title can
+  come back as nothing to remove. If one cue holds the whole phrase, the title is held.
 - A word that no recogniser hears and no subtitle has gets through. So does a word broken off halfway. A line spoken only in
   the surrounds at 0.15 of the usual level, or only on the left at 0.3, was not heard in a synthetic test.
 - The foreign-language test for untagged or wrongly tagged audio is rough. Burned-in subtitles are not detected at

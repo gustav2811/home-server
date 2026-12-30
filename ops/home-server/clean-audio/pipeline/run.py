@@ -17,9 +17,9 @@ from contract.record import (BOTH, FAILED, HELD, KEEP, NOTHING, PROCESSING, REMO
 from . import audio, cut, find, judge as judging, subtitles
 from .audio import Wav
 from .remove import RememberLast, method_for, wider
-from .words import Matcher, apart, fold
+from .words import Hit, Matcher, apart, fold
 
-LOGIC = 3                           # raise when the code's own behaviour changes what gets removed
+LOGIC = 4                           # raise when the code's own behaviour changes what gets removed
 NEAR = 5.0                          # seconds around a redone cut that the checker hears again
 WIDER = 0.1                         # how much a cut grows on each side when a word is still heard
 DEAF = 0.2                          # a recogniser with less than this share of the words others found heard nothing
@@ -125,6 +125,7 @@ class CleanPipeline:
         sounds = {audio.MAIN: listening}    # what to check, and below which part of it is new
         changed: list[tuple[float, float]] | None = None
         rounds = self.config["check"]["max_rounds"]
+        breaks = find.breaks(transcript.tokens, transcript.cues)
         for attempt in range(rounds + 1):
             lines, cues_changed, extra = self._subtitles(transcript, record.words)
             wanted = details["needed_anyway"] or cues_changed or any(w.decision == REMOVE for w in record.words)
@@ -143,7 +144,7 @@ class CleanPipeline:
                     name = "clean.wav" if mix == audio.MAIN else f"clean-{mix}.wav"
                     sounds[mix] = audio.listening_wav(now, track, workdir / name, mix)
             heard, all_heard, spared = self._timed(timings, "check", self._listed_words, sounds, changed,
-                                                   record.words, transcript.tokens)
+                                                   record.words, transcript.tokens, breaks)
             result.heard = self._heard(result, all_heard, changed)
             if attempt == 0 and (why := _too_quiet(transcript, fewest, len(all_heard))):
                 result.clean_audio = None
@@ -281,7 +282,7 @@ class CleanPipeline:
     # ---------- checking ----------
 
     def _listed_words(self, sounds: dict[str, Path], around: list[tuple[float, float]] | None,
-                      words: Sequence[WordRecord], tokens: Sequence[Token]
+                      words: Sequence[WordRecord], tokens: Sequence[Token], breaks: set[int]
                       ) -> tuple[list[_Heard], list[Token], list[Token]]:
         """What the second recogniser still hears in any of the mixes, over the whole track, or near the given spots
         when only those changed. Also everything it heard in the main mix, and the kept words it heard."""
@@ -299,7 +300,7 @@ class CleanPipeline:
                               for t in self.checker.listen(piece, "en")]
             if mix == audio.MAIN:
                 everything = heard
-            for h in self._hits(heard, words, tokens, spared):
+            for h in self._hits(heard, words, tokens, breaks, spared):
                 twin = next((o for o in out if o.category == h.category and o.start < h.end and h.start < o.end), None)
                 if twin is None:
                     out.append(h)
@@ -307,11 +308,10 @@ class CleanPipeline:
         return out, everything, spared
 
     def _hits(self, heard: Sequence[Token], words: Sequence[WordRecord], tokens: Sequence[Token],
-              spared: list[Token]) -> list[_Heard]:
+              breaks: set[int], spared: list[Token]) -> list[_Heard]:
         kept = {i for w in words if w.decision == KEEP for i in w.tokens}
         out = []
-        for hit in self.matcher.find([t.text for t in heard], heard=True, times=[(t.start, t.end) for t in heard]):
-            opposite = _opposite(heard, hit.first, hit.last, tokens)
+        for hit, opposite in self._matches(heard, tokens, breaks):
 
             def is_kept(i: int) -> bool:
                 """Only the very word that was kept is spared, not another listed one beside it or in its place."""
@@ -331,6 +331,24 @@ class CleanPipeline:
             # The parts of a phrase with a pause in it are cut one by one.
             for a, b in apart([(t.start, t.end) for t in heard[first:last + 1]], judging.REACH):
                 out.append(self._hit(hit.category, heard, first + a, first + b, opposite, words, tokens))
+        return out
+
+    def _matches(self, heard: Sequence[Token], tokens: Sequence[Token], breaks: set[int]
+                 ) -> list[tuple[Hit, dict[int, list[int]]]]:
+        """The listed words and phrases, each with what the transcript has there. The checker hears no full stops, so
+        where a sentence ends comes from the transcript."""
+        texts, times = [t.text for t in heard], [(t.start, t.end) for t in heard]
+        out = []
+        for hit in self.matcher.find(texts, heard=True, times=times, breaks=()):
+            a, b = hit.first, hit.last
+            opposite = _opposite(heard, a, b, tokens)
+            starts = {i - a for i in range(a + 1, b + 1) if opposite[i - 1] and opposite[i]
+                      and breaks & set(range(max(opposite[i - 1]) + 1, min(opposite[i]) + 1))}
+            if not starts:
+                out.append((hit, opposite))
+                continue
+            out += [(Hit(h.category, a + h.first, a + h.last), opposite) for h in
+                    self.matcher.find(texts[a:b + 1], heard=True, times=times[a:b + 1], breaks=starts)]
         return out
 
     def _hit(self, category: str, heard: Sequence[Token], first: int, last: int, opposite: dict[int, list[int]],
