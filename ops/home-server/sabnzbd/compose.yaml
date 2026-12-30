@@ -1,0 +1,19 @@
+services:
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd@sha256:a3f7aef32b8c534b85ebe4880423c2c9d783f0b23be8402c6c9593779bf44b52
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Africa/Johannesburg
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - /var/lib/sabnzbd:/config
+      - /srv/home-storage/household/downloads:/media/downloads
+    networks:
+      - media-arr
+networks:
+  media-arr:
+    external: true
+    name: media-arr_default
