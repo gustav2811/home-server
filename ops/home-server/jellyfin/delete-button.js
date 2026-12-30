@@ -13,6 +13,9 @@
     const BUTTON = 'klingbiel-delete-button';
     const MESSAGE = 'Delete (asked with the Delete button)';
     const DELETE_WORDS = /\b(delete|remove|verwyder)\b/i;
+    // "Please remove the swearing" is not a delete request. Keep in step with PLAIN_DELETE_WORDS in curator.py.
+    const PLAIN_WORDS = new Set(('delete remove verwyder please pls plz asseblief asb can could you this that it the ' +
+        'film movie series show title hierdie die fliek reeks thanks thank dankie').split(' '));
 
     function je() {
         return (typeof JE !== 'undefined' && JE && JE.jellyseerrAPI) ? JE : null;
@@ -31,7 +34,9 @@
 
     function isOpenDeleteRequest(issue) {
         const first = (issue.comments || []).slice().sort((a, b) => (a.id || 0) - (b.id || 0))[0];
-        return issue.issueType === 4 && issue.status === 1 && !!first && DELETE_WORDS.test(first.message || '');
+        const message = ((first && first.message) || '').trim();
+        if (issue.issueType !== 4 || issue.status !== 1 || !DELETE_WORDS.test(message)) return false;
+        return message === MESSAGE || (message.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || []).every((w) => PLAIN_WORDS.has(w));
     }
 
     function setState(button, state) {

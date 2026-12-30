@@ -1261,18 +1261,25 @@ def watch_requests(now: float | None = None) -> dict:
 
 # ---------- delete requests: a Seerr issue that says "delete" ----------
 # Jellyfin Enhanced's Report issue button files a Seerr issue. An open issue of type Other whose message
-# says delete (or remove) is a request to delete that title. From anyone Seerr lets auto-approve requests,
-# it is carried out after a grace period unless the owner taps Keep; from anyone else, it waits for the owner's
-# Delete. Seerr itself does the delete (DELETE /media/{id}/file: Radarr or Sonarr removes the title and its
-# files, without an import exclusion, and Seerr marks it Deleted so it can be requested again). The issue is
-# then resolved with a comment, so the reporter sees the answer. The message is only matched for the
-# keyword; the title shown on the card comes from Seerr's own TMDB lookup.
+# says delete (or remove) may be a request to delete that title. Only a message that says nothing else
+# ("please delete this", or the Delete button's own text) runs on a timer: from anyone Seerr lets auto-approve
+# requests, it is carried out after a grace period unless the owner taps Keep. Anything more ("please remove
+# the swearing", "don't delete this"), and anyone else, waits for the owner's Delete. Seerr itself does the
+# delete (DELETE /media/{id}/file: Radarr or Sonarr removes the title and its files, without an import
+# exclusion, and Seerr marks it Deleted so it can be requested again). The issue is then resolved with a
+# comment, so the reporter sees the answer. The message is only matched for keywords; the title shown on the
+# card comes from Seerr's own TMDB lookup.
 
 SEERR_ISSUE_OTHER = 4
 SEERR_ISSUE_OPEN = 1
 SEERR_PERM_ADMIN, SEERR_PERM_AUTO_APPROVE = 2, 128
 SEERR_PERM_AUTO_APPROVE_KIND = {"movie": 256, "tv": 512}
 DELETE_WORDS = re.compile(r"\b(delete|remove|verwyder)\b", re.I)
+DELETE_BUTTON_MESSAGE = "Delete (asked with the Delete button)"  # MESSAGE in jellyfin/delete-button.js
+# A timed delete may contain these words and no others, so an unexpected word always means "ask the owner".
+# Keep in step with PLAIN_WORDS in jellyfin/delete-button.js.
+PLAIN_DELETE_WORDS = frozenset("""delete remove verwyder please pls plz asseblief asb can could you this that it the
+    film movie series show title hierdie die fliek reeks thanks thank dankie""".split())
 
 
 def issue_message(issue: dict) -> str:
@@ -1283,6 +1290,13 @@ def issue_message(issue: dict) -> str:
 
 def is_delete_request(issue: dict) -> bool:
     return issue.get("issueType") == SEERR_ISSUE_OTHER and bool(DELETE_WORDS.search(issue_message(issue)[:2000]))
+
+
+def is_plain_delete(issue: dict) -> bool:
+    """The message asks to delete the title and says nothing else, so it can't be about swearing, subtitles or a scene."""
+    message = issue_message(issue).strip()
+    words = re.findall(r"\w+", message.lower())
+    return is_delete_request(issue) and (message == DELETE_BUTTON_MESSAGE or all(w in PLAIN_DELETE_WORDS for w in words))
 
 
 def can_auto_delete(user: dict | None, kind: str) -> bool:
@@ -1360,6 +1374,8 @@ def watch_issues(now: float | None = None) -> dict:
             why = f"{info['by']} can't delete without your OK."
         elif info["season"]:
             why = f"{info['by']} mentioned season {info['season']}, but Seerr can only delete the whole series."
+        elif not is_plain_delete(issue):
+            why = f"The report says more than \"delete\", so read it in Seerr first (issue {iid})."
         elif auto_today >= int(cfg["issue_deletes_per_day"]):
             why = f"That's more than {cfg['issue_deletes_per_day']} delete requests today, so this one waits for you."
         due = None if why else now + float(cfg["issue_delete_grace_hours"]) * 3600
@@ -1377,9 +1393,9 @@ def watch_issues(now: float | None = None) -> dict:
         try:
             if now - row["created"] > 14 * DAY:
                 status, note = "expired", f"Nobody decided on deleting {row['title']} in two weeks, so I've left it."
-            elif seerr("GET", f"/issue/{int(payload['issue_id'])}").get("status") != SEERR_ISSUE_OPEN:
+            elif (issue := seerr("GET", f"/issue/{int(payload['issue_id'])}")).get("status") != SEERR_ISSUE_OPEN:
                 status, note = "withdrawn", f"The request to delete {row['title']} was closed in Seerr, so I've left it."
-            elif payload.get("due") and now >= float(payload["due"]):
+            elif payload.get("due") and now >= float(payload["due"]) and is_plain_delete(issue):
                 status, note = seerr_delete(conn, cfg, row["title"], payload)
             else:
                 continue
