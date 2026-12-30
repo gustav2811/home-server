@@ -57,7 +57,7 @@ Kino's Telegram chat is a conversation as well as a card feed.
 ## How it is built
 The curator is an **agent loop**, built like Marvin. Rules are enforced in the tool, not by limiting what the agent is shown.
 - `curator.py run` (root, timer or your feedback) opens a run: it records the run's limits in `run.json`, clears a desk folder, and starts Claude (Opus) as the unprivileged `home-server-curator` user with `CURATOR.md` as its runbook.
-- The agent has two tools: **Bash**, limited to `sudo -n /opt/home-server-devops/bin/curate <tool>` (sudoers `91-home-server-curator`), and **Read**, limited to its desk, where `curate preview` puts Mediux posters and backdrops for it to look at.
+- The agent has two tools: **Bash**, limited to `sudo -n /opt/home-server-devops/bin/curate <tool>` (sudoers `91-home-server-curator`) and to `web read`, `web links` and `web status` ([the shared browser](home-server-agent-web.md): seven film sites, 15 pages a day), and **Read**, limited to its desk, where `curate preview` puts Mediux posters and backdrops for it to look at.
 - **Read tools** (output marked untrusted):
   - The basics: `library`, `item`, `collections` (yours and its own), `collection`, `viewers`, `history`, `trending`, `franchise`, `sets`, `preview`, `taste`, `clear-out-candidates`, `shelves`.
   - Whether its work lands: `shelf-stats` (titles watched on each shelf since it went up), `pick-stats` (Picked for You finished, started or ignored), `abandoned`.

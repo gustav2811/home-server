@@ -54,6 +54,7 @@ BRIEF = "/opt/home-server-devops/CURATOR.md"
 CLAUDE = "/opt/home-server-devops/claude/claude"
 AGENT = "home-server-curator"
 CURATE = "sudo -n /opt/home-server-devops/bin/curate"
+WEB = "/usr/local/bin/web"  # the shared browser (docs/home-server-agent-web.md); its web.json decides which sites
 RUN_SETTINGS = "/opt/home-server-devops/curator-settings.json"  # programme runs: the Stop hook that checks the agenda
 MODEL = "claude-sonnet-5-5"  # what the installed Claude Code supports (as Marvin); curator.json "model" overrides
 MEDIUX = "https://api.mediux.io"
@@ -3217,7 +3218,8 @@ def tool_main(argv: list[str]) -> int:
 
 def run_agent(prompt: str, session: str | None = None, resume: bool = False, timeout: int = RUN_MAX_AGE - 5 * 60,
               max_turns: int = 150, effort: str = "medium", settings: str | None = None) -> str:
-    """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo, Read only on its desk.
+    """One Claude run as the unprivileged curator user: Bash only for `curate` through sudo and for reading film sites
+    with `web`, Read only on its desk.
     session/resume: Kino's chat continues one conversation; programme runs always start fresh."""
     import claude_auth
     try:
@@ -3229,7 +3231,8 @@ def run_agent(prompt: str, session: str | None = None, resume: bool = False, tim
            CLAUDE, "-p", prompt, *(["--resume", session] if resume else ["--session-id", session or str(uuid.uuid4())]),
            "--model", config().get("model") or MODEL, "--effort", effort if effort in ("low", "medium", "high") else "medium",
            "--output-format", "json", "--max-turns", str(max_turns),
-           "--tools", "Bash,Read", "--allowedTools", f"Bash({CURATE}:*)", f"Read(/{DESK}/**)",
+           "--tools", "Bash,Read", "--allowedTools", f"Bash({CURATE}:*)",
+           f"Bash({WEB} read:*)", f"Bash({WEB} links:*)", f"Bash({WEB} status)", f"Read(/{DESK}/**)",
            "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
            *(["--settings", settings] if settings else []),
            "--append-system-prompt-file", BRIEF]

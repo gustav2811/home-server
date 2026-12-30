@@ -2,7 +2,7 @@
 
 Any agent on this server can read the public web through one shared browser. The browser is [Kitesurf](https://developers.cloudflare.com/browser-run/kitesurf/), Cloudflare's browser for agents, running on Cloudflare. Code: `ops/home-server/agent-web/`.
 
-Status, 30 Dec 2026: live on the server. Only `gustav` is listed; no agent uses it yet. Reading, links and pictures work through Kitesurf, from the server and over MCP from the Mac. A page takes 5 to 10 seconds and 1.5 to 5.5 seconds of browser time, so the shared daily limit of 480 seconds is roughly 100 pages. Chromium hasn't been tried. Checked on the server: the service reaches the internet but not the router, the LAN, the tailnet, containers or local services.
+Status, 30 Dec 2026: live on the server. Kino is the first agent: reading and links on seven film sites, 15 pages a day. Marvin isn't listed. Reading, links and pictures work through Kitesurf, from the server and over MCP from the Mac. A page takes 5 to 10 seconds and 1.5 to 5.5 seconds of browser time, so the shared daily limit of 480 seconds is roughly 100 pages. Chromium hasn't been tried. Checked on the server: the service reaches the internet but not the router, the LAN, the tailnet, containers or local services.
 
 ## How it works
 
@@ -56,7 +56,7 @@ A Claude session on the Mac can use it too, as `gustav`, with `ssh home-server w
 
 ## Setting it up
 
-1. Copy `ops/home-server/agent-web/` to the server and run `install.sh` as root. It adds the service but doesn't switch it on. Only `gustav` is listed.
+1. Copy `ops/home-server/agent-web/` to the server and run `install.sh` as root. It adds the service but doesn't switch it on. The agents come from `web.json.example`; an existing `web.json` is kept, so add new agents to both.
 2. The owner creates a Cloudflare API token with one permission, **Account > Browser Run > Edit**, then runs `sudo /opt/home-server-web/bin/set-key`. It asks for the account ID and token, switches the service on and opens a test page.
 
 Turn it off for everyone with `sudo systemctl disable --now home-server-web.socket home-server-web.service`. To remove access for good, delete the token in Cloudflare.

@@ -143,8 +143,10 @@ class Policy(Base):
             self.assertEqual((head["ok"], head["kind"]), (False, "unavailable"), bad)
         self.assertEqual(FakeCloudflare.seen, [])
 
-    def test_the_example_settings_are_valid_and_add_no_agent_but_the_owner(self):
-        self.assertEqual(list(b.load_config(HERE / "web.json.example")["agents"]), ["gustav"])
+    def test_the_example_settings_are_valid_and_only_the_owner_may_go_anywhere(self):
+        agents = b.load_config(HERE / "web.json.example")["agents"]
+        self.assertEqual([u for u, a in agents.items() if "*" in a["sites"]], ["gustav"])
+        self.assertEqual((agents["home-server-curator"]["name"], agents["home-server-curator"]["verbs"]), ("kino", ["read", "links"]))
 
 
 class Robots(Base):

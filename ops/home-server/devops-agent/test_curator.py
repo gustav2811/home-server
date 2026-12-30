@@ -622,6 +622,22 @@ class Launcher(unittest.TestCase):
         self.assertIn("does not support this model", str(ctx.exception))
 
 
+    def test_agent_gets_exactly_these_tools(self):
+        """Kino sees the family's viewing history, so its web access is reading only, through the shared browser."""
+        (c.ETC / "oauth-token").write_text("tok")
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+        with patch.dict(os.environ, clean, clear=True), \
+             patch.object(c, "Path", side_effect=lambda p: Path(str(p).replace("/etc/home-server-devops", str(c.ETC)))), \
+             patch.object(c.subprocess, "run", return_value=c.subprocess.CompletedProcess([], 0, '{"result": "hi"}', "")) as run:
+            c.run_agent("hi")
+        cmd = run.call_args.args[0]
+        start = cmd.index("--allowedTools") + 1
+        self.assertEqual(cmd[start:cmd.index("--permission-mode")],
+                         ["Bash(sudo -n /opt/home-server-devops/bin/curate:*)", "Bash(/usr/local/bin/web read:*)", "Bash(/usr/local/bin/web links:*)",
+                          "Bash(/usr/local/bin/web status)", f"Read(/{c.DESK}/**)"])
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Bash,Read")
+
+
 class AgentRun(unittest.TestCase):
     """A whole run: the launcher, a scripted agent calling the real tools, and the morning card."""
 
