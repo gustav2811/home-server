@@ -218,7 +218,7 @@ class _Pass:
         self._stray_tags(rows)
         blocked_series: dict[str, str] = {}
         for row in kinds["Movie"]:
-            folder = {str(PurePosixPath(t).parent) for t in self._titles(row)}
+            folder = {str(PurePosixPath(t).parent) for t in self._titles(row) if t}
             alone = not any(str(PurePosixPath(u).parent) in folder for u in unscanned)
             if alone and self._ready(row):
                 show.append(row)
@@ -277,8 +277,8 @@ class _Pass:
 
     def _unscanned(self) -> set[str]:
         """Files on disk that Jellyfin has no item for, such as one copied in by hand a moment ago. Their folder
-        stays hidden until Jellyfin has scanned them and they carry a tag of their own. Jellyfin ignores some
-        files for good (samples, for one), so after the import timeout they no longer count."""
+        stays hidden until Jellyfin has scanned them and they carry a tag of their own. Jellyfin never
+        lists some files (samples and extras), so after the import timeout they no longer count."""
         found = {t for t in videos(self.r.root, self.r.paths.folders) if t not in self.known}
         path = self.r.state / "jellyfin" / "unscanned.json"
         try:
@@ -293,7 +293,7 @@ class _Pass:
                     "Updates": [{"Path": self.r.paths.path(t), "UpdateType": "Created"} for t in new]})
         waiting = {t for t, since in seen.items() if self.started - since < self.r._stale_after}
         for title in sorted(found - waiting):
-            self.changes.append(f"note: Jellyfin ignores {title}")
+            self.changes.append(f"note: Jellyfin doesn't list {title}; if it's an extra, viewers don't see it")
         return waiting
 
     def _stray_tags(self, rows: dict[str, dict]) -> None:

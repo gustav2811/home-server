@@ -2,6 +2,9 @@
 per-person settings, watch history and what someone is playing."""
 import time
 import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
 
 from contract import media
 from contract.record import WordRecord
@@ -256,6 +259,50 @@ class Metadata(unittest.TestCase):
                              {"Played": True, "PlayCount": 3, "IsFavorite": True}, uid)
             self.assertTrue(now["LastPlayedDate"].startswith("2026-01-02T03:04:05"))
         self.assertEqual(list((s.tmp / "state/jellyfin/history").glob("*")), [])
+
+    def test_8_tags_are_copied_to_unlocked_episodes(self) -> None:
+        """Why the reconciler locks the Tags field of episodes: without it, taking the tag off a series takes it
+        off every finished episode too, and giving it back puts it on the unready ones."""
+        s, show = self.server, "series/Library/Shed Tales"
+        title = f"{show}/Season 01/Shed Tales - S01E01.mkv"
+        video(s.library / title, None)
+        s.scan()
+        items = s.by_path()
+        s.jf.edit(items[show]["Id"], Tags=["clean-ready"])
+        self.assertEqual(s.by_path()[title]["Tags"], ["clean-ready"])
+        s.jf.edit(items[show]["Id"], Tags=[])
+        self.assertEqual(s.by_path()[title]["Tags"], [])
+        s.jf.edit(items[title]["Id"], Tags=["clean-pending"], LockedFields=["Tags"])
+        s.jf.edit(items[show]["Id"], Tags=["clean-ready"])
+        self.assertEqual(s.by_path()[title]["Tags"], ["clean-pending"])
+        s.reconcile()
+
+    def test_9_known_limits(self) -> None:
+        """What a tag does not stop. If one of these fails, Jellyfin got stricter: update the README."""
+        s = self.server
+        hidden = s.by_path()[episode(3)]
+        self.assertEqual(s.seen(hidden), set())
+        plain = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # The raw stream address asks for no sign-in at all, for any item, by anyone who knows its id.
+        with plain.open(f"{s.jf.url}/Videos/{hidden['Id']}/stream?static=true") as answer:
+            self.assertEqual(answer.status, 200)
+        for path in ("Download", "File"):
+            with self.assertRaises(urllib.error.HTTPError):
+                plain.open(f"{s.jf.url}/Items/{hidden['Id']}/{path}?api_key={s.viewer.token}")
+        # Extras aren't in any list the reconciler could check. They don't inherit the tag either, so they stay hidden.
+        video(s.library / SHOW / "extras" / "Making of.mkv", None)
+        s.scan()
+        s.reconcile()
+        with self.assertRaises(JellyfinError):                  # the series is hidden until the import timeout is over
+            s.viewer.get(f"Items/{s.by_path()[SHOW]['Id']}/SpecialFeatures", userId=s.viewer_id)
+        with mock.patch("jellyfin.releaser.time.time", return_value=time.time() + 3600):
+            s.reconcile()
+        extras = s.viewer.get(f"Items/{s.by_path()[SHOW]['Id']}/SpecialFeatures", userId=s.viewer_id)
+        self.assertEqual(extras, [])
+        admin = next(u["Id"] for u in s.jf.users() if key(u["Id"]) != key(s.viewer_id))
+        [extra] = s.jf.get(f"Items/{s.by_path()[SHOW]['Id']}/SpecialFeatures", userId=admin)
+        with self.assertRaises(JellyfinError):
+            s.viewer.get(f"Items/{extra['Id']}", userId=s.viewer_id)
 
 
 if __name__ == "__main__":

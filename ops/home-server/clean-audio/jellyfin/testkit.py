@@ -79,15 +79,15 @@ def wait(what: str, probe: Callable[[], Any], timeout: float = 60, every: float 
 
 
 @functools.lru_cache(maxsize=None)
-def _clip(suffix: str) -> Path:
+def _clip(suffix: str, repeat: int) -> Path:
     folder = Path(tempfile.mkdtemp(prefix="clean-audio-clip-"))
     atexit.register(shutil.rmtree, folder, ignore_errors=True)
     path = folder / f"clip{suffix}"
-    media.make_clip(path, ["We should look at the garden today.", "What the banana are you doing?"])
+    media.make_clip(path, ["We should look at the garden today.", "What the banana are you doing?"] * repeat)
     return path
 
 
-def video(path: Path, clean: str | None = "mis", seconds: float | None = None) -> Path:
+def video(path: Path, clean: str | None = "mis", seconds: float | None = None, repeat: int = 1) -> Path:
     """A generated clip, with a clean audio and subtitle track in that language code when `clean` is set.
 
     Each file differs (a random tag), so no two share a fingerprint. Written beside the target and renamed, as
@@ -102,7 +102,7 @@ def video(path: Path, clean: str | None = "mis", seconds: float | None = None) -
                    "-f", "lavfi", "-i", f"sine=220:duration={seconds}", "-c:v", "libx264", "-preset", "ultrafast",
                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k", "-metadata:s:a:0", "language=eng", *unique])
     else:
-        source = _clip(path.suffix)
+        source = _clip(path.suffix, repeat)
         streams = media.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of",
                              "default=nk=1:nw=1", source]).stdout.decode().split()
         extra: list[object] = []
@@ -370,9 +370,9 @@ class Server:
             raise AssertionError(releaser.last_problems)
         return done
 
-    def finish(self, title: str, code: str = "mis", **extra: Any) -> None:
+    def finish(self, title: str, code: str = "mis", repeat: int = 1, **extra: Any) -> None:
         """What the job does: a new file with a clean track replaces the old one, and the record describes it."""
-        path = video(self.library / title, code)
+        path = video(self.library / title, code, repeat=repeat)
         self.record(title, codes=(code,), **extra)
         self.truth[title] = path.stat().st_ino
 

@@ -1,5 +1,5 @@
 // Drives the web client that the Jellyfin container serves, as a viewer would. Used by test_container_web.py.
-// Reads a job from argv: {url, user, password, play: [{id, audio, subtitle}], settings: bool}. Prints one JSON line.
+// Reads a job from argv: {url, user, password, play: [id], thenNext: id, settings: bool}. Prints one JSON line.
 const { chromium } = require('playwright');
 
 const job = JSON.parse(process.argv[2]);
@@ -25,31 +25,53 @@ async function ticked(page, button) {
         ticked: !!row.querySelector('.actionsheetMenuItemIcon.check') &&
             getComputedStyle(row.querySelector('.actionsheetMenuItemIcon.check')).visibility !== 'hidden'
     })));
-    await page.keyboard.press('Escape');
+    await page.mouse.click(5, 360);  // the backdrop closes the menu without choosing
     await sheet.waitFor({ state: 'hidden' });
     return { chosen: rows.filter(r => r.ticked).map(r => r.text), menu: rows.map(r => r.text) };
 }
 
 async function play(page, id) {
-    const requests = [];
-    const note = r => { if (/\/(master|main|stream|live)\b.*(AudioStreamIndex|static)/i.test(r.url())) requests.push(r.url()); };
-    page.on('request', note);
-    const info = page.waitForResponse(r => /PlaybackInfo/.test(r.url()) && r.request().method() === 'POST');
+    return describe(page, id, await start(page, id));
+}
+
+const playbackInfo = page => page.waitForResponse(r => /PlaybackInfo/.test(r.url()) && r.request().method() === 'POST');
+
+async function start(page, id) {
+    await page.goto('about:blank');  // a fresh start: otherwise the previous title's page is still there to click on
     await page.goto(`${job.url}/web/#/details?id=${id}`);
-    await page.locator('.btnPlay:visible').first().click();
-    const answer = await info;
+    const button = page.locator('.btnPlay:visible').first();
+    await button.waitFor({ state: 'visible' });
+    const info = playbackInfo(page);
+    await button.click();
+    return info;
+}
+
+// What was asked for, what the server chose, and what the player's own menus say is on.
+async function describe(page, id, answer) {
     const sent = answer.request().postDataJSON();
     const source = (await answer.json()).MediaSources[0];
     await page.waitForFunction(() => { const v = document.querySelector('video'); return v && v.currentTime > 0.5; });
-    const started = await page.evaluate(() => { const v = document.querySelector('video'); return { at: v.currentTime, src: v.currentSrc }; });
-    const audio = await ticked(page, '.btnAudio');
-    const subtitles = await ticked(page, '.btnSubtitles');
-    page.off('request', note);
-    await page.goBack();
-    await page.waitForFunction(() => !document.querySelector('video'));
-    return { id, sent: { audio: sent.AudioStreamIndex, subtitle: sent.SubtitleStreamIndex }, server: {
-        audio: source.DefaultAudioStreamIndex, subtitle: source.DefaultSubtitleStreamIndex,
-        directPlay: source.SupportsDirectPlay, transcodes: !!source.TranscodingUrl }, started, audio, subtitles, requests };
+    const stream = new URLSearchParams((source.TranscodingUrl || '').split('?')[1]);
+    return {
+        id, asked: answer.url(), sentAudio: sent.AudioStreamIndex, chosenAudio: source.DefaultAudioStreamIndex,
+        chosenSubtitle: source.DefaultSubtitleStreamIndex, streamAudio: stream.get('AudioStreamIndex'),
+        why: stream.get('TranscodeReasons'), audio: await ticked(page, '.btnAudio'), subtitles: await ticked(page, '.btnSubtitles')
+    };
+}
+
+// Let an episode run out, see what follows by itself, and then what follows that.
+async function playThenNext(page, id) {
+    const opened = [];
+    page.on('request', r => { const m = /Items\/(\w+)\/PlaybackInfo/i.exec(r.url()); if (m) opened.push(m[1]); });
+    const toTheEnd = () => page.evaluate(() => { const v = document.querySelector('video'); v.currentTime = v.duration - 2; });
+    await describe(page, id, await start(page, id));
+    const info = playbackInfo(page);
+    await toTheEnd();
+    const next = await describe(page, null, await info);
+    await toTheEnd();
+    await page.waitForFunction(() => { const v = document.querySelector('video'); return !v || v.ended; });
+    await page.waitForTimeout(8000);  // long enough for another to start
+    return { next, opened, stillPlaying: await page.evaluate(() => { const v = document.querySelector('video'); return !!v && !v.ended && !v.paused; }) };
 }
 
 // Open each settings page and press Save without touching anything.
@@ -83,6 +105,7 @@ async function saveSettings(page) {
         });
         try {
             for (const id of job.play || []) out.played.push(await play(page, id));
+            if (job.thenNext) out.next = await playThenNext(page, job.thenNext);
             if (job.settings) out.settings = await saveSettings(page);
         } catch (e) {
             out.failed = String(e);
