@@ -1,0 +1,441 @@
+"""Decides what the people with clean audio on may see, and keeps Jellyfin's tags honest.
+
+A film or episode is shown when its file is ready (library.Readiness). In Jellyfin that means:
+
+  ready film        the ready tag
+  ready episode     the ready tag, and its Tags field locked
+  unready episode   the blocking tag, and its Tags field locked
+  series            the ready tag, only while every episode and every file in its folder is accounted for
+  season            neither tag, and its Tags field locked
+
+Episodes inherit the series tag, so the blocking tag is what hides an unready one. The lock matters because
+Jellyfin copies a tag that is added to or removed from a series onto each of its seasons and episodes, unless
+their Tags field is locked. It also makes both tags survive "Replace all metadata".
+
+Every pass hides first and shows last, and checks again after showing. If something can't be hidden while
+Jellyfin does answer, the ready tag itself is blocked for every viewer until a pass succeeds.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import time
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterator
+
+from contract.record import HELD, READY, RELEASED, Fingerprint, TitleRecord, write_json
+
+from .api import Jellyfin, JellyfinError, key
+from .history import History
+from .library import PathMap, Readiness, videos
+from .viewers import Viewers
+
+FIELDS = "Path,Tags,Settings,Overview,MediaSources"
+
+
+class Releaser:
+    def __init__(self, config: dict, jf: Jellyfin | None = None, languages: Callable | None = None):
+        self.config = config
+        self.jf = jf or Jellyfin.from_config(config)
+        self.ready_tag, self.blocking_tag = config["jellyfin"]["ready_tag"], config["jellyfin"]["blocking_tag"]
+        self.paths = PathMap(config["jellyfin"]["path_map"])
+        self.viewers = Viewers(config, self.jf)
+        self.ready = Readiness(config, self.viewers.codes(), **({"languages": languages} if languages else {}))
+        self.root, self.state = Path(config["library_root"]), Path(config["state_dir"])
+        self.imports = self.state / "imports"        # the arr containers mount this and write markers into it
+        self.history = History(self.state, self.jf, self.find)
+        self._stale_after = config["jellyfin"]["import_timeout_minutes"] * 60
+
+    # ---------- the contract ----------
+
+    def is_ready(self, title: str) -> bool:
+        ready = self.ready(title)
+        self.ready.save()
+        return ready
+
+    def playing(self, title: str) -> bool:
+        """Someone is watching this file now, on any device. Raises if Jellyfin can't say."""
+        for session in self.jf.get("Sessions"):
+            item = session.get("NowPlayingItem")
+            if not item:
+                continue
+            source = (session.get("PlayState") or {}).get("MediaSourceId")
+            row = self.jf.item(item["Id"])  # raises when it can't be found
+            titles = {key(s["Id"]): self.paths.title(s.get("Path")) for s in row.get("MediaSources") or []}
+            titles = {t for s, t in titles.items() if s == key(source or "")} or {self.paths.title(row.get("Path")),
+                                                                                *titles.values()}
+            if title in titles:
+                return True
+        return False
+
+    def copy_history(self, old_title: str, new_title: str, dry_run: bool = True) -> None:
+        """Never raises for Jellyfin's sake: what can't be copied now is kept and retried by each pass."""
+        self.history.copy(old_title, new_title, dry_run)
+
+    def reconcile(self, dry_run: bool = True) -> list[str]:
+        """What was (or would be) changed. Problems are in `last_problems`, and in the heartbeat file."""
+        with self._alone():
+            return _Pass(self, dry_run).run()
+
+    # ---------- for the owner ----------
+
+    def find(self, title: str) -> dict | None:
+        """Jellyfin's item for a library file."""
+        name = PurePosixPath(title).name
+        for row in self.jf.items(IncludeItemTypes="Movie,Episode", Fields=FIELDS):
+            if any(p and p.endswith(name) and self.paths.title(p) == title for p in _paths(row)):
+                return row
+        return None
+
+    def release(self, title: str, dry_run: bool = True) -> TitleRecord:
+        """The owner lets a held title through as it is."""
+        record = self.ready.store.load(title)
+        if record is None or record.status != HELD:
+            raise ValueError(f"{title} isn't held ({record.status if record else 'no record'})")
+        path = self.root / title
+        if not record.source.matches(path):
+            raise ValueError(f"{title} is not the file that was held; it has to be processed again")
+        record.status, record.output = RELEASED, Fingerprint.of(path)
+        record.updated = _now()
+        if not dry_run:
+            self.ready.store.save(record)
+        return record
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        folder = self.state / "jellyfin"
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / "lock", "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            yield
+
+
+class _Pass:
+    """One reconcile pass."""
+
+    def __init__(self, releaser: Releaser, dry_run: bool):
+        self.r, self.dry_run = releaser, dry_run
+        self.jf, self.ready_tag, self.blocking_tag = releaser.jf, releaser.ready_tag, releaser.blocking_tag
+        self.changes: list[str] = []
+        self.problems: list[str] = []
+        self.unhidden = 0                          # things that should be hidden and couldn't be
+        self.started = time.time()
+
+    def run(self) -> list[str]:
+        try:
+            self._import_folders()                 # what an import is about to replace: before anything slow
+            self._everything()
+        except (JellyfinError, OSError, ValueError, KeyError, TypeError) as exc:
+            self.problems.append(f"stopped: {type(exc).__name__}: {exc}")
+            self.unhidden += not isinstance(exc, JellyfinError) or exc.status is not None
+        if self.unhidden and not self.dry_run:
+            try:
+                self.r.viewers.hide_everything()
+                self.problems.append("something couldn't be hidden, so everything is hidden from these viewers")
+            except JellyfinError as exc:
+                self.problems.append(f"couldn't hide everything: {exc}")
+        self.r.ready.save()
+        self._heartbeat()
+        return list(dict.fromkeys(self.changes))
+
+    def _heartbeat(self) -> None:
+        """Monitoring alerts when `last_ok` is old: the pass stopped running, or keeps failing."""
+        self.r.last_problems = self.problems
+        if self.dry_run:
+            return
+        path = self.r.state / "jellyfin" / "heartbeat.json"
+        try:
+            last_ok = json.loads(path.read_text(encoding="utf-8")).get("last_ok")
+        except (OSError, ValueError, AttributeError):
+            last_ok = None
+        write_json(path, {"ran": _now(), "last_ok": last_ok if self.problems else _now(), "changes": len(self.changes),
+                          "seconds": round(time.time() - self.started, 1), "problems": self.problems[:50]})
+
+    # ---------- imports under way ----------
+
+    def _markers(self) -> dict[Path, dict]:
+        """Written by the import script. An unreadable one still counts, for no particular folder."""
+        out = {}
+        try:
+            names = sorted(self.r.imports.glob("*.json"))
+        except OSError:
+            names = []
+        for path in names:
+            try:
+                age = time.time() - path.stat().st_mtime
+                data = json.loads(path.read_text(encoding="utf-8"))
+                folder = self.r.paths.title(str(data["folder"]))
+                destination = self.r.paths.title(str(data["destination"]))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, KeyError, TypeError):
+                age, folder, destination = time.time() - path.stat().st_mtime, None, None
+            out[path] = {"folder": folder, "destination": destination,
+                         "stale": not -120 < age < self.r._stale_after}
+        return out
+
+    def _import_folders(self) -> None:
+        """The script does this itself, unless Jellyfin was down. Then this is the first thing that happens."""
+        markers = [m for m in self._markers().values() if m["folder"]]
+        if not markers:
+            return
+        for row in self.jf.items(IncludeItemTypes="Series,Season,Movie,Episode", Fields=FIELDS, Tags=self.ready_tag):
+            titles = [t for t in self._titles(row) if t]
+            if row["Type"] == "Episode":
+                hit = any(m["destination"] in titles for m in markers) and not self._ready(row)
+            else:
+                hit = any(t == m["folder"] or t.startswith(m["folder"] + "/") for t in titles for m in markers) \
+                    and not (row["Type"] == "Movie" and self._ready(row))
+            if hit:
+                self._hide(row, "its import is under way")
+
+    # ---------- the pass ----------
+
+    def _everything(self) -> None:
+        rows = {key(r["Id"]): r for r in self.jf.items(IncludeItemTypes="Movie,Series,Season,Episode,BoxSet",
+                                                       Fields=FIELDS)}
+        kinds = defaultdict(list)
+        for row in rows.values():
+            kinds[row["Type"]].append(row)
+        episodes, seasons = defaultdict(list), defaultdict(list)
+        for row in kinds["Episode"]:
+            if row.get("LocationType") != "Virtual":  # an episode the library doesn't have
+                episodes[key(row.get("SeriesId") or "")].append(row)
+        for row in kinds["Season"]:
+            seasons[key(row.get("SeriesId") or "")].append(row)
+
+        markers = self._markers()
+        self.known = {t for row in rows.values() for p in _paths(row) if (t := self.r.paths.title(p))}
+        unscanned = self._unscanned()
+
+        # 1. Hide, before anything is shown.
+        show: list[dict] = []
+        self._stray_tags(rows)
+        blocked_series: dict[str, str] = {}
+        for row in kinds["Movie"]:
+            folder = {str(PurePosixPath(t).parent) for t in self._titles(row)}
+            alone = not any(str(PurePosixPath(u).parent) in folder for u in unscanned)
+            if alone and self._ready(row):
+                show.append(row)
+            else:
+                self._hide(row, "not ready")
+        for row in kinds["Episode"]:
+            if row.get("LocationType") == "Virtual":
+                continue
+            if self._ready(row):
+                show.append(row)
+            elif not self._hide(row, "not ready"):
+                blocked_series[key(row.get("SeriesId") or "")] = "an episode couldn't be hidden"
+        for row in kinds["Season"]:
+            self._edit(row, self._lock(row, drop={self.ready_tag, self.blocking_tag}), "season")
+
+        good_series = []
+        for row in kinds["Series"]:
+            sid, title = key(row["Id"]), self.r.paths.title(row.get("Path"))
+            mine = [m for m in markers.values() if not m["stale"] and m["folder"] == title
+                    and not self._landed(m)]
+            why = (blocked_series.get(sid) or blocked_series.get("")
+                   or (title is None and "its folder isn't in path_map")
+                   or (mine and "its import is under way")
+                   or (any(u.startswith(f"{title}/") for u in unscanned) and "it has a file Jellyfin hasn't scanned")
+                   or (not any(self._ready(e) for e in episodes[sid]) and "it has no ready episode"))
+            if why:
+                self._hide(row, why)
+            else:
+                good_series.append(row)
+        for row in kinds["BoxSet"]:
+            # Kino and the Top 10 job add the tag to their shelves. Here it only goes when nothing inside is ready.
+            if self.ready_tag in (row.get("Tags") or []) and not self._any_ready_inside(row, rows, good_series):
+                self._hide(row, "nothing in it is ready")
+
+        # 2. Show. A series goes last, once its episodes carry their own tags and locks.
+        for row in show:
+            self._show(row)
+        for row in good_series:
+            self._show_series(row)
+
+        # 3. The rest.
+        if not self.unhidden:
+            done, problems = self.r.viewers.reapply(self.dry_run)
+            self.changes += done
+            self.problems += problems
+        self.changes += self.r.history.pending(self.dry_run)
+        self._clear_markers(markers)
+
+    def _titles(self, row: dict) -> list[str | None]:
+        return [self.r.paths.title(p) for p in _paths(row)] or [None]
+
+    def _ready(self, row: dict) -> bool:
+        """Every version of the title, because all of them are in the player's menu."""
+        titles = self._titles(row)
+        return (row.get("PartCount") or 1) == 1 and all(t is not None and self.r.ready(t) for t in titles)
+
+    def _unscanned(self) -> set[str]:
+        """Files on disk that Jellyfin has no item for, such as one copied in by hand a moment ago. Their folder
+        stays hidden until Jellyfin has scanned them and they carry a tag of their own. Jellyfin ignores some
+        files for good (samples, for one), so after the import timeout they no longer count."""
+        found = {t for t in videos(self.r.root, self.r.paths.folders) if t not in self.known}
+        path = self.r.state / "jellyfin" / "unscanned.json"
+        try:
+            before = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            before = {}
+        seen = {t: min(before.get(t, self.started), self.started) for t in found}
+        if not self.dry_run and seen != before:
+            write_json(path, seen)
+            if new := sorted(found - before.keys()):
+                self.jf.call("POST", "Library/Media/Updated", body={
+                    "Updates": [{"Path": self.r.paths.path(t), "UpdateType": "Created"} for t in new]})
+        waiting = {t for t, since in seen.items() if self.started - since < self.r._stale_after}
+        for title in sorted(found - waiting):
+            self.changes.append(f"note: Jellyfin ignores {title}")
+        return waiting
+
+    def _stray_tags(self, rows: dict[str, dict]) -> None:
+        """The ready tag on a library or a plain folder would show everything below it. Libraries outside
+        path_map (music, home videos) are the owner's to tag."""
+        for row in self.jf.items(Tags=self.ready_tag, Fields=FIELDS):
+            if key(row["Id"]) not in rows and self.r.paths.title(row.get("Path")):
+                self._hide(row, f"a {row['Type']} is never tagged")
+        for folder in self.jf.get("Library/MediaFolders").get("Items", []):
+            if folder.get("CollectionType") in ("movies", "tvshows"):
+                row = self.jf.item(folder["Id"])
+                if self.ready_tag in (row.get("Tags") or []):
+                    self._hide(row, "a whole library is never tagged")
+
+    def _any_ready_inside(self, box: dict, rows: dict[str, dict], good_series: list[dict]) -> bool:
+        good = {key(r["Id"]) for r in good_series}
+        # Without Recursive, Jellyfin gives an API key nothing here.
+        for child in self.jf.items(ParentId=box["Id"], IncludeItemTypes="Movie,Series,Episode"):
+            row = rows.get(key(child["Id"]))
+            if row and (key(row["Id"]) in good or row["Type"] in ("Movie", "Episode") and self._ready(row)):
+                return True
+        return False
+
+    # ---------- changes ----------
+
+    def _lock(self, row: dict, drop: set[str], add: str | None = None) -> dict:
+        tags = [t for t in row.get("Tags") or [] if t not in drop and t != add] + ([add] if add else [])
+        return {"Tags": tags, "LockedFields": [*dict.fromkeys([*(row.get("LockedFields") or []), "Tags"])]}
+
+    def _edit(self, row: dict, want: dict, why: str) -> bool:
+        differ = {k: v for k, v in want.items() if (sorted(v) != sorted(row.get(k) or []) if isinstance(v, list)
+                                                    else v != row.get(k))}
+        if not differ:
+            return True
+        name = self.r.paths.title(row.get("Path")) or row.get("Path") or row.get("Name")
+        self.changes.append(f"{name}: " + ", ".join(
+            f"{k} -> {json.dumps(v, ensure_ascii=False)}" for k, v in differ.items()) + f" ({why})")
+        if self.dry_run:
+            return True
+        try:
+            self.jf.edit(row["Id"], **want)
+        except JellyfinError as exc:
+            self.problems.append(f"{name}: {exc}")
+            if exc.status == 404:   # gone since we listed it
+                return True
+            return False
+        row.update(want)
+        return True
+
+    def _hide(self, row: dict, why: str) -> bool:
+        """True when it is hidden now."""
+        if row["Type"] == "Episode":
+            want = self._lock(row, {self.ready_tag}, self.blocking_tag)
+        elif self.ready_tag in (row.get("Tags") or []):
+            want = {"Tags": [t for t in row["Tags"] if t != self.ready_tag]}
+        else:
+            return True
+        if self._edit(row, want, why):
+            if row["Type"] not in ("Movie", "Episode") or all(
+                    [self._edit(s, self._lock(s, {self.ready_tag}, self.blocking_tag), why)
+                     for s in self._other_versions(row)]):
+                return True
+        self.unhidden += 1
+        return False
+
+    def _other_versions(self, row: dict) -> list[dict]:
+        """Each version of a title is an item of its own, with its own tags."""
+        ids = {key(s["Id"]) for s in row.get("MediaSources") or [] if s.get("Id")} - {key(row["Id"])}
+        return self.jf.items(Ids=",".join(sorted(ids)), Fields=FIELDS) if ids else []
+
+    def _show(self, row: dict) -> None:
+        if row["Type"] == "Episode":
+            want = self._lock(row, {self.blocking_tag}, self.ready_tag)
+        else:
+            want = {"Tags": [t for t in row.get("Tags") or [] if t not in (self.ready_tag, self.blocking_tag)]
+                    + [self.ready_tag]}
+        for source in self._other_versions(row):
+            self._edit(source, self._lock(source, {self.blocking_tag}, self.ready_tag), "ready")
+        self._edit(row, {**want, **self._description(row)}, "ready")
+        if not self.dry_run and not self._ready(row):  # replaced while we were at it
+            self._hide(row, "it changed")
+
+    def _show_series(self, row: dict) -> None:
+        if self.ready_tag in (row.get("Tags") or []):
+            return
+        title = self.r.paths.title(row.get("Path"))
+        if self._busy(title):
+            return
+        self._edit(row, {"Tags": [*(row.get("Tags") or []), self.ready_tag]}, "every episode is accounted for")
+        # An import may have started since we looked. Its script writes the marker first and takes the tag off
+        # second, so either it comes after us and does that itself, or the marker is here to be seen now.
+        if not self.dry_run and (self._busy(title) or self._new_episode(row)):
+            self._hide(row, "something arrived meanwhile")
+
+    def _busy(self, title: str | None) -> bool:
+        return any(m["folder"] == title and not m["stale"] and not self._landed(m)
+                   for m in self._markers().values())
+
+    def _new_episode(self, series: dict) -> bool:
+        rows = self.jf.items(ParentId=series["Id"], IncludeItemTypes="Episode", Fields="Path,Tags")
+        return any(r.get("LocationType") != "Virtual" and not {self.ready_tag, self.blocking_tag} & set(r.get("Tags") or [])
+                   for r in rows)
+
+    def _landed(self, marker: dict) -> bool:
+        """The file is on disk and Jellyfin has an item for it, which by now carries the right tag."""
+        title = marker["destination"]
+        return bool(title) and title in self.known and (self.r.root / title).is_file()
+
+    def _clear_markers(self, markers: dict[Path, dict]) -> None:
+        for path, marker in markers.items():
+            landed = self._landed(marker)
+            if landed or marker["stale"]:
+                name = marker["destination"] or path.name
+                self.changes.append(f"import of {name}: " + ("finished" if landed else "gave up waiting for it"))
+                if not self.dry_run:
+                    path.unlink(missing_ok=True)
+
+    # ---------- the warning line ----------
+
+    def _description(self, row: dict) -> dict:
+        """Put the very-sweary line on top of the description, once, or take an old one off."""
+        text = row.get("Overview") or ""
+        template = self.r.config["warning"]["text"]
+        old = re.compile(r"\A(?:" + re.escape(template).replace(re.escape("{rate}"), r"[\d.,]+") + r"\s*)+")
+        plain = old.sub("", text)
+        titles = self._titles(row)
+        try:
+            record = self.r.ready.store.load(titles[0]) if titles[0] else None
+        except (ValueError, OSError):
+            record = None
+        if record and record.status == READY and record.very_sweary and record.duration > 0:
+            rate = max(1, round(len(record.removed) / (record.duration / 60)))
+            plain = template.format(rate=rate) + (f"\n\n{plain}" if plain else "")
+        return {"Overview": plain} if plain != text else {}
+
+
+def _paths(row: dict) -> list[str]:
+    """The item's own file and every other version of it."""
+    if row["Type"] not in ("Movie", "Episode"):
+        return [row["Path"]] if row.get("Path") else []
+    return list(dict.fromkeys(p for p in [row.get("Path"), *(s.get("Path") for s in row.get("MediaSources") or [])] if p))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
