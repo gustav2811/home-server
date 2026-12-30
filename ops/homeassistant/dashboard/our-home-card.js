@@ -5,6 +5,8 @@
 
 const DEAD = ["unavailable", "unknown"];
 const REPLY_MS = 8000;
+const HOLD_MS = 450;
+const STORE = "our_home"; // where saved colours are kept, per person
 const ROOMS = ["study", "living", "kitchen"];
 const ROOM_NAMES = { study: "Study", living: "Living", kitchen: "Kitchen" };
 // What each kind of weather is called, and what it puts in the sky.
@@ -68,7 +70,7 @@ export function describe(hass, config, now = new Date()) {
     const brightness = state?.attributes.brightness;
     const level = on ? (brightness == null ? 100 : Math.max(1, Math.round(brightness / 2.55))) : 0;
     if (dead) quiet.push(name);
-    rooms[key] = { entity, name, dead, on, level, dimmable: entity.startsWith("light.") };
+    rooms[key] = { entity, name, dead, on, level, colour: on ? lampColour(state.attributes) : null };
   }
 
   const plug = states[config.coffee.entity];
@@ -117,12 +119,48 @@ export function describe(hass, config, now = new Date()) {
   };
 }
 
-/** Wall colour for a brightness from 0 (dark room) to 100. */
-export function wallColour(level) {
-  const dark = [93, 60, 75], lit = [255, 205, 112];
-  const t = level ? 0.68 + level / 312 : 0;
-  return `rgb(${dark.map((v, i) => Math.round(v + (lit[i] - v) * t)).join(", ")})`;
+/** [r, g, b] for a hue (0-360) and saturation (0-100) at full brightness. */
+export function hueColour([hue, saturation]) {
+  return [5, 3, 1].map((n) => {
+    const k = (n + hue / 60) % 6;
+    return Math.round(255 * (1 - (saturation / 100) * Math.max(0, Math.min(k, 4 - k, 1)))) + 0;
+  });
 }
+
+/** Roughly how white light of this temperature looks on a screen. */
+export function whiteColour(kelvin) {
+  const t = Math.max(0, Math.min(1, (kelvin - 2000) / 4500));
+  const [from, to, part] = t < 0.6 ? [[255, 176, 92], [255, 232, 206], t / 0.6] : [[255, 232, 206], [226, 236, 255], (t - 0.6) / 0.4];
+  return from.map((v, n) => Math.round(v + (to[n] - v) * part));
+}
+
+/** The colour a lamp is set to: { hs } or { kelvin }, or null when off or plain. */
+export function lampColour(attributes = {}) {
+  if (attributes.color_mode === "color_temp") return attributes.color_temp_kelvin ? { kelvin: attributes.color_temp_kelvin } : null;
+  return attributes.hs_color ? { hs: attributes.hs_color.map(Math.round) } : null;
+}
+
+/** Whether two colours are the same to the eye: lamps report back slightly rounded values. */
+export function sameColour(a, b) {
+  if (!a || !b || !a.hs !== !b.hs) return false;
+  if (a.kelvin) return Math.abs(a.kelvin - b.kelvin) <= 50;
+  const turn = Math.abs(a.hs[0] - b.hs[0]);
+  return Math.min(turn, 360 - turn) <= 2 && Math.abs(a.hs[1] - b.hs[1]) <= 2;
+}
+
+const WARM = [255, 205, 112];
+const shown = (colour) => !colour ? WARM : colour.hs ? hueColour(colour.hs) : whiteColour(colour.kelvin);
+const css = (rgb) => `rgb(${rgb.join(", ")})`;
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t) + 0);
+
+/** Wall colour for a brightness from 0 (dark room) to 100, lit in the lamp's own colour. */
+export function wall(level, colour) {
+  const lit = colour?.kelvin ? mix(WARM, shown(colour), 0.5) : shown(colour);
+  return mix([93, 60, 75], lit, level ? 0.68 + level / 312 : 0);
+}
+
+/** Whether dark writing reads better than light writing on this colour. */
+export const isPale = ([r, g, b]) => r * 0.299 + g * 0.587 + b * 0.114 > 135;
 
 // Drops and flakes fall one row (60) and start again, so the loop has no seam.
 const falling = (mark, shift = 0) => {
@@ -137,15 +175,14 @@ const cloud = (id, x, y, size) => `<g id="${id}" class="fade cloud"><g transform
 
 const TEMPLATE = `
 <style>
-:host { display: block; }
+:host { display: block; font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
+  line-height: 1.25; -webkit-user-select: none; user-select: none; }
 * { box-sizing: border-box; }
 .card { --ink: #3a1f2b; --sky: #f3c3b1; --orb: #fff3e4; --hill: #7f9c62;
   max-width: 520px; margin: 0 auto; overflow: hidden; display: flex; flex-direction: column;
   min-height: calc(100vh - var(--header-height, 56px) - env(safe-area-inset-top, 0px));
   min-height: calc(100dvh - var(--header-height, 56px) - env(safe-area-inset-top, 0px));
-  background: var(--sky); color: var(--ink);
-  font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
-  line-height: 1.25; -webkit-user-select: none; user-select: none; }
+  background: var(--sky); color: var(--ink); }
 .card { --cloud: #fff3e4; --drop: #6f8295; transition: background 1s; }
 .card.golden { --sky: #f7b58d; --orb: #ffdf9b; --cloud: #ffe3cf; }
 .card.day { --orb: #ffd98a; }
@@ -205,7 +242,33 @@ input::-moz-range-thumb { width: 36px; height: 36px; border: 0; border-radius: 5
   font-size: 16px; font-weight: 700; }
 #switch:disabled { opacity: .5; }
 #switch:active { filter: brightness(1.15); }
-@media (prefers-reduced-motion: reduce) { .card, svg .fade { transition: none; } svg * { animation: none !important; } .room.wait { animation: none; background: #ffffff3d; } }
+.room, .top { -webkit-touch-callout: none; transition: transform .2s; }
+.room.press, .top.press { transform: scale(.96); }
+dialog { width: 100%; max-width: 520px; margin: auto auto 0; border: 0; padding: 0; color: #ffeee2; background: #3b2233;
+  border-radius: 28px 28px 0 0; max-height: 94dvh; overflow: hidden auto; overscroll-behavior: contain; animation: rise .32s cubic-bezier(.2,.9,.3,1); }
+dialog::backdrop { background: #1a0d15a6; }
+@keyframes rise { from { transform: translateY(100%); } }
+#grab { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 22px 20px 8px; touch-action: none; cursor: grab; }
+#grab::before { content: ""; position: absolute; top: 8px; left: 50%; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: #ffffff59; }
+h2 { margin: 0; font-size: 22px; }
+#done, #edit { min-width: 44px; min-height: 44px; padding: 0 4px; font-size: 17px; font-weight: 600; color: #ffcd70; }
+.sheet { display: grid; gap: 14px; padding: 0 20px calc(20px + env(safe-area-inset-bottom, 0px)); }
+#wheel { position: relative; width: min(270px, 72vw, 38dvh); aspect-ratio: 1; margin: 0 auto; border-radius: 50%; touch-action: none; cursor: pointer;
+  background: radial-gradient(closest-side, #fff, #fff0), conic-gradient(red, #ff0, lime, cyan, blue, #f0f, red); }
+#wheel:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
+#dot { position: absolute; width: 34px; height: 34px; margin: -17px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 1px 6px #0009; pointer-events: none; }
+.line { display: flex; justify-content: space-between; align-items: center; font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+#warmth { background: linear-gradient(90deg, #ffb870, #ffe8ce 60%, #e2ecff); }
+#warmth.idle::-webkit-slider-thumb { opacity: .35; }
+#colours { display: flex; flex-wrap: wrap; gap: 12px; }
+#colours button { position: relative; width: 48px; height: 48px; border-radius: 50%; box-shadow: inset 0 0 0 2px #ffffff40; -webkit-touch-callout: none; }
+#colours button.now { box-shadow: 0 0 0 3px #3b2233, 0 0 0 6px #fff; }
+#colours .add { font-size: 28px; line-height: 1; background: #ffffff1f; }
+#colours .gone::after { content: "\\00d7"; position: absolute; top: -5px; right: -5px; width: 22px; height: 22px; border-radius: 50%;
+  background: #fff; color: #3a1f2b; font-size: 18px; line-height: 21px; font-weight: 700; }
+#sheet-note { margin: 0; font-weight: 600; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .card, .room, .top, svg .fade { transition: none; } dialog { animation: none; } svg * { animation: none !important; } .room.wait { animation: none; background: #ffffff3d; } }
 </style>
 <div class="card">
 <header><h1 id="title"></h1><p id="line"></p><p id="notice" role="status"></p></header>
@@ -263,7 +326,17 @@ ${cloud("cloud3", 316, -66, 0.8)}${cloud("cloud1", 2, 38, 0.9)}${cloud("cloud2",
 <div class="dimmers"></div>
 <div class="row"><div><b id="coffee-name"></b><span id="coffee-line"></span></div><button id="switch"></button></div>
 </div>
-</div>`;
+</div>
+<dialog id="sheet" aria-labelledby="sheet-name">
+<div id="grab"><h2 id="sheet-name"></h2><button id="done">Done</button></div>
+<div class="sheet">
+<p id="sheet-note" role="status"></p>
+<div id="wheel" tabindex="0" role="slider" aria-label="Colour" aria-valuemin="0" aria-valuemax="360"><div id="dot"></div></div>
+<div id="warmth-box"><div class="line">White, warm to cool</div><input id="warmth" type="range" step="50" aria-label="White, warm to cool"></div>
+<div><div class="line"><span>Brightness</span><span id="bright-value"></span></div><input id="bright" type="range" min="1" max="100" aria-label="Brightness"></div>
+<div><div class="line"><span>My colours</span><button id="edit"></button></div><div id="colours"></div></div>
+</div>
+</dialog>`;
 
 class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
   setConfig(config) {
@@ -307,9 +380,13 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     this._el = Object.fromEntries([...root.querySelectorAll("[id]")].map((n) => [n.id, n]));
     this._card = root.querySelector(".card");
     this._dimmers = {};
-    for (const room of ROOMS) this._el[room].addEventListener("click", () => this._toggle(this._config[room]));
-    this._el.sky.addEventListener("click", () => this._fire(this, "hass-more-info", { entityId: this._config.weather }));
-    for (const id of ["coffee", "switch"]) this._el[id].addEventListener("click", () => this._toggle(this._config.coffee));
+    this._colours = null; // the viewer's saved colours, once read
+    for (const room of ROOMS) this._press(this._el[room], () => this._toggle(this._config[room]), () => this._more(room));
+    this._el.sky.addEventListener("click", () => this._details(this._config.weather));
+    this._buildSheet();
+    for (const id of ["coffee", "switch"]) {
+      this._press(this._el[id], () => this._toggle(this._config.coffee), () => this._details(this._config.coffee.entity));
+    }
     for (const room of ["living", "study"]) {
       if (this._config[room].entity.startsWith("light.")) this._addDimmer(room, root.querySelector(".dimmers"));
     }
@@ -317,18 +394,22 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
 
   _addDimmer(room, parent) {
     const box = document.createElement("div");
-    const top = document.createElement("button"); // opens Home Assistant's own dialog, for colour
+    const top = document.createElement("button");
     top.className = "top";
     const name = document.createElement("span"), value = document.createElement("span");
     name.textContent = this._config[room].name;
     top.append(name, value);
-    top.setAttribute("aria-label", `${this._config[room].name}: more settings`);
-    top.addEventListener("click", () => this._fire(this, "hass-more-info", { entityId: this._config[room].entity }));
+    top.setAttribute("aria-label", `${this._config[room].name}: colour and brightness`);
+    this._press(top, () => this._more(room), () => this._more(room));
     const input = document.createElement("input");
     Object.assign(input, { type: "range", min: 0, max: 100 });
     input.setAttribute("aria-label", `${this._config[room].name} brightness`);
-    input.addEventListener("input", () => { this._drag[room] = Number(input.value); this._update(); });
+    input.addEventListener("input", () => { if (held) return; this._drag[room] = Number(input.value); this._update(); });
+    let held = false; // a long press must not also change the brightness
+    this._press(input, () => {}, () => { held = true; delete this._drag[room]; this._more(room); });
+    input.addEventListener("pointerdown", () => { held = false; });
     input.addEventListener("change", () => {
+      if (held) { delete this._drag[room]; this._update(); return; }
       const level = Number(input.value);
       const entity = this._config[room].entity;
       const call = level ? ["light", "turn_on", { brightness_pct: level }] : ["light", "turn_off", {}];
@@ -346,6 +427,223 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     const event = new Event(type, { bubbles: true, composed: true });
     event.detail = detail;
     target.dispatchEvent(event);
+  }
+
+  _details(entity) { this._fire(this, "hass-more-info", { entityId: entity }); }
+
+  /** Tap for one thing, press and hold for another. Moving the finger cancels the hold. */
+  _press(node, tap, hold) {
+    let timer, start, held = false;
+    const stop = () => { clearTimeout(timer); node.classList.remove("press"); };
+    node.addEventListener("pointerdown", (e) => {
+      held = false;
+      if (e.button || node.disabled) return;
+      start = [e.clientX, e.clientY];
+      node.classList.add("press");
+      timer = setTimeout(() => { held = true; stop(); this._fire(window, "haptic", "medium"); hold(); }, HOLD_MS);
+    });
+    node.addEventListener("pointermove", (e) => {
+      if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) stop();
+    });
+    for (const type of ["pointerup", "pointercancel", "pointerleave"]) node.addEventListener(type, stop);
+    node.addEventListener("contextmenu", (e) => e.preventDefault());
+    node.addEventListener("click", () => { if (!held) tap(); held = false; });
+  }
+
+  /** The colour sheet for a colour lamp, Home Assistant's own dialog for anything else. */
+  _more(room) {
+    const { entity, name } = this._config[room];
+    const modes = this._hass.states[entity]?.attributes.supported_color_modes ?? [];
+    const wheel = modes.some((m) => ["hs", "xy", "rgb", "rgbw", "rgbww"].includes(m));
+    if (!wheel) return this._details(entity);
+    const { min_color_temp_kelvin: min, max_color_temp_kelvin: max } = this._hass.states[entity].attributes;
+    // "mine" is what the finger has chosen, shown until the lamp reports back.
+    this._lamp = { room, entity, name, mine: {}, next: null, busy: false };
+    const el = this._el;
+    el["sheet-name"].textContent = name;
+    el["warmth-box"].hidden = !modes.includes("color_temp");
+    Object.assign(el.warmth, { min: min ?? 2500, max: max ?? 6500 });
+    this._note("");
+    this._editing = false;
+    this._update();
+    if (!el.sheet.open) el.sheet.showModal();
+    this._loadColours();
+  }
+
+  _note(text) { this._el["sheet-note"].textContent = text; this._el["sheet-note"].hidden = !text; }
+
+  _buildSheet() {
+    const el = this._el, sheet = el.sheet;
+    const close = () => { sheet.style.transform = ""; sheet.close(); };
+    el.done.addEventListener("click", close);
+    // Only a tap that starts on the backdrop closes: letting go after the long press must not.
+    let outside = false;
+    sheet.addEventListener("pointerdown", (e) => { outside = e.target === sheet; });
+    sheet.addEventListener("click", (e) => { if (outside && e.target === sheet) close(); });
+    sheet.addEventListener("close", () => { this._lamp = null; this._update(); });
+
+    let from = null; // pull the top of the sheet down to close it
+    el.grab.addEventListener("pointerdown", (e) => {
+      if (e.target === el.done) return;
+      from = e.clientY;
+      el.grab.setPointerCapture(e.pointerId);
+    });
+    el.grab.addEventListener("pointermove", (e) => {
+      if (from !== null) sheet.style.transform = `translateY(${Math.max(0, e.clientY - from)}px)`;
+    });
+    el.grab.addEventListener("pointerup", (e) => {
+      if (from !== null && e.clientY - from > 90) close();
+      sheet.style.transform = "";
+      from = null;
+    });
+    el.grab.addEventListener("pointercancel", () => { sheet.style.transform = ""; from = null; });
+
+    let turning = false;
+    const pick = (e) => {
+      const box = el.wheel.getBoundingClientRect(), radius = box.width / 2;
+      const x = e.clientX - box.left - radius, y = e.clientY - box.top - radius;
+      const hue = (Math.round(Math.atan2(x, -y) * 180 / Math.PI) + 360) % 360;
+      this._paint({ hs: [hue, Math.min(100, Math.round(Math.hypot(x, y) / radius * 100))] });
+    };
+    el.wheel.addEventListener("pointerdown", (e) => { turning = true; el.wheel.setPointerCapture(e.pointerId); pick(e); });
+    el.wheel.addEventListener("pointermove", (e) => { if (turning) pick(e); });
+    for (const type of ["pointerup", "pointercancel"]) el.wheel.addEventListener(type, () => { turning = false; });
+    el.wheel.addEventListener("keydown", (e) => {
+      const step = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5] }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const [hue, saturation] = this._chosen().colour?.hs ?? [30, 50];
+      this._paint({ hs: [(hue + step[0] + 360) % 360, Math.max(0, Math.min(100, saturation + step[1]))] });
+    });
+    el.warmth.addEventListener("input", () => this._paint({ kelvin: Number(el.warmth.value) }));
+    el.bright.addEventListener("input", () => this._paint({ level: Number(el.bright.value) }));
+    el.edit.addEventListener("click", () => { this._editing = !this._editing; this._drawColours(); });
+  }
+
+  /** The lamp in the sheet: what was just chosen, else what the lamp says. */
+  _chosen() {
+    const state = this._hass.states[this._lamp.entity], { mine } = this._lamp;
+    const on = state?.state === "on";
+    return {
+      colour: mine.hs ? { hs: mine.hs } : mine.kelvin ? { kelvin: mine.kelvin } : on ? lampColour(state.attributes) : null,
+      level: mine.level ?? (on ? Math.max(1, Math.round((state.attributes.brightness ?? 255) / 2.55)) : 0),
+    };
+  }
+
+  /** Send a change to the lamp. While a finger moves, only the newest one waits its turn. */
+  _paint(change) {
+    const lamp = this._lamp;
+    const { level, ...colour } = change;
+    if (level === undefined) { delete lamp.mine.hs; delete lamp.mine.kelvin; }
+    Object.assign(lamp.mine, change);
+    lamp.next = { ...lamp.next };
+    if (level !== undefined) lamp.next.brightness_pct = level;
+    else {
+      delete lamp.next.hs_color;
+      delete lamp.next.color_temp_kelvin;
+      if (colour.hs) lamp.next.hs_color = colour.hs;
+      else lamp.next.color_temp_kelvin = colour.kelvin;
+    }
+    clearTimeout(lamp.timer);
+    this._update();
+    if (!lamp.busy) this._send(lamp);
+  }
+
+  async _send(lamp) {
+    lamp.busy = true;
+    while (lamp.next) {
+      const data = lamp.next;
+      lamp.next = null;
+      try {
+        await this._hass.callService("light", "turn_on", data, { entity_id: lamp.entity });
+        if (this._lamp === lamp) this._note("");
+      } catch {
+        this._fire(window, "haptic", "failure");
+        if (this._lamp === lamp) this._note(`${lamp.name} did not respond. Try again.`);
+        else this._say(`${lamp.name} did not respond. Try again.`);
+      }
+      await new Promise((done) => setTimeout(done, 250)); // a lamp cannot follow every movement
+    }
+    lamp.busy = false;
+    lamp.timer = setTimeout(() => { lamp.mine = {}; this._update(); }, 1500);
+  }
+
+  // Saved colours belong to the person, in Home Assistant's own per-user storage,
+  // so they follow them to every device and work without admin rights.
+  async _loadColours() {
+    try {
+      const { value } = await this._hass.callWS({ type: "frontend/get_user_data", key: STORE });
+      this._colours = value?.colours ?? [];
+    } catch { this._note("Your saved colours could not be read."); }
+    this._drawColours();
+  }
+
+  async _saveColours(colours) {
+    const before = this._colours;
+    this._colours = colours;
+    this._drawColours();
+    this._fire(window, "haptic", "success");
+    try {
+      await this._hass.callWS({ type: "frontend/set_user_data", key: STORE, value: { colours } });
+      this._note("");
+    } catch {
+      this._colours = before;
+      this._note("That could not be saved. Try again.");
+      this._drawColours();
+    }
+  }
+
+  _drawColours() {
+    if (!this._lamp) return;
+    const colours = this._colours ?? [], now = this._chosen().colour;
+    if (!colours.length) this._editing = false;
+    this._el.edit.textContent = this._editing ? "Done editing" : "Edit";
+    this._el.edit.style.visibility = colours.length ? "" : "hidden"; // keeps its room, so the sheet does not jump
+    const buttons = colours.map((colour, index) => {
+      const button = document.createElement("button");
+      button.style.background = css(shown(colour));
+      const label = colour.hs ? `hue ${colour.hs[0]}, strength ${colour.hs[1]}%` : `white ${colour.kelvin} K`;
+      button.setAttribute("aria-label", this._editing ? `Remove ${label}` : `Use ${label}`);
+      button.classList.toggle("now", sameColour(colour, now));
+      button.classList.toggle("gone", this._editing);
+      this._press(button, () => {
+        if (this._editing) return this._saveColours(colours.filter((_, i) => i !== index));
+        this._fire(window, "haptic", "light");
+        this._paint(colour);
+      }, () => { this._editing = true; this._drawColours(); });
+      return button;
+    });
+    if (!this._editing && this._colours && colours.length < 14) {
+      const add = document.createElement("button");
+      add.className = "add";
+      add.textContent = "+";
+      add.setAttribute("aria-label", "Save this colour");
+      add.disabled = !now || colours.some((c) => sameColour(c, now));
+      add.style.opacity = add.disabled ? 0.4 : 1;
+      add.addEventListener("click", () => this._saveColours([...this._colours, this._chosen().colour]));
+      buttons.push(add);
+    }
+    this._el.colours.replaceChildren(...buttons);
+  }
+
+  _drawSheet() {
+    const el = this._el, { colour, level } = this._chosen();
+    el.dot.hidden = !colour?.hs;
+    if (colour?.hs) {
+      const [hue, saturation] = colour.hs, angle = hue * Math.PI / 180;
+      el.dot.style.left = `${50 + Math.sin(angle) * saturation / 2}%`;
+      el.dot.style.top = `${50 - Math.cos(angle) * saturation / 2}%`;
+      el.dot.style.background = css(hueColour(colour.hs));
+      el.wheel.setAttribute("aria-valuenow", hue);
+    }
+    el.warmth.classList.toggle("idle", !colour?.kelvin);
+    if (colour?.kelvin) el.warmth.value = colour.kelvin;
+    el.bright.value = level || 1;
+    el["bright-value"].textContent = level ? `${level}%` : "Off";
+    const edge = `calc(22px + (100% - 44px) * ${level / 100})`;
+    el.bright.style.background = level ? `linear-gradient(90deg, ${css(shown(colour))} ${edge}, #ffffff26 ${edge})` : "#ffffff26";
+    const key = JSON.stringify([colour, this._colours, this._editing]);
+    if (key !== this._coloursKey) { this._coloursKey = key; this._drawColours(); }
   }
 
   _toggle({ entity, name }) {
@@ -401,20 +699,23 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     text(el.line, view.line);
     text(el.notice, this._problem || view.notice);
 
+    let livingPale = false;
     for (const [key, room] of Object.entries(view.rooms)) {
-      const level = this._drag[key] ?? room.level;
-      const lit = level > 0;
-      el[`${key}-wall`].style.fill = wallColour(level);
-      el[`${key}-shade`].style.fill = lit ? "#fff6d8" : key === "kitchen" ? "#5d3c4b" : "#b79a8f";
+      const chosen = this._lamp?.room === key ? this._chosen() : room;
+      const level = this._drag[key] ?? chosen.level, colour = chosen.colour;
+      const lit = level > 0, paint = wall(level, colour);
+      if (key === "living") livingPale = isPale(paint);
+      el[`${key}-wall`].style.fill = css(paint);
+      el[`${key}-shade`].style.fill = lit ? css(mix(shown(colour), [255, 255, 255], 0.75)) : key === "kitchen" ? "#5d3c4b" : "#b79a8f";
       if (key === "kitchen") el.glow.style.opacity = lit ? 0.8 : 0;
       text(el[key], `${ROOM_NAMES[key]} ${room.dead ? "?" : lit ? "on" : "off"}`);
-      this._button(el[key], room, lit);
+      this._button(el[key], room, isPale(paint));
       const dimmer = this._dimmers[key];
       if (dimmer) {
         dimmer.input.disabled = room.dead;
         if (Number(dimmer.input.value) !== level) dimmer.input.value = level;
         const edge = `calc(22px + (100% - 44px) * ${level / 100})`;
-        dimmer.input.style.background = lit ? `linear-gradient(90deg, #ffcd70 ${edge}, #2f4d2d ${edge})` : "";
+        dimmer.input.style.background = lit ? `linear-gradient(90deg, ${css(shown(colour))} ${edge}, #2f4d2d ${edge})` : "";
         text(dimmer.value, room.dead ? "" : lit ? `${level}%` : "Off");
       }
     }
@@ -423,11 +724,12 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     el.pilot.style.fill = coffee.on ? "#ff7a3d" : "#5b4a3a";
     el.steam.style.opacity = coffee.on ? 1 : 0;
     text(el.coffee, this._config.coffee.label ?? "Coffee");
-    this._button(el.coffee, coffee, (this._drag.living ?? view.rooms.living.level) > 0);
+    this._button(el.coffee, coffee, livingPale);
     text(el["coffee-name"], coffee.name);
     text(el["coffee-line"], coffee.line);
     text(el.switch, coffee.on ? "Turn off" : "Turn on");
     el.switch.disabled = coffee.dead || this._pending.has(coffee.entity);
+    if (this._lamp) this._drawSheet();
   }
 
   _sky({ sky, weather }) {
@@ -447,9 +749,9 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     el.sky.setAttribute("aria-label", `Weather: ${weather}. Show the forecast`);
   }
 
-  _button(node, item, lit) {
+  _button(node, item, pale) {
     node.disabled = item.dead;
-    node.classList.toggle("lit", lit);
+    node.classList.toggle("lit", pale);
     node.classList.toggle("wait", this._pending.has(item.entity));
     node.setAttribute("aria-pressed", String(item.on));
     node.setAttribute("aria-label", item.dead ? `${item.name}, not responding` : item.name);

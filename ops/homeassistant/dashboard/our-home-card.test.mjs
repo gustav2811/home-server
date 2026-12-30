@@ -1,7 +1,7 @@
 // Run with: node --test ops/homeassistant/dashboard/our-home-card.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConfig, describe, duration, greeting, sky, wallColour } from "./our-home-card.js";
+import { checkConfig, describe, duration, greeting, hueColour, isPale, lampColour, sameColour, sky, wall } from "./our-home-card.js";
 
 const config = {
   living: { entity: "light.a", name: "Floor lamp" }, study: { entity: "light.b", name: "Study lamp" },
@@ -58,8 +58,8 @@ test("a very dim lamp still counts as on", () => {
 test("helpers", () => {
   assert.deepEqual([4, 5, 12, 17].map((h) => greeting(new Date(2026, 0, 1, h))), ["Good evening", "Good morning", "Good afternoon", "Good evening"]);
   assert.deepEqual([-5, 59, 60, 125].map((m) => duration(m * 60000)), ["0 min", "59 min", "1 h", "2 h 5 min"]);
-  assert.equal(wallColour(0), "rgb(93, 60, 75)");
-  assert.equal(wallColour(100), "rgb(255, 205, 112)");
+  assert.deepEqual(wall(0), [93, 60, 75]);
+  assert.deepEqual(wall(100, null), [255, 205, 112]);
   assert.throws(() => checkConfig({ ...config, study: {} }), /study/);
   assert.equal(checkConfig(config), config);
 });
@@ -74,4 +74,18 @@ test("the sky follows the real weather and sun", () => {
   assert.equal(at("a new word", 40).clouds, 0);
   // Without a sun or weather the phone's own light or dark mode decides.
   assert.deepEqual([sky(undefined, undefined, true).time, sky(undefined, undefined, false).time], ["night", "day"]);
+});
+test("lamp colours", () => {
+  assert.deepEqual([[0, 100], [120, 100], [240, 100], [60, 100], [300, 50], [0, 0]].map(hueColour),
+    [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 128, 255], [255, 255, 255]]);
+  assert.deepEqual(lampColour({ color_mode: "hs", hs_color: [299.6, 40.2] }), { hs: [300, 40] });
+  // In white mode Home Assistant also reports a matching hue; the white is what was set.
+  assert.deepEqual(lampColour({ color_mode: "color_temp", color_temp_kelvin: 2700, hs_color: [28, 65] }), { kelvin: 2700 });
+  assert.equal(lampColour({}), null);
+  assert.deepEqual(wall(100, { hs: [240, 100] }), [0, 0, 255]);
+  assert.deepEqual([wall(0), wall(100), wall(100, { hs: [240, 100] })].map(isPale), [false, true, false]);
+  assert.equal(sameColour({ hs: [359, 50] }, { hs: [0, 51] }), true);
+  assert.equal(sameColour({ hs: [30, 50] }, { kelvin: 2700 }), false);
+  assert.equal(sameColour({ kelvin: 2700 }, { kelvin: 2703 }), true);
+  assert.equal(sameColour(null, null), false);
 });
