@@ -1,0 +1,40 @@
+name: Clean audio
+on:
+  pull_request:
+    paths:
+      - ops/home-server/clean-audio/**
+      - ops/home-server/jellyfin/compose.yaml
+      - ops/home-server/media-arr/compose.yaml
+      - .github/workflows/clean-audio.yml
+  push:
+    branches: [main]
+    paths:
+      - ops/home-server/clean-audio/**
+      - ops/home-server/jellyfin/compose.yaml
+      - ops/home-server/media-arr/compose.yaml
+      - .github/workflows/clean-audio.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: clean-audio-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    # The server's own version, so the same ffmpeg 8, mkvtoolnix and Python 3.14. An older ffmpeg hides faults.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [contract eval, pipeline, files, jellyfin, tests]
+    defaults:
+      run:
+        working-directory: ops/home-server/clean-audio
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix python3-venv jq
+      - run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -r requirements.txt
+      - run: ffmpeg -version | head -1; mkvmerge --version; python3 --version; docker --version
+      # As root, because the tests with a real file system need a loop device. The speech model tests skip.
+      - run: sudo PYTHON="$RUNNER_TEMP/venv/bin/python" ./run-tests.sh ${{ matrix.area }}

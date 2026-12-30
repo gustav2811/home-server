@@ -1,7 +1,7 @@
 # Clean audio
 
 Takes strong swearing and blasphemy out of films and series, for the people who ask for it. The spec is
-[`docs/clean-audio-prd.md`](../../../docs/clean-audio-prd.md). Nothing here is deployed, and M0 and M1 have not
+[`docs/clean-audio-prd.md`](../../../docs/clean-audio-prd.md). Nothing here is in use yet: M0 and M1 have not
 been done: they need real devices and the owner's ears. **Start with [`M0.md`](M0.md).**
 
 ## Layout
@@ -27,7 +27,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && PYTHON=.ve
 ```
 
 Tests that need speech models (`requirements-models.txt`, `CLEAN_AUDIO_MODELS`) or Docker skip when those are
-missing, and say so. The media is generated: synthetic speech in which "banana" and other harmless words stand
+missing, and say so. On GitHub, `.github/workflows/clean-audio.yml` runs everything except the model tests, on the server's
+Ubuntu version. The media is generated: synthetic speech in which "banana" and other harmless words stand
 in for the real list.
 
 ## Config
