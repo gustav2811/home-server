@@ -58,6 +58,7 @@ RUN_SETTINGS = "/opt/home-server-devops/curator-settings.json"  # programme runs
 MODEL = "claude-sonnet-5-5"  # what the installed Claude Code supports (as Marvin); curator.json "model" overrides
 MEDIUX = "https://api.mediux.io"
 MEDIUX_IMG = "https://img.mediux.io"
+FRANCHISE_SETS = 12  # collection sets read per film, best first (Bond alone has 26)
 TMDB = "https://api.themoviedb.org/3"
 UA = "home-server-curator/1.0"
 
@@ -392,6 +393,25 @@ def mediux(conn, path: str):
                  (url, etag, json.dumps(value)))
     conn.commit()
     return value
+
+
+def mediux_set(conn, kind: str, summary: dict) -> dict | None:
+    """A set's content, from its row in a list. The row says when the set last changed, so an unchanged one
+    comes from our cache without asking MediUX again (a big franchise has dozens of sets)."""
+    path = f"/{kind}/{int(summary['id'])}"
+    row = conn.execute("SELECT body FROM http_cache WHERE url=?", (MEDIUX + path,)).fetchone()
+    kept = json.loads(row["body"]) if row and row["body"] else None
+    if kept and summary.get("updatedAt") and kept.get("updatedAt") == summary["updatedAt"]:
+        return kept
+    return mediux(conn, path)
+
+
+def film_set(full: dict | None, mid: int | None) -> dict | None:
+    """One film's part of a collection set, shaped like a movie set, or None when the creator didn't cover it."""
+    film = next((m for m in ((full or {}).get("collection") or {}).get("movies") or [] if mid and m.get("id") == mid), None)
+    if not film or not any(film.get(k) for k in ("poster", "backdrop", "logo")):
+        return None
+    return {**{k: v for k, v in full.items() if k != "collection"}, "movie": film}
 
 
 def mediux_lookup(conn, family: str, provider: str, key: str) -> int | None:
@@ -1949,27 +1969,22 @@ class Tools:
                            "owned_item_id": owned.get(str(x.get("id")))} for x in parts]}
 
     def t_sets(self, item_id: str):
-        """sets <id>: MediUX artwork sets for a title (creator, downloads, language, what each holds), best first"""
+        """sets <id>: MediUX artwork sets for a title (creator, downloads, language, what each holds), best first; a film in a franchise includes the franchise sets that cover it"""
         item = self.item(need_id(item_id))
-        family, mid = self.mediux_id(item)
-        sets = mediux(self.conn, f"/{family}/{mid}/sets") or [] if mid else []
         prof = taste_profile(self.conn)["creators"]
-        sets.sort(key=lambda s: (prof.get(s["creator"]["username"], 0), s.get("downloadAverage") or 0), reverse=True)
         notes = {}
         for r in memory_rows(self.conn, "creator"):
             notes.setdefault(r["subject"], []).append(r["text"])
-        holds = {}
-        for s in sets[:8]:   # what the top sets contain, so a set without a poster is plain before any preview
-            try:
-                holds[s["id"]] = set_holds(mediux(self.conn, f"/{'show-set' if family == 'shows' else 'movie-set'}/{s['id']}"))
-            except (Refused, URLError, OSError):
-                pass
-        return {"title_notes": [n["note"] for n in notes_for(self.conn, "title", item["Id"])],
-                "sets": [{"set_id": s["id"], "creator": s["creator"]["username"], "your_score_for_creator": prof.get(s["creator"]["username"], 0),
-                          **({"holds": holds[s["id"]]} if s["id"] in holds else {}),
-                          **({"no_poster": True} if s["id"] in holds and "poster" not in holds[s["id"]] else {}),
-                          "creator_notes": notes.get(s["creator"]["username"].lower(), [])[:4],
-                          "downloads": s.get("downloadCount"), "language": s.get("language"), "title": s.get("title")} for s in sets[:12]]}
+        rows = []
+        found, warning = self.title_sets(item, 12)
+        for x, full in found:
+            holds, who = set_holds(full), x["creator"]["username"]
+            rows.append({"set_id": x["id"], "creator": who, "your_score_for_creator": prof.get(who, 0),
+                         **({"holds": holds} if full else {}), **({"no_poster": True} if full and "poster" not in holds else {}),
+                         **({"franchise_set": True} if x.get("franchise") else {}),
+                         "creator_notes": notes.get(who.lower(), [])[:4],
+                         "downloads": x.get("downloadCount"), "language": x.get("language"), "title": x.get("title")})
+        return {**warning, "title_notes": [n["note"] for n in notes_for(self.conn, "title", item["Id"])], "sets": rows}
 
     # ----- eyes: look at what is actually there -----
     def look_ready(self):
@@ -2064,19 +2079,17 @@ class Tools:
         if not mid:
             raise Refused("MediUX doesn't know this title")
         prof = taste_profile(self.conn)["creators"]
-        sets = mediux(self.conn, f"/{family}/{mid}/sets") or []
-        sets.sort(key=lambda x: (prof.get(x["creator"]["username"], 0), x.get("downloadAverage") or 0), reverse=True)
         cells = []
-        for x in sets[:9]:
-            full = mediux(self.conn, f"/{'show-set' if family == 'shows' else 'movie-set'}/{x['id']}") or {}
-            ent = full.get("show") or full.get("movie") or {}
+        found, warning = self.title_sets(item, 9)
+        for x, full in found:
+            ent = (full or {}).get("show") or (full or {}).get("movie") or {}
             who = x["creator"]["username"]
-            cells.append({"label": f"set {x['id']} \u00b7 {who}", "sub": f"{x.get('downloadCount') or 0} downloads \u00b7 your score for {who}: {prof.get(who, 0)}",
+            cells.append({"label": f"set {x['id']} \u00b7 {who}" + (" \u00b7 franchise set" if x.get("franchise") else ""),
+                          "sub": f"{x.get('downloadCount') or 0} downloads \u00b7 your score for {who}: {prof.get(who, 0)}",
                           "poster": mediux_image(ent.get("poster")), "backdrop": mediux_image(ent.get("backdrop")), "holds": set_holds(full)})
         data = cs.sets_sheet(item.get("Name") or "?", self.image(item["Id"], "Primary", 500),
                              self.image(item["Id"], "Backdrop", 900) if item.get("BackdropImageTags") else None, cells)
-        return {"file": str(to_desk(f"sets-{item['Id'][:8]}.jpg", data)), "title": item.get("Name"), "sets_shown": len(cells),
-                "sets_total": len(sets)}
+        return {"file": str(to_desk(f"sets-{item['Id'][:8]}.jpg", data)), "title": item.get("Name"), "sets_shown": len(cells), **warning}
 
     def t_look_franchise(self, collection: str):
         """look-franchise <slug | collection id | exact name>: SEE every MediUX collection set for a film franchise as rows of posters across the films, under what the collection shows now: which creator makes the whole series match, and where the gaps are. Read the printed file"""
@@ -2104,7 +2117,7 @@ class Tools:
         rows = [("NOW ON KLINGBIEL TV", [self.image(m["Id"], "Primary", 300) for m in films])]
         listed = []
         for x in sets[:7]:
-            full = mediux(self.conn, f"/collection-set/{x['id']}") or {}
+            full = mediux_set(self.conn, "collection-set", x) or {}
             by_film = {str(m.get("id")): m.get("poster") for m in (full.get("collection") or {}).get("movies") or []}
             who = x["creator"]["username"]
             rows.append((f"{who} \u00b7 {x.get('title') or 'set ' + str(x['id'])} \u00b7 {x.get('downloadCount') or 0} dl \u00b7 score {prof.get(who, 0)}",
@@ -2112,7 +2125,7 @@ class Tools:
             listed.append({"collection_set": x["id"], "creator": who, "covers": sum(1 for t in tmdb_ids if by_film.get(t)), "of": len(films)})
         data = cs.franchise_sheet(name, [m.get("Name") or "?" for m in films], rows)
         return {"file": str(to_desk(f"franchise-{jf_id[:8]}.jpg", data)), "collection": name, "films": len(films),
-                "collection_sets": listed, "note": "a collection set is one creator's whole franchise; to use one, `art` each film with that creator's movie set (`sets <id>`)"}
+                "collection_sets": listed, "note": "a collection set is one creator's whole franchise; to use one, `art <film id> <collection_set>` for each film it covers"}
 
     def t_look_creator(self, username: str):
         """look-creator <username>: SEE a MediUX creator's recent work as a poster grid (OURS = a title we own), to learn their style before you trust or try them. Read the printed file"""
@@ -2571,6 +2584,15 @@ class Tools:
                     iid = index.get(f"{family}/{ent.get('id')}")
                     if iid:
                         mine.append({"item_id": iid, "title": ent.get("title"), "set_id": s["id"], "downloads": s.get("downloadCount")})
+        franchises = self.franchise_index()
+        for page in range(1, 6):
+            rows = mediux(self.conn, f"/users/{u}/sets/collection-sets/pages/{page}")
+            if not rows:
+                break
+            for s in rows:
+                for m in self.films_covered(s, franchises.get((s.get("entity") or {}).get("id"))):
+                    mine.append({"item_id": m["Id"], "title": m.get("Name"), "set_id": s["id"], "downloads": s.get("downloadCount"),
+                                 "franchise_set": True})
         return {"notes": [n["note"] for n in notes_for(self.conn, "creator", u)],
                 "creator": prof.get("username"), "downloads": prof.get("downloadCount"), "sets": (prof.get("content") or {}).get("sets"),
                 "your_score": taste_profile(self.conn)["creators"].get(prof.get("username"), 0), "sets_for_our_titles": mine}
@@ -2579,6 +2601,7 @@ class Tools:
         """new-sets [days]: MediUX sets published or updated in the last days (max 13) for titles we own"""
         n = min(need_int(days, "days"), 13)
         index = self.mediux_index()
+        franchises = self.franchise_index()
         scores = taste_profile(self.conn)["creators"]
         out = []
         for d in range(n + 1):
@@ -2590,6 +2613,9 @@ class Tools:
                 if iid:
                     out.append({"item_id": iid, "title": ent.get("title"), "set_id": s["id"], "creator": s["creator"]["username"],
                                 "your_score": scores.get(s["creator"]["username"], 0), "day": day})
+                for m in self.films_covered(s, franchises.get(ent.get("id")) if ent.get("kind") == "collection" else None):
+                    out.append({"item_id": m["Id"], "title": m.get("Name"), "set_id": s["id"], "creator": s["creator"]["username"],
+                                "your_score": scores.get(s["creator"]["username"], 0), "day": day, "franchise_set": True})
         return out
 
     # ----- shelf covers -----
@@ -3032,9 +3058,69 @@ class Tools:
                 return family, mid
         return family, None
 
+    def franchise_id(self, film: dict) -> int | None:
+        """The MediUX collection a film belongs to (through TMDB's franchise; both lookups cached)."""
+        tmdb = str((film.get("ProviderIds") or {}).get("Tmdb") or "")
+        col = tmdb_collection(self.conn, self.svc.get("tmdb"), tmdb)[0] if tmdb.isdigit() else None
+        return mediux_lookup(self.conn, "collections", "tmdb", str(col)) if col else None
+
+    def franchise_index(self) -> dict[int, list[dict]]:
+        """MediUX collection id -> our films in that franchise."""
+        out: dict[int, list[dict]] = {}
+        for m in self.lib()["movies"]:
+            try:
+                cid = self.franchise_id(m)
+            except Refused:
+                continue  # one film TMDB doesn't know must not hide the rest
+            except (URLError, OSError):
+                break  # TMDB is unreachable: go with what we have rather than time out film by film
+            if cid:
+                out.setdefault(cid, []).append(m)
+        return out
+
+    def films_covered(self, summary: dict, films: list[dict] | None) -> list[dict]:
+        """Which of these films a collection set has art for."""
+        full = mediux_set(self.conn, "collection-set", summary) if films else None
+        return [m for m in films or [] if film_set(full, self.mediux_id(m)[1])]
+
+    def title_sets(self, item: dict, limit: int) -> tuple[list[tuple[dict, dict | None]], dict]:
+        """The best MediUX sets for a title as (list row, content). For a film in a franchise that includes the
+        collection sets covering it: MediUX files most franchise art only there (Home Alone, Spider-Man and Bond
+        have no movie sets at all). Content is None when it couldn't be read. The second value is a warning for
+        Kino when the franchise couldn't be checked, so an outage never reads as "no artwork"."""
+        family, mid = self.mediux_id(item)
+        if not mid:
+            return [], {}
+        prof, warning, shared = taste_profile(self.conn)["creators"], {}, []
+
+        def best(x: dict) -> tuple:
+            return prof.get(x["creator"]["username"], 0), x.get("downloadAverage") or 0
+        rows = [("show-set" if family == "shows" else "movie-set", x) for x in mediux(self.conn, f"/{family}/{mid}/sets") or []]
+        try:
+            if family == "movies" and (cid := self.franchise_id(item)):
+                shared = sorted(mediux(self.conn, f"/collections/{cid}/sets") or [], key=best, reverse=True)
+        except (Refused, URLError, OSError) as exc:
+            warning = {"warning": f"franchise sets were NOT checked ({str(exc)[:80]}): there may be more art than this"}
+        rows += [("collection-set", {**x, "franchise": True}) for x in shared[:FRANCHISE_SETS]]
+        out = []
+        for kind, x in sorted(rows, key=lambda r: best(r[1]), reverse=True):
+            if len(out) >= limit:
+                break
+            try:
+                full = mediux_set(self.conn, kind, x)
+            except (Refused, URLError, OSError):
+                out.append((x, None))
+                continue
+            if x.get("franchise") and not (full := film_set(full, mid)):
+                continue  # this creator left the film out
+            out.append((x, full))
+        return out, warning
+
     def set_for(self, item: dict, set_id: int) -> dict:
         family, mid = self.mediux_id(item)
         full = mediux(self.conn, f"/{'show-set' if family == 'shows' else 'movie-set'}/{set_id}")
+        if not full and family == "movies":
+            full = film_set(mediux(self.conn, f"/collection-set/{set_id}"), mid)
         ent = (full or {}).get("show") or (full or {}).get("movie") or {}
         if not full or ent.get("id") != mid:
             raise Refused("that set is not for this title; use `curate sets <id>`")
