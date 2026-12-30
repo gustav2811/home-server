@@ -306,7 +306,8 @@ Jellyfin Enhanced's Report issue (type Other, with "delete" in the message),
 which also still works. Native apps (Swiftfin, Wholphin) don't run injected
 scripts, so they only have Report issue where it exists. The curator turns it
 into a Telegram card and has Seerr delete the title 24 hours later unless the
-owner taps Keep (see [the curator doc](../../docs/home-server-curator.md)).
+owner taps Keep. A typed report that says more than "delete", such as "please
+remove the swearing", has no timer and waits for the owner (see [the curator doc](../../docs/home-server-curator.md)).
 Jellyfin itself still cannot delete: the media folders are read-only to it.
 
 ### Runbook

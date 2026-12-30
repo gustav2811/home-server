@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -1005,12 +1006,12 @@ class Requests(unittest.TestCase):
             state["status"] = 2
             return 200, {}, {}
         self.net.routes[("POST", f"{SEERR}/request/58/approve")] = approve
-        note, card = c.decide("approve", pid)
+        note, card = c.decide("approve", pid, self.start + 600)
         self.assertEqual(note, "Approved Raiders of the Lost Ark.")
         self.assertIn("Radarr is fetching", card[0])
         self.assertFalse(any(b["type"] == "actions" for b in card[1]))
         self.assertEqual(len(self.net.called("POST", f"{SEERR}/request/58/approve")), 1)
-        self.assertIn("Already done", c.decide("approve", pid)[0])  # a second tap changes nothing
+        self.assertIn("Already done", c.decide("approve", pid, self.start + 700)[0])  # a second tap changes nothing
         self.assertEqual(len(self.net.called("POST", f"{SEERR}/request/58/approve")), 1)
 
     def test_request_handled_in_seerr_is_not_touched_again(self):
@@ -1019,7 +1020,7 @@ class Requests(unittest.TestCase):
         c.watch_requests(self.start + 120)
         pid = int(self.outbox()[0]["key"].split("-")[1])
         self.net.routes[("GET", f"{SEERR}/request/59")] = (200, {}, seerr_req(59, status=3, media=2))
-        note, _ = c.decide("decline", pid)
+        note, _ = c.decide("decline", pid, self.start + 600)
         self.assertIn("already handled", note)
         self.assertEqual(self.net.called("POST", f"{SEERR}/request/59"), [])
 
@@ -1166,6 +1167,38 @@ class DeleteRequests(unittest.TestCase):
         self.assertIn("whole series", item["text"])
         c.watch_issues(self.start + 3 * c.DAY)
         self.assertEqual(self.net.called("DELETE", SEERR), [])
+
+    def test_a_report_that_says_more_than_delete_never_runs_on_a_timer(self):
+        for i, msg in enumerate(("Please remove the swearing", "remove the scene at 41 min", "please don't delete this", "please don’t remove it",
+                                 "moenie dit verwyder nie", "Can you remove the bad language from this show", "remove subtitles"), 30):
+            with self.subTest(msg):
+                self.issues[i] = seerr_issue(i, msg=msg)
+                c.watch_issues(self.start + 120)
+                item, _, _ = self.card()
+                self.assertIn("read it in Seerr first", item["text"])
+                self.assertNotIn("unless you tap Keep", item["text"])
+                c.watch_issues(self.start + 3 * c.DAY)
+                self.assertEqual(self.net.called("DELETE", SEERR), [])
+
+    def test_a_plain_request_still_runs_on_the_timer(self):
+        for msg in ("Delete", "please delete this", "Remove please", "Can you remove this movie, please? Thanks!", "Verwyder asseblief hierdie fliek",
+                    c.DELETE_BUTTON_MESSAGE):
+            with self.subTest(msg):
+                self.assertTrue(c.is_plain_delete(seerr_issue(1, msg=msg)))
+
+    def test_a_timer_set_before_this_rule_does_not_fire(self):
+        self.issues = {50: seerr_issue(50)}
+        c.watch_issues(self.start + 120)
+        self.outbox()
+        self.issues[50]["comments"][0]["message"] = "Please remove the swearing"  # as if the old rule had scheduled it
+        c.watch_issues(self.start + 2 * c.DAY)
+        self.assertEqual(self.net.called("DELETE", SEERR), [])
+
+    def test_the_delete_button_and_the_curator_agree(self):
+        js = (Path(__file__).resolve().parent.parent / "jellyfin" / "delete-button.js").read_text()
+        self.assertIn(f"const MESSAGE = '{c.DELETE_BUTTON_MESSAGE}';", js)
+        words = re.search(r"PLAIN_WORDS = new Set\(\(([^)]*)\)", js)[1]
+        self.assertEqual(set(re.findall(r"[a-z]+", words)), set(c.PLAIN_DELETE_WORDS))
 
     def test_withdrawn_or_changed_issue_deletes_nothing(self):
         self.issues = {9: seerr_issue(9), 10: seerr_issue(10, media_id=13)}
