@@ -19,7 +19,7 @@ from contract.record import REMOVE, ContractError, Fingerprint, Store, Transcrip
     write_json
 
 from . import dialogue
-from .scoring import MEASURED, TOLERANCE, cut_problems, match, outcome
+from .scoring import cut_problems, match, outcome, tolerance_for
 from .testset import Edit, Mark, TestSet
 
 SCHEMA = 1
@@ -107,7 +107,7 @@ class Run:
         if run.origin not in (REPLAY, RECORDS):
             raise ReplayError(f"{path}: unknown origin {run.origin!r}")
         for name, t in run.titles.items():
-            if bad := cut_problems(t.words, t.duration):
+            if bad := cut_problems(t.words, t.duration, run.origin == REPLAY):
                 raise ReplayError(f"{path}: {name}: {bad[0]}")
         return run
 
@@ -116,11 +116,11 @@ REACH = 0.5  # seconds a replayed cut may lie beyond the words it says it lifts 
 
 
 def _run_title(script: Transcript, words: list[WordRecord], exact: bool = True) -> RunTitle:
-    if bad := cut_problems(words, script.duration):
+    if bad := cut_problems(words, script.duration, exact):
         raise ReplayError(bad[0])
     spoken = {t.i: t for t in script.tokens}
     for w in words if exact else ():  # finished titles have times moved to the actual sound
-        if w.decision == REMOVE and w.cut_tokens:
+        if w.decision == REMOVE:
             if not set(w.cut_tokens) <= set(spoken):
                 raise ReplayError(f"{w.id}: the cut names words that don't exist")
             first, last = spoken[w.cut_tokens[0]], spoken[w.cut_tokens[-1]]
@@ -209,8 +209,8 @@ def _import_run(testset: TestSet, run: Run) -> tuple[int, int]:
         done = testset.in_run(title, run)
         if done is None or not testset.is_file(title, done.source):
             continue
-        found = outcome(title, done.words, testset.store.load_transcript(title.title),
-                        MEASURED if run.origin == RECORDS else TOLERANCE)
+        script = testset.store.load_transcript(title.title)
+        found = outcome(title, done.words, script, tolerance_for(run, script, done), done.duration)
         wide = {id(x.word) for x in found.extras if x.count}
         new = found.unjudged + [w for m, w in found.lost if m is None]
         words += testset.add_unmarked(title.title, [{"start": w.start, "end": w.end, "text": w.text,

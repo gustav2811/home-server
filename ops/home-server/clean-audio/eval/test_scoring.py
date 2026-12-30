@@ -169,8 +169,8 @@ class Matching(unittest.TestCase):
         self.assertEqual(len(outcome(rough, [rec(1, 1.5, cut=(0.9, 1.95))]).missed), 1)
 
     def test_two_records_for_one_phrase(self):
-        t = self.title(mark(0, 1, "oh my pumpkin", category="blasphemy", end=2.5), m1=True, count_done=True)
-        o = outcome(t, [rec(0, 1, "oh"), rec(1, 2, "pumpkin")])
+        t = self.title(mark(0, 1, "oh my pumpkin", category="blasphemy", end=1.9), m1=True, count_done=True)
+        o = outcome(t, [rec(0, 1, "oh"), rec(1, 1.5, "pumpkin")])
         self.assertEqual((len(o.caught), o.lost, o.unjudged), (1, [], []))
 
     def test_extra_removals_count_once_a_title_is_counted(self):
@@ -353,21 +353,32 @@ class Cuts(Tmp):
         return outcome(t, [word], self.script, **kw)
 
     def test_a_removal_counts_only_where_it_covers_the_word(self):
-        for start, end, caught in ((0.95, 1.45, 1), (1.1, 1.6, 1), (1.9, 2.4, 0), (1.35, 1.8, 0)):
+        for start, end, caught in ((0.95, 1.45, 1), (1.05, 1.5, 1), (1.1, 1.6, 0), (1.9, 2.4, 0)):
             with self.subTest(start):
                 o = self.out(rec(0, start + .05, end=end - .05))
                 self.assertEqual((len(o.caught), len(o.missed)), (caught, 1 - caught))
+        for start, caught in ((1.15, 1), (1.3, 0)):  # another speech model: a small difference only
+            self.assertEqual(len(self.out(rec(0, start, cut=(start, start + .4)), tolerance=0.2).caught), caught)
         moved = rec(0, 1.35, end=1.75)
         self.assertEqual(len(self.out(moved, tolerance=0.5).caught), 1)  # finished titles: times moved to the sound
 
     def test_impossible_cuts_are_refused(self):
         for cut in ((0.0, 0.0), (1.1, 1.45), (0.9, 1.2), (float("nan"), 2), (0.9, 99), (-1, 2), (None, None), ("0", 2)):
             with self.subTest(cut), self.assertRaises(TestSetError):
-                self.out(rec(0, 1, cut=cut))
+                self.out(rec(0, 1, cut=cut), duration=4.5)
         with self.assertRaises(TestSetError):
             self.out(rec(0, 1, tokens=[2], cut_tokens=[2, 4]))
         with self.assertRaises(TestSetError):
             self.out(rec(0, 1, tokens=[2], cut_tokens=[3]))
+
+    def test_a_neighbours_cut_gets_no_tolerance(self):
+        """Two short words in a row, the second not removed; the first one's cut only touches it."""
+        pair = [mark(0, 1, end=1.2), mark(1, 1.2, end=1.4)]
+        for tolerance in (0, 0.2):
+            o = self.out(rec(0, 1, end=1.2, cut=(0.95, 1.26)), *pair, tolerance=tolerance)
+            self.assertEqual([m.id for m in o.missed], ["m1"])
+        late = rec(0, 1.2, end=1.4, cut=(1.2, 1.4))  # and a whole short word late is never close enough
+        self.assertEqual(len(self.out(late, pair[0], tolerance=0.2).missed), 1)
 
     def test_other_words_in_a_cut_are_counted(self):
         extra = lambda *a, **kw: sum(x.count for x in self.out(*a, **kw).extras)
@@ -377,6 +388,7 @@ class Cuts(Tmp):
         self.assertEqual(extra(rec(0, 1, cut=(0, 3.45)), mark(0, 1), mark(1, 1.5, "four", KEEP)), 5)  # that one is lost
         # Rough times can't say which words went, so there the cut's own list counts.
         self.assertEqual(extra(rec(0, 1, tokens=[2], cut_tokens=[1, 2, 3], cut=(0.45, 1.95)), mark(0, 1, slack=2.5)), 2)
+        self.assertEqual(extra(rec(0, 1, tokens=[1, 2, 3], cut_tokens=[1, 2, 3], cut=(0.45, 1.95)), mark(0, 1, slack=2.5)), 2)
 
     def test_a_cut_beyond_the_limit_loses_innocent_words(self):
         for title, cut in (("a.mkv", (0, 3.45)), ("b.mkv", (0.45, 1.45))):

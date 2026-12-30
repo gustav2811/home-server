@@ -132,7 +132,7 @@ class Desk:
             start, text = read_clock(when), text.strip()
             if not normalise(text) or len(text) > 100 or category not in GROUPS:
                 raise Refused(400, "Fill in the word and its group.")
-            if title.duration and start > title.duration:
+            if title.duration and start > title.duration + 900:  # from a subtitle file, it ends at the last one
                 raise Refused(400, "That is after the end.")
             heard = Mark(self.testset.new_id(title.marks, "m"), start, start + 1, text, category, "hand-count", "added",
                          ROUGH_SLACK, REMOVE, None, False, self.who,

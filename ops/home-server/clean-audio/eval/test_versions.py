@@ -13,7 +13,7 @@ from . import __main__ as cli
 from .compare import compare, held_back_problems
 from .replay import RECORDS, CachedJudge, ReplayError, Run, choose_sample, from_records, import_run, preview, replay
 from .standins import WORDS, StandInJudge, decide, save, transcript, version, words
-from .testset import DESIGN, HELD_BACK, OWNER, TestSet
+from .testset import DESIGN, HELD_BACK, OWNER, TestSet, TestSetError
 from .widesearch import search_title
 
 # Each held-back title: a listed word, a mishearing only a better version knows, and innocent words close to both.
@@ -222,6 +222,77 @@ class Comparing(Library):
             late.save_transcript(s)
         shifted = self.run_version("9", store=late, savanna="banana")
         self.assertIn("strong-word-lost", self.codes(old, shifted, new_recogniser=True))
+
+    def test_a_cut_a_quarter_of_a_second_late_is_a_miss(self):
+        self.mark()
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        for t in new.titles.values():
+            for w in t.words:
+                if w.decision == REMOVE:
+                    w.start, w.end = w.start + 0.25, w.end + 0.25
+                    w.cut_start, w.cut_end = w.start, w.end + 0.05
+        self.assertIn("strong-word-lost", self.codes(old, new))
+
+    def rough(self):
+        """The test set as it is when the marks came from subtitle files."""
+        for path in (self.tmp / "testset" / "titles").iterdir():
+            path.unlink()
+        for name, role in (("h1.mkv", HELD_BACK), ("h2.mkv", HELD_BACK), ("d.mkv", DESIGN)):
+            search_title(self.set, self.scripts[name], words(savanna="banana"), role, slack=2.5)
+        self.mark()
+
+    def test_a_cut_must_say_which_words_it_takes(self):
+        self.rough()
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        self.assertEqual(self.codes(old, new), [])
+        for t in new.titles.values():
+            for w in t.words:
+                if w.text == "banana":
+                    w.cut_tokens, w.cut_start, w.cut_end = [], 0.0, 6.4
+        self.assertEqual(self.codes(old, new), ["invalid-cut"])
+        new.save(self.tmp / "8.json")
+        with self.assertRaisesRegex(ReplayError, "which words"):
+            Run.load(self.tmp / "8.json")
+
+    def test_a_word_after_the_last_subtitle(self):
+        self.rough()
+        full = copy.deepcopy(self.scripts["h1.mkv"])
+        late = copy.deepcopy(full.tokens[2])
+        late.i, late.start, late.end, late.cue = len(full.tokens), full.duration + 30, full.duration + 30.4, None
+        full.duration += 60
+        full.tokens.append(late)
+        save(self.store, full)
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        self.assertEqual(self.codes(old, new), ["held-back-unmarked"])
+        self.assertEqual(import_run(self.set, new)[0], 1)
+        self.mark("h1.mkv")
+        self.assertEqual(self.codes(old, new), [])
+
+    def test_an_upgrade_under_the_same_name_is_another_file(self):
+        self.mark()
+        script = transcript("h1.mkv", [*LINES, "title h1.mkv"], source=2)
+        save(self.store, script)
+        self.store.save(TitleRecord("h1.mkv", "film", READY, "v", script.source, script.source, ["mis"]))
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        self.assertEqual(self.codes(old, new), ["different-file"])
+        self.assertTrue(self.set.is_held_back("h1.mkv", script.source))  # and it stays just as secret
+        with self.assertRaisesRegex(TestSetError, "file has changed"):
+            self.set.add_title(script, HELD_BACK)
+        # The test set's own transcripts still fit the marks, so a comparison remains possible.
+        own = self.set.store
+        self.assertEqual(self.codes(*(self.run_version(n, store=own, titles=["h1.mkv", "h2.mkv", "d.mkv"], **kw)
+                                      for n, kw in (("7", {}), ("8", {"savanna": "banana"})))), [])
+
+    def test_a_narrower_cut_elsewhere_doesnt_pay_for_a_wider_one(self):
+        self.mark()
+        old = self.cut(self.run_version("7"), 1, "banana", name="h1.mkv")
+        old.version = "7"
+        new = self.cut(self.run_version("8", savanna="banana"), 1, "banana", name="h2.mkv")
+        result = compare(self.set, old, new, self.config)
+        self.assertEqual(result.counts[HELD_BACK]["extra"], [2, 2])
+        self.assertEqual([(r.code, r.details) for r in result.reasons],
+                         [("wider-cuts", ["h2.mkv: 'banana', 2 instead of 0"])])
+        self.assertEqual(self.codes(old, self.cut(self.run_version("8", savanna="banana"), 1, "banana", name="h1.mkv")), [])
 
     def test_repeated_words_can_pass(self):
         self.scripts["h3.mkv"] = script = transcript("h3.mkv", ["banana banana banana", "hi there savanna"])

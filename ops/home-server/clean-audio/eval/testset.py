@@ -286,19 +286,36 @@ class TestSet:
         names, ids = {title, previous} - {None}, {file_id(f) for f in files if f}
         return [k for k in self.known() if k.names & names or k.files & ids]
 
+    def _became(self, title: TestTitle) -> set[tuple[int, str]]:
+        """The marked file and what the job made of it, by fingerprint alone. Narrower than `known()`, on purpose: an
+        upgrade under the same name must stay just as secret, but its times don't fit the marks."""
+        files, size = {file_id(title.source)}, 0
+        while len(files) > size:
+            size = len(files)
+            for r in self._finished():
+                linked = {file_id(f) for f in (r.source, r.output) if f}
+                if files & linked:
+                    files |= linked
+        return files
+
     def is_file(self, title: TestTitle, source: Fingerprint) -> bool:
         """Whether this is the file that was marked, or what became of it."""
-        return file_id(source) == file_id(title.source) or any(
-            k.title.title == title.title and file_id(source) in k.files for k in self.known())
+        return file_id(source) == file_id(title.source) or file_id(source) in self._became(title)
+
+    def is_replaced(self, title: str, source: Fingerprint) -> bool:
+        """Whether the test set holds this title as another file, so that no new verdict fits its times."""
+        return any(not self.is_file(k.title, source) for k in self.identify(title, source))
 
     def in_run(self, title: TestTitle, run: Any) -> Any:
-        """What a run did with this title, also after a rename."""
-        if title.title in run.titles:
-            return run.titles[title.title]
-        k = next((k for k in self.known() if k.title.title == title.title), None)
-        if k is None:
-            return None
-        return next((t for name, t in sorted(run.titles.items()) if name in k.names or file_id(t.source) in k.files), None)
+        """What a run did with this title, also after a rename. May be another file under the same name if the run
+        has nothing better, so check `is_file`."""
+        here = run.titles.get(title.title)
+        if here is not None and file_id(here.source) == file_id(title.source):
+            return here
+        files = self._became(title)
+        if here is not None and file_id(here.source) in files:
+            return here
+        return next((t for _, t in sorted(run.titles.items()) if file_id(t.source) in files), here)
 
     def conflicts(self) -> list[str]:
         """Files that are both design material and held back. Only a rename noticed later can cause this."""
@@ -385,7 +402,7 @@ class TestSet:
                     raise TestSetError(f"{transcript.title} is already {k.title.role}, as {k.title.title}")
             if same:
                 k = next((k for k in same if k.title.title == transcript.title), same[0])
-                if file_id(transcript.source) not in k.files:
+                if not self.is_file(k.title, transcript.source):
                     raise TestSetError(f"{k.title.title}: the file has changed since it was marked, so its times may "
                                        "not fit")
                 if m1 and not k.title.m1:

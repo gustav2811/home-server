@@ -9,7 +9,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from contract.record import KEEP, REMOVE, STORY, Transcript, WordRecord
+from contract.config import digest
+from contract.record import KEEP, REMOVE, STORY, Transcript, WordRecord, to_dict
 
 from .dialogue import overlap
 from .testset import DESIGN, HELD_BACK, OWNER, PEOPLE, SLACK, Edit, Mark, TestSet, TestSetError, TestTitle, \
@@ -17,7 +18,7 @@ from .testset import DESIGN, HELD_BACK, OWNER, PEOPLE, SLACK, Edit, Mark, TestSe
 
 M1_TITLES = 5  # section 9
 COVERED = 0.8        # how much of a word must be inside a cut before it counts as gone
-TOLERANCE = 0.2      # seconds two recognisers may differ about the same word
+TOLERANCE = 0.2      # seconds two recognisers may differ about a word, but never more than half its length
 MEASURED = 0.5       # the same for finished titles, where the pipeline moved the times to the actual sound
 MARGIN = 0.1         # the edge of a cut that is only margin: a word beyond it isn't lost
 PASS, FAIL, UNMEASURED, NOTHING_TO_CHECK, ELSEWHERE = \
@@ -70,8 +71,17 @@ def match(marks: list[Mark], words: list[WordRecord]) -> dict[str, WordRecord]:
     return out
 
 
-def cut_problems(words: list[WordRecord], duration: float) -> list[str]:
-    """Removals whose cut can't be right. A version that writes these can't be scored at all."""
+def tolerance_for(run: Any, script: Transcript | None, *done: Any) -> float:
+    """None at all where the decisions were based on the very words and times that were marked."""
+    if run.origin != "replay":
+        return MEASURED
+    marked = script and digest(to_dict(script)["tokens"])
+    return 0.0 if all(d.transcript == marked for d in done) else TOLERANCE
+
+
+def cut_problems(words: list[WordRecord], duration: float, exact: bool = False) -> list[str]:
+    """Removals whose cut can't be right. A version that writes these can't be scored at all. `exact` is for replays,
+    where every cut must also name its words; a finished title may have cuts by hand or from the self-check."""
     out = []
     for w in words:
         if w.decision != REMOVE:
@@ -83,6 +93,8 @@ def cut_problems(words: list[WordRecord], duration: float) -> list[str]:
             out.append(f"{w.id}: the cut doesn't cover its own word")
         elif duration and w.cut_end > duration + 1:
             out.append(f"{w.id}: the cut runs past the end")
+        elif exact and not (w.tokens and w.cut_tokens):
+            out.append(f"{w.id}: the cut doesn't say which words it lifts out")
         elif w.cut_tokens and (w.cut_tokens != list(range(w.cut_tokens[0], w.cut_tokens[-1] + 1))
                                or not set(w.tokens) <= set(w.cut_tokens)):
             out.append(f"{w.id}: the cut words aren't one run around the flagged word")
@@ -126,39 +138,41 @@ def _covered(mark: Mark, cuts: list[tuple[float, float]]) -> float:
 def _extras(title: TestTitle, words: list[WordRecord], pairs: dict[str, WordRecord], script: Transcript) -> list[Extra]:
     """Measured on the marked dialogue, so two versions are held against the same ruler whatever they claim."""
     mark_of = {id(w): i for i, w in pairs.items()}
-    rough = {m.id for m in title.marks if m.slack > SLACK}
-    guessed = any(m.origin == "wide-search" and m.id in rough for m in title.marks)  # from a subtitle file alone
+    rough = {m.id: m for m in title.marks if m.slack > SLACK}
+    guessed = any(m.origin == "wide-search" for m in rough.values())  # from a subtitle file alone
     spoken = [t for t in script.tokens
               if not any(overlap(t.start, t.end, m.start, m.end) > (t.end - t.start) / 2 for m in title.marks)]
-    seen: set[int] = set()
     out = []
-    for w in sorted((w for w in words if w.decision == REMOVE), key=lambda w: (w.cut_start, w.cut_end, w.id)):
+    for w in (w for w in words if w.decision == REMOVE):
         mark = mark_of.get(id(w))
         if (mark in rough if mark else guessed):  # these times can't say which words a cut takes; the cut can
-            out.append(Extra(w, mark, max(0, len(w.cut_tokens) - len(w.tokens))))
+            own = len(rough[mark].text.split()) if mark else len(w.tokens)  # what was marked, not what it claims
+            out.append(Extra(w, mark, max(0, len(w.cut_tokens) - own)))
             continue
-        inside = {t.i for t in spoken if w.cut_start + MARGIN < (t.start + t.end) / 2 < w.cut_end - MARGIN
-                  and (mark or not w.start <= (t.start + t.end) / 2 <= w.end)}
-        out.append(Extra(w, mark, len(inside - seen)))
-        seen |= inside
+        inside = [t for t in spoken if w.cut_start + MARGIN < (t.start + t.end) / 2 < w.cut_end - MARGIN
+                  and (mark or not w.start <= (t.start + t.end) / 2 <= w.end)]
+        out.append(Extra(w, mark, len(inside)))
     return out
 
 
 def outcome(title: TestTitle, words: list[WordRecord], script: Transcript | None = None,
-            tolerance: float = TOLERANCE) -> Outcome:
-    """A word is caught only if a cut covers it. `script` is the marked dialogue, for counting what else a cut takes."""
-    if bad := cut_problems(words, title.duration):
+            tolerance: float = 0.0, duration: float = 0.0) -> Outcome:
+    """A word is caught only if a cut covers it. `script` is the marked dialogue, for counting what else a cut takes.
+    `duration` is the run's: a title marked from a subtitle file only knows where its last subtitle ends."""
+    if bad := cut_problems(words, duration):
         raise TestSetError(f"{title.title}: {bad[0]}")
     out = Outcome(pairs=match(title.marks, words))
     cuts = sorted((w.cut_start, w.cut_end) for w in words if w.decision == REMOVE)
-    wider = [(a - tolerance, b + tolerance) for a, b in cuts]
     for m in title.marks:
         word = out.pairs.get(m.id)
         hit = word is not None and word.decision == REMOVE
         if m.slack > SLACK:  # noted by ear or from a subtitle file: too rough to hold a cut against
             gone = hit
         elif m.verdict == REMOVE:
-            gone = _covered(m, wider) >= COVERED
+            # Only the word's own cut gets the benefit of the doubt, or a neighbour's could hide a miss.
+            near = tolerance if tolerance > TOLERANCE else min(tolerance, (m.end - m.start) / 2)
+            own = [(word.cut_start - near, word.cut_end + near)] if hit else []
+            gone = _covered(m, sorted(cuts + own)) >= COVERED
         else:
             gone = hit or _covered(m, cuts) >= 0.5
         if m.verdict is None:
@@ -313,8 +327,8 @@ def score(testset: TestSet, run: Any, config: dict, scope: str = "m1") -> Score:
             raise TestSetError(f"{t.title}: this run used another file than the one that was marked")
         notes += [f"{t.title}: {p}" for p in t.problems()]
         scored.append(t.title)
-        o = outcome(t, done.words, testset.store.load_transcript(t.title),
-                    TOLERANCE if run.origin == "replay" else MEASURED)
+        script = testset.store.load_transcript(t.title)
+        o = outcome(t, done.words, script, tolerance_for(run, script, done), done.duration)
         most = config["judge"]["max_extra_cut_words"]
         for x in o.extras:  # a best cut may take a few words along; whatever is beyond that is simply lost
             along += min(x.count, most)
@@ -322,7 +336,7 @@ def score(testset: TestSet, run: Any, config: dict, scope: str = "m1") -> Score:
             details["lost"] += [f"{t.title} {_clock(x.word.start)} the cut at {x.word.text!r} takes {x.count} other words"] \
                 * (x.count > most)
         caught, missed, lost = caught + o.caught, missed + o.missed, lost + o.lost
-        hours += t.duration / 3600
+        hours += done.duration / 3600
         waiting += len(o.pending)
         extra += len(o.unjudged)
         details["missed"] += [f"{t.title} {_clock(m.start)} {m.text!r} ({m.category})" for m in o.missed]

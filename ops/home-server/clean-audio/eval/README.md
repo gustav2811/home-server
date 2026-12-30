@@ -41,10 +41,12 @@ renamed held-back title stays held back. It contains subtitle text and the real 
 5. It is better overall on the held-back titles: **strictly fewer missed words or strictly fewer lost innocent words,
    and not more of either.** No weighting between the two, because any weight would let a version buy one kind of
    mistake with the other. A tie is refused.
-6. Its cuts are right. A word counts as caught only if a cut covers at least 80% of it, give or take 0.2 seconds (0.5
-   for finished titles, whose times were moved to the actual sound). A cut that misses its own word is an error.
-7. Its cuts aren't wider. The other words inside each cut are counted on the marked dialogue. For words both versions
-   catch, that total may not rise; no cut may take more than `judge.max_extra_cut_words`. A newly caught word may have
+6. Its cuts are right. A word counts as caught only if cuts cover at least 80% of it. There is no tolerance when both runs
+   used the marked transcripts. With another speech model, a word's own cut may be 0.2 seconds off, but never more than
+   half the word; for finished titles, whose times were moved to the actual sound, 0.5 seconds. A cut that misses its
+   own word, or a replayed cut that doesn't name its words, is an error.
+7. Its cuts aren't wider. The other words inside each cut are counted on the marked dialogue. For each word both
+   versions catch, that number may not rise, whatever happens elsewhere; no cut may take more than `judge.max_extra_cut_words`. A newly caught word may have
    a best cut within that limit, since there is no earlier cut to compare it with. If wider cuts really are better,
    `import-run` queues their sentences, and those a person approves no longer count.
 8. It removes no more unmarked words on design titles than the current version. Mark them first.
@@ -67,7 +69,12 @@ difference is luck; one or two words are always weak evidence.
 - Rows need complete answers to pass: every cut read, every cut rated. They can fail earlier.
 - In a preview, "loses" means words that were removed and now stay. Without marks, nobody knows if that is better.
 - Words added by ear, or found in a subtitle file (`--srt`), have rough times. For those a removal nearby counts, and
-  nobody can check whether the cut is in the right place. Search saved transcripts where possible.
+  nobody can check whether the cut is in the right place, only how many words it says it takes. Search saved
+  transcripts where possible.
+- Within the tolerances above, a remainder of a word can stay audible without being noticed here. The pipeline's
+  self-check and the listeners are what catch that; this compares decisions, not sound.
+- When a test title's file is replaced under the same name, its marks no longer fit and `compare` refuses the new file.
+  Replay both versions from the test set's own transcripts instead: `replay --transcripts STATE_DIR/testset`.
 - Constants with no config key: 5 M1 titles, 20 sincere or innocent uses a week, 1 second of slack when matching, the
   cut tolerances above, and for the reviewer at least 60 verdicts to qualify, 5 in each direction.
 

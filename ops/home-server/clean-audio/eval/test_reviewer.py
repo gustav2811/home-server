@@ -265,6 +265,13 @@ class Answers(Week):
         self.assertEqual(self.set.load("film0.mkv").marks, [])
         self.assertTrue(self.set.load("film1.mkv").marks)
 
+    def test_a_replaced_file_gets_no_case_and_stops_nothing(self):
+        batch = self.plan(self.week(2, 5))
+        self.set.add_title(transcript("film0.mkv", ["the earlier release"], source=5), DESIGN)
+        to_cases(batch, self.answer(batch), self.config, YES, self.store, self.set)
+        self.assertEqual(self.set.load("film0.mkv").marks, [])
+        self.assertTrue(self.set.load("film1.mkv").marks)
+
     def test_a_word_still_heard_becomes_a_case(self):
         batch = self.plan(self.week(1, 3), still_heard=lambda name: self.store.load_transcript(name).tokens)
         line = next(n for n, x in enumerate(batch.payload["titles"][0]["lines"]) if "banana" in x)

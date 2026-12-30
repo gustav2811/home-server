@@ -286,7 +286,7 @@ def qualification_batch(testset: TestSet, run: Run, seed: int) -> Batch:
         script, done = testset.store.load_transcript(title.title), testset.in_run(title, run)
         if problems := title.problems() + ([] if script and done else ["missing from the run"]):
             raise ReviewError(f"{title.title}: {'; '.join(problems)}")
-        pairs = outcome(title, done.words).pairs
+        pairs = outcome(title, done.words, duration=done.duration).pairs
         for m in title.marks:
             w = pairs.get(m.id)
             if m.judged_by == OWNER and w is not None:
@@ -333,7 +333,7 @@ def qualify(batch: Batch, answer: dict, config: dict) -> Qualification:
 def to_cases(batch: Batch, answer: dict, config: dict, qualification: Qualification, store: Store, testset: TestSet,
              when: str | None = None) -> int:
     """Verdicts become permanent test cases. Nothing from a void week or an unqualified reviewer, nothing planted,
-    and nothing on a held-back title."""
+    and nothing on a held-back title or on a test title whose file has been replaced since."""
     week = assess(batch, answer, config)
     if week.void or not qualification.qualified:
         return 0
@@ -341,7 +341,8 @@ def to_cases(batch: Batch, answer: dict, config: dict, qualification: Qualificat
     for v in answer["items"]:
         k = batch.key[v["id"]]
         script = store.load_transcript(k.title)
-        if k.why == PLANTED or script is None or testset.is_held_back(k.title, script.source):
+        if k.why == PLANTED or script is None or testset.is_held_back(k.title, script.source) \
+                or testset.is_replaced(k.title, script.source):
             continue
         kind = None
         if v["decision"] == KEEP:
@@ -351,7 +352,7 @@ def to_cases(batch: Batch, answer: dict, config: dict, qualification: Qualificat
     for v in answer["titles"]:  # listed words that are still on the clean track
         name = batch.whole[v["id"]]
         script = store.load_transcript(name)
-        if script is None or testset.is_held_back(name, script.source):
+        if script is None or testset.is_held_back(name, script.source) or testset.is_replaced(name, script.source):
             continue
         for h in v["heard"]:
             wanted = set(normalise(h["text"]).split())

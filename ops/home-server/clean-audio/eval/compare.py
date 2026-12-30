@@ -4,7 +4,7 @@
 strictly fewer of at least one. A tie is refused.
 
 Cuts are held against the marked dialogue. A word is caught only if a cut covers it, and the other words a cut takes
-along are counted. For the words both versions catch, the new one may not take more along: otherwise a version could
+along are counted. For each word both versions catch, the new one may not take more along: otherwise a version could
 win by cutting out whole sentences. If its wider cuts really are better ones, a person can say so with a sentence mark
 (`import-run` queues them), and then those cuts no longer count.
 """
@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 
 from contract.record import REMOVE, STORY_GROUPS
 
-from .replay import RECORDS, Run, RunTitle
-from .scoring import MEASURED, TOLERANCE, Extra, Outcome, cut_problems, outcome
+from .replay import REPLAY, Run, RunTitle
+from .scoring import Extra, Outcome, cut_problems, outcome, tolerance_for
 from .testset import DESIGN, HELD_BACK, PEOPLE, TestSet, TestTitle
 
 
@@ -82,7 +82,8 @@ def _structure(testset: TestSet, current: Run, new: Run, new_recogniser: bool) -
         odd = sorted(set(current.titles) ^ set(new.titles))
         out.append(Reason("different-titles", "the two runs don't cover the same titles", odd))
     for run, who in ((current, "current"), (new, "new")):
-        if bad := [f"{name}: {p}" for name, t in sorted(run.titles.items()) for p in cut_problems(t.words, t.duration)]:
+        if bad := [f"{name}: {p}" for name, t in sorted(run.titles.items())
+                   for p in cut_problems(t.words, t.duration, run.origin == REPLAY)]:
             out.append(Reason("invalid-cut", f"{len(bad)} cuts in the {who} run can't be right", bad))
     if gone := [t.title for t in judged if testset.store.load_transcript(t.title) is None]:
         out.append(Reason("transcript-missing", "the dialogue these titles were marked on is gone", gone))
@@ -115,7 +116,7 @@ def _approved(title: TestTitle, done: RunTitle, extra: Extra) -> bool:
     """A person read this very sentence and says it still works."""
     w = extra.word
     return any(e.sense and e.sense_by in PEOPLE and e.after == done.after.get(w.id)
-               and max(abs(e.start - max(0, w.cut_start)), abs(e.end - w.cut_end)) <= TOLERANCE for e in title.edits)
+               and max(abs(e.start - max(0, w.cut_start)), abs(e.end - w.cut_end)) < 0.05 for e in title.edits)
 
 
 def compare(testset: TestSet, current: Run, new: Run, config: dict, new_recogniser: bool = False) -> Comparison:
@@ -125,8 +126,8 @@ def compare(testset: TestSet, current: Run, new: Run, config: dict, new_recognis
         return result  # nothing may be concluded, so no figures either
 
     regressions, unmarked, unjudged, too_wide = [], [], [], []
+    wider: dict[str, list[str]] = {HELD_BACK: [], DESIGN: []}
     most = config["judge"]["max_extra_cut_words"]
-    tolerance = MEASURED if current.origin == RECORDS else TOLERANCE
     flips = [0, 0]
     counts = {role: {"listed": 0, "missed": [0, 0], "lost": [0, 0], "extra": [0, 0], "unjudged": [0, 0]}
               for role in (HELD_BACK, DESIGN)}
@@ -135,7 +136,8 @@ def compare(testset: TestSet, current: Run, new: Run, config: dict, new_recognis
         if None in done:
             continue
         script = testset.store.load_transcript(t.title)
-        both: list[Outcome] = [outcome(t, d.words, script, tolerance) for d in done]
+        both: list[Outcome] = [outcome(t, d.words, script, tolerance_for(current, script, *done), d.duration)
+                               for d in done]
         c = counts[t.role]
         c["listed"] += len(both[0].caught) + len(both[0].missed)
         for n, o in enumerate(both):
@@ -147,6 +149,7 @@ def compare(testset: TestSet, current: Run, new: Run, config: dict, new_recognis
         if t.role == DESIGN:
             unjudged += [f"{t.title}: {w.text!r} at {w.start:.0f} s" for w in both[1].unjudged if w.decision == REMOVE]
         caught = [{m.id for m in o.caught} for o in both]
+        along: list[dict] = [{}, {}]  # what each word's cut takes; cuts without a mark are taken together
         for n, o in enumerate(both):
             for x in o.extras:
                 if n and x.count > most:
@@ -156,6 +159,10 @@ def compare(testset: TestSet, current: Run, new: Run, config: dict, new_recognis
                 # A word only the new version catches has no earlier cut to compare with; the limit covers it.
                 if x.mark is None or x.mark not in caught[0] ^ caught[1]:
                     c["extra"][n] += x.count
+                    along[n][x.mark] = along[n].get(x.mark, 0) + x.count
+        # Word by word: a narrower cut elsewhere doesn't make up for this one.
+        wider[t.role] += [f"{t.title}: {t.mark(i).text if i else 'words without a mark'!r}, {count} instead of "
+                          f"{along[0].get(i, 0)}" for i, count in along[1].items() if count > along[0].get(i, 0)]
         regressions += [f"{t.title}: {m.text!r} at {m.start:.0f} s" for m in both[1].missed
                         if m.id in caught[0] and m.category in STORY_GROUPS]
         if t.role == HELD_BACK:
@@ -174,9 +181,9 @@ def compare(testset: TestSet, current: Run, new: Run, config: dict, new_recognis
         c = counts[role]
         if c["missed"][1] > c["missed"][0]:
             add(Reason("more-missed", f"{role}: misses {c['missed'][1]} listed words instead of {c['missed'][0]}"))
-        if c["extra"][1] > c["extra"][0]:
-            add(Reason("wider-cuts", f"{role}: takes {c['extra'][1]} other words along instead of {c['extra'][0]}; if "
-                       "those cuts are better, queue them with `import-run` and mark the sentences"))
+        if wider[role]:
+            add(Reason("wider-cuts", f"{role}: {len(wider[role])} cuts take more other words along; if they are better, "
+                       "queue them with `import-run` and mark the sentences", wider[role]))
         if c["lost"][1] > c["lost"][0]:
             add(Reason("more-innocent-lost", f"{role}: loses {c['lost'][1]} innocent words instead of {c['lost'][0]}"))
     if too_wide:
