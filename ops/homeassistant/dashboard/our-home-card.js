@@ -6,6 +6,9 @@
 const DEAD = ["unavailable", "unknown"];
 const REPLY_MS = 8000;
 const HOLD_MS = 450;
+const WHITE_REACH = 0.58; // how far from the middle the warmest and coolest whites sit
+const SPREAD = 1.35; // how much of the wheel the pale colours get
+const STARTERS = [{ kelvin: 2500 }, { kelvin: 4000 }, { hs: [18, 78] }, { hs: [335, 55] }, { hs: [225, 62] }];
 const STORE = "our_home"; // where saved colours are kept, per person
 const ROOMS = ["study", "living", "kitchen"];
 const ROOM_NAMES = { study: "Study", living: "Living", kitchen: "Kitchen" };
@@ -229,11 +232,11 @@ svg .fade { transition: fill .35s, opacity .35s; }
 .top { display: flex; justify-content: space-between; gap: 6px; width: 100%; min-height: 28px; align-items: center;
   font-size: 16px; font-weight: 600; }
 .top span:last-child { font-variant-numeric: tabular-nums; }
-input { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 44px; margin: 0;
+input { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 44px; margin: 0; padding: 0 4px;
   border-radius: 22px; cursor: pointer; touch-action: pan-y; background: #2f4d2d; }
 input:disabled { opacity: .45; }
 input::-webkit-slider-thumb { -webkit-appearance: none; width: 36px; height: 36px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 4px #3a1f2b66; margin: 0 4px; }
+  background: #fff; box-shadow: 0 1px 4px #3a1f2b66; }
 input::-moz-range-thumb { width: 36px; height: 36px; border: 0; border-radius: 50%; background: #fff; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .row b { display: block; font-size: 17px; font-weight: 600; }
@@ -244,31 +247,69 @@ input::-moz-range-thumb { width: 36px; height: 36px; border: 0; border-radius: 5
 #switch:active { filter: brightness(1.15); }
 .room, .top { -webkit-touch-callout: none; transition: transform .2s; }
 .room.press, .top.press { transform: scale(.96); }
-dialog { width: 100%; max-width: 520px; margin: auto auto 0; border: 0; padding: 0; color: #ffeee2; background: #3b2233;
-  border-radius: 28px 28px 0 0; max-height: 94dvh; overflow: hidden auto; overscroll-behavior: contain; animation: rise .32s cubic-bezier(.2,.9,.3,1); }
-dialog::backdrop { background: #1a0d15a6; }
+dialog { --glow: #ffcd70; width: 100%; max-width: 520px; margin: auto auto 0; border: 0; padding: 0; color: #ffeee2; background: #2f1a29;
+  border-radius: 30px 30px 0 0; max-height: 96dvh; overflow: hidden auto; overscroll-behavior: contain; animation: rise .42s cubic-bezier(.2,1,.3,1); }
+dialog::backdrop { background: #1a0d1599; transition: opacity .22s; animation: dim .3s; }
+dialog.closing::backdrop { opacity: 0; }
 @keyframes rise { from { transform: translateY(100%); } }
-#grab { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 22px 20px 8px; touch-action: none; cursor: grab; }
-#grab::before { content: ""; position: absolute; top: 8px; left: 50%; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: #ffffff59; }
-h2 { margin: 0; font-size: 22px; }
-#done, #edit { min-width: 44px; min-height: 44px; padding: 0 4px; font-size: 17px; font-weight: 600; color: #ffcd70; }
-.sheet { display: grid; gap: 14px; padding: 0 20px calc(20px + env(safe-area-inset-bottom, 0px)); }
-#wheel { position: relative; width: min(270px, 72vw, 38dvh); aspect-ratio: 1; margin: 0 auto; border-radius: 50%; touch-action: none; cursor: pointer;
-  background: radial-gradient(closest-side, #fff, #fff0), conic-gradient(red, #ff0, lime, cyan, blue, #f0f, red); }
-#wheel:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
-#dot { position: absolute; width: 34px; height: 34px; margin: -17px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 1px 6px #0009; pointer-events: none; }
-.line { display: flex; justify-content: space-between; align-items: center; font-size: 16px; font-weight: 600; margin-bottom: 6px; }
-#warmth { background: linear-gradient(90deg, #ffb870, #ffe8ce 60%, #e2ecff); }
-#warmth.idle::-webkit-slider-thumb { opacity: .35; }
-#colours { display: flex; flex-wrap: wrap; gap: 12px; }
-#colours button { position: relative; width: 48px; height: 48px; border-radius: 50%; box-shadow: inset 0 0 0 2px #ffffff40; -webkit-touch-callout: none; }
-#colours button.now { box-shadow: 0 0 0 3px #3b2233, 0 0 0 6px #fff; }
-#colours .add { font-size: 28px; line-height: 1; background: #ffffff1f; }
-#colours .gone::after { content: "\\00d7"; position: absolute; top: -5px; right: -5px; width: 22px; height: 22px; border-radius: 50%;
-  background: #fff; color: #3a1f2b; font-size: 18px; line-height: 21px; font-weight: 700; }
+@keyframes dim { from { opacity: 0; } }
+#scene { position: relative; overflow: hidden; height: 158px; padding: 30px 20px 18px; display: flex; flex-direction: column; justify-content: flex-end;
+  touch-action: none; cursor: grab; transition: color .3s; }
+#scene::before { content: ""; position: absolute; z-index: 1; top: 8px; left: 50%; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: currentColor; opacity: .4; }
+#scene svg { position: absolute; right: 26px; bottom: 0; width: 260px; height: 158px; overflow: visible; pointer-events: none; }
+h2 { position: relative; margin: 0; font-size: 28px; line-height: 1.1; }
+#sheet-state { position: relative; margin: 4px 0 0; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.round { position: absolute; right: 16px; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+  background: #2c162033; transition: transform .15s, background .3s, opacity .2s; }
+.round::before { content: ""; position: absolute; inset: -4px; }
+.round svg { position: static !important; overflow: visible; width: 22px !important; height: 22px !important; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.round:active { transform: scale(.88); }
+#done { top: 16px; }
+#power { bottom: 16px; }
+#power.on { background: #fff; color: #3a1f2b; }
+#undo { bottom: 16px; right: 72px; }
+.sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px 20px calc(18px + env(safe-area-inset-bottom, 0px)); }
 #sheet-note { margin: 0; font-weight: 600; }
+#modes { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 14px; background: #ffffff1a; }
+#modes::before { content: ""; position: absolute; inset: 3px 50% 3px 3px; border-radius: 11px; background: #ffffff33; transition: transform .28s cubic-bezier(.3,1.2,.4,1); }
+#modes.white::before { transform: translateX(100%); }
+#modes button { position: relative; min-height: 40px; font-size: 16px; font-weight: 600; }
+.pick { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 20px; height: min(258px, 100vw - 132px, 38dvh); }
+#wheel { position: relative; height: 100%; aspect-ratio: 1; justify-self: center; border-radius: 50%; touch-action: none; cursor: pointer; }
+#wheel canvas, #whites { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; transition: opacity .25s; }
+#whites { background: linear-gradient(#dfeaff, #fff3e4 45%, #ffb566); display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+  padding: 16px 0; color: #3a1f2bb3; font-size: 15px; font-weight: 600; opacity: 0; }
+#wheel.white #whites { opacity: 1; }
+#wheel.white canvas { opacity: 0; }
+#wheel:focus-visible, #bright:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
+#dot { position: absolute; width: 38px; height: 38px; margin: -19px; border-radius: 50%; border: 4px solid #fff; box-shadow: 0 2px 10px #0007; pointer-events: none;
+  transition: transform .2s cubic-bezier(.3,1.5,.5,1); }
+#wheel:not(.held) #dot { transition: transform .2s cubic-bezier(.3,1.5,.5,1), left .3s, top .3s; }
+#wheel.held #dot { transform: translateY(-46px) scale(1.6); }
+#bright { position: relative; border-radius: 26px; overflow: hidden; background: #ffffff1f; touch-action: none; cursor: ns-resize; transition: transform .2s cubic-bezier(.3,1.5,.5,1); }
+#bright.held { transform: scale(1.05); }
+#fill { position: absolute; inset: 0; background: var(--glow); transform-origin: bottom; transition: transform .25s, background .25s; }
+#bright.held #fill { transition: none; }
+#sun { position: absolute; left: 0; right: 0; bottom: 16px; margin: auto; width: 28px; height: 28px; fill: currentColor; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.line { display: flex; justify-content: space-between; align-items: center; min-height: 32px; font-size: 16px; font-weight: 600; }
+#edit { min-width: 44px; min-height: 44px; margin: -6px 0; text-align: right; font-size: 16px; font-weight: 600; color: #ffcd70; }
+#colours { display: flex; gap: 14px; margin: 0 -20px; padding: 8px 22px 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+#colours::-webkit-scrollbar { display: none; }
+#colours button { position: relative; flex: none; width: 46px; height: 46px; border-radius: 50%; -webkit-touch-callout: none; transition: transform .2s cubic-bezier(.3,1.5,.5,1), box-shadow .2s; }
+#colours button.press { transform: scale(.86); }
+#colours button.now { box-shadow: 0 0 0 3px #2f1a29, 0 0 0 6px #fff; }
+#colours button.new { animation: pop .4s cubic-bezier(.3,1.6,.5,1); }
+@keyframes pop { from { transform: scale(0); } }
+#colours .add { border: 2.5px dashed var(--glow); font-size: 26px; line-height: 1; }
+#colours .add:disabled { opacity: .3; }
+#colours .gone { animation: jiggle .28s ease-in-out infinite alternate; }
+#colours .gone:nth-child(even) { animation-delay: -.14s; }
+@keyframes jiggle { from { rotate: -3deg; } to { rotate: 3deg; } }
+#colours .gone::after { content: "\\00d7"; position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%;
+  background: #fff; color: #3a1f2b; font-size: 18px; line-height: 21px; font-weight: 700; }
 [hidden] { display: none !important; }
-@media (prefers-reduced-motion: reduce) { .card, .room, .top, svg .fade { transition: none; } dialog { animation: none; } svg * { animation: none !important; } .room.wait { animation: none; background: #ffffff3d; } }
+@media (max-width: 359px) { #scene svg { right: 0; } h2 { font-size: 24px; } }
+@media (prefers-reduced-motion: reduce) { .card, .room, .top, svg .fade { transition: none; } dialog, dialog::backdrop, #colours button { animation: none !important; } #dot, #fill, #bright, .round, #modes::before { transition: none !important; } svg * { animation: none !important; } .room.wait { animation: none; background: #ffffff3d; } }
 </style>
 <div class="card">
 <header><h1 id="title"></h1><p id="line"></p><p id="notice" role="status"></p></header>
@@ -328,12 +369,24 @@ ${cloud("cloud3", 316, -66, 0.8)}${cloud("cloud1", 2, 38, 0.9)}${cloud("cloud2",
 </div>
 </div>
 <dialog id="sheet" aria-labelledby="sheet-name">
-<div id="grab"><h2 id="sheet-name"></h2><button id="done">Done</button></div>
+<div id="scene">
+<svg viewBox="0 0 260 158" aria-hidden="true">
+<g id="scene-living"><rect x="-400" y="146" width="720" height="12" fill="#2c162040"/><path d="M104 146 V66" stroke="#2c1620" stroke-width="5"/><path d="M84 146 H124" stroke="#2c1620" stroke-width="7" stroke-linecap="round"/><path class="shade" d="M74 72 L88 24 H120 L134 72Z"/></g>
+<g id="scene-study"><rect x="20" y="136" width="300" height="9" rx="3" fill="#8f3f3c"/><path d="M36 145 V158" stroke="#8f3f3c" stroke-width="7"/><path d="M112 134 H146 M130 132 V84 L104 56" stroke="#2c1620" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path class="shade" d="M64 78 L96 34 L124 62Z"/></g>
+</svg>
+<h2 id="sheet-name"></h2><p id="sheet-state"></p>
+<button id="done" class="round" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6 L18 18 M18 6 L6 18"/></svg></button>
+<button id="undo" class="round" aria-label="Put it back as it was"><svg viewBox="0 0 24 24"><path d="M8 5 L4 9 L8 13 M4 9 H14 a5 5 0 0 1 0 10 H9"/></svg></button>
+<button id="power" class="round"><svg viewBox="0 0 24 24"><path d="M12 3 V11 M7 6.5 a8 8 0 1 0 10 0"/></svg></button>
+</div>
 <div class="sheet">
 <p id="sheet-note" role="status"></p>
-<div id="wheel" tabindex="0" role="slider" aria-label="Colour" aria-valuemin="0" aria-valuemax="360"><div id="dot"></div></div>
-<div id="warmth-box"><div class="line">White, warm to cool</div><input id="warmth" type="range" step="50" aria-label="White, warm to cool"></div>
-<div><div class="line"><span>Brightness</span><span id="bright-value"></span></div><input id="bright" type="range" min="1" max="100" aria-label="Brightness"></div>
+<div id="modes"><button id="mode-colour">Colour</button><button id="mode-white">White</button></div>
+<div class="pick">
+<div id="wheel" tabindex="0" role="slider"><canvas width="520" height="520"></canvas><div id="whites"><span>Cool</span><span>Warm</span></div><div id="dot"></div></div>
+<div id="bright" tabindex="0" role="slider" aria-label="Brightness" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div>
+<svg id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5 V4 M12 20 V21.5 M2.5 12 H4 M20 12 H21.5 M5.3 5.3 L6.3 6.3 M17.7 17.7 L18.7 18.7 M18.7 5.3 L17.7 6.3 M6.3 17.7 L5.3 18.7"/></svg></div>
+</div>
 <div><div class="line"><span>My colours</span><button id="edit"></button></div><div id="colours"></div></div>
 </div>
 </dialog>`;
@@ -456,94 +509,220 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     const modes = this._hass.states[entity]?.attributes.supported_color_modes ?? [];
     const wheel = modes.some((m) => ["hs", "xy", "rgb", "rgbw", "rgbww"].includes(m));
     if (!wheel) return this._details(entity);
-    const { min_color_temp_kelvin: min, max_color_temp_kelvin: max } = this._hass.states[entity].attributes;
+    const { min_color_temp_kelvin: min = 2500, max_color_temp_kelvin: max = 6500 } = this._hass.states[entity].attributes;
     // "mine" is what the finger has chosen, shown until the lamp reports back.
-    this._lamp = { room, entity, name, mine: {}, next: null, busy: false };
+    this._lamp = { room, entity, name, min, max, mine: {}, next: null, busy: false };
+    this._lamp.before = this._chosen();
     const el = this._el;
     el["sheet-name"].textContent = name;
-    el["warmth-box"].hidden = !modes.includes("color_temp");
-    Object.assign(el.warmth, { min: min ?? 2500, max: max ?? 6500 });
+    for (const key of ["living", "study"]) el[`scene-${key}`].style.display = key === room ? "" : "none";
+    el.modes.hidden = !modes.includes("color_temp");
+    this._white = false; // always opens on the wheel
     this._note("");
     this._editing = false;
+    this._paintWheel();
+    this._drawColours();
     this._update();
     if (!el.sheet.open) el.sheet.showModal();
     this._loadColours();
   }
 
+  /** Softer than the usual wheel: no bright spokes, and more room for pale colours. */
+  _paintWheel() {
+    const canvas = this._el.wheel.querySelector("canvas");
+    if (canvas.dataset.done) return;
+    canvas.dataset.done = 1;
+    const size = canvas.width, half = size / 2, context = canvas.getContext("2d");
+    const image = context.createImageData(size, size);
+    for (let y = 0, i = 0; y < size; y++) {
+      for (let x = 0; x < size; x++, i += 4) {
+        const dx = x - half, dy = y - half, far = Math.hypot(dx, dy) / half;
+        if (far > 1.01) continue;
+        const hue = Math.atan2(dx, -dy) * 180 / Math.PI + 360, strength = Math.min(1, far) ** SPREAD;
+        for (let n = 0; n < 3; n++) {
+          const k = ([5, 3, 1][n] + hue / 60) % 6, t = Math.max(0, Math.min(k, 4 - k, 1));
+          image.data[i + n] = 255 * (1 - strength * 0.94 * t * t * (3 - 2 * t));
+        }
+        image.data[i + 3] = 255;
+      }
+    }
+    context.putImageData(image, 0, 0);
+  }
+
   _note(text) { this._el["sheet-note"].textContent = text; this._el["sheet-note"].hidden = !text; }
+
+  _tick() { this._fire(window, "haptic", "selection"); }
 
   _buildSheet() {
     const el = this._el, sheet = el.sheet;
-    const close = () => { sheet.style.transform = ""; sheet.close(); };
-    el.done.addEventListener("click", close);
+    const still = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const close = async (from = 0) => {
+      if (sheet.classList.contains("closing")) return;
+      sheet.classList.add("closing");
+      if (!still) {
+        const slide = sheet.animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }], { duration: 220, easing: "ease-in", fill: "forwards" });
+        await Promise.race([slide.finished, new Promise((done) => setTimeout(done, 300))]);
+        slide.cancel();
+      }
+      sheet.close();
+    };
+    el.done.addEventListener("click", () => close());
+    sheet.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     // Only a tap that starts on the backdrop closes: letting go after the long press must not.
     let outside = false;
     sheet.addEventListener("pointerdown", (e) => { outside = e.target === sheet; });
     sheet.addEventListener("click", (e) => { if (outside && e.target === sheet) close(); });
-    sheet.addEventListener("close", () => { this._lamp = null; this._update(); });
-
-    let from = null; // pull the top of the sheet down to close it
-    el.grab.addEventListener("pointerdown", (e) => {
-      if (e.target === el.done) return;
-      from = e.clientY;
-      el.grab.setPointerCapture(e.pointerId);
-    });
-    el.grab.addEventListener("pointermove", (e) => {
-      if (from !== null) sheet.style.transform = `translateY(${Math.max(0, e.clientY - from)}px)`;
-    });
-    el.grab.addEventListener("pointerup", (e) => {
-      if (from !== null && e.clientY - from > 90) close();
+    sheet.addEventListener("close", () => {
+      sheet.classList.remove("closing");
       sheet.style.transform = "";
-      from = null;
+      this._lamp = null;
+      this._update();
     });
-    el.grab.addEventListener("pointercancel", () => { sheet.style.transform = ""; from = null; });
 
-    let turning = false;
-    const pick = (e) => {
-      const box = el.wheel.getBoundingClientRect(), radius = box.width / 2;
-      const x = e.clientX - box.left - radius, y = e.clientY - box.top - radius;
-      const hue = (Math.round(Math.atan2(x, -y) * 180 / Math.PI) + 360) % 360;
-      this._paint({ hs: [hue, Math.min(100, Math.round(Math.hypot(x, y) / radius * 100))] });
+    // Pull the picture of the lamp down to close: far enough, or with a flick.
+    let pull = null;
+    el.scene.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      pull = { from: e.clientY, y: 0, at: e.timeStamp, speed: 0 };
+      el.scene.setPointerCapture(e.pointerId);
+    });
+    el.scene.addEventListener("pointermove", (e) => {
+      if (!pull) return;
+      const y = e.clientY - pull.from, time = e.timeStamp - pull.at;
+      if (time > 0) pull.speed = (y - pull.y) / time;
+      Object.assign(pull, { y, at: e.timeStamp });
+      sheet.style.transform = `translateY(${y > 0 ? y : y / 8}px)`;
+    });
+    const letGo = (e) => {
+      if (!pull) return;
+      const { y, speed } = pull;
+      pull = null;
+      sheet.style.transform = "";
+      if (e.type === "pointerup" && (y > 120 || (y > 24 && speed > 0.5))) close(y);
+      else if (y > 0 && !still) sheet.animate([{ transform: `translateY(${y}px)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,1.3,.4,1)" });
     };
-    el.wheel.addEventListener("pointerdown", (e) => { turning = true; el.wheel.setPointerCapture(e.pointerId); pick(e); });
-    el.wheel.addEventListener("pointermove", (e) => { if (turning) pick(e); });
-    for (const type of ["pointerup", "pointercancel"]) el.wheel.addEventListener(type, () => { turning = false; });
+    for (const type of ["pointerup", "pointercancel"]) el.scene.addEventListener(type, letGo);
+
+    el.power.addEventListener("click", () => {
+      this._fire(window, "haptic", "light");
+      this._paint(this._chosen().level ? { level: 0 } : { on: true });
+    });
+    el.undo.addEventListener("click", () => {
+      const { colour, level } = this._lamp.before;
+      this._fire(window, "haptic", "light");
+      this._paint(level ? { ...colour, level } : { level: 0 });
+      if (colour) this._white = !colour.hs;
+      this._update();
+    });
+    for (const white of [false, true]) {
+      el[white ? "mode-white" : "mode-colour"].addEventListener("click", () => { this._tick(); this._white = white; this._update(); });
+    }
+
+    this._follow(el.wheel, (e) => {
+      const box = el.wheel.getBoundingClientRect(), half = box.width / 2, { min, max } = this._lamp;
+      const x = e.clientX - box.left - half, y = e.clientY - box.top - half;
+      if (this._white) {
+        const kelvin = Math.round((max - (Math.max(-1, Math.min(1, y / half / WHITE_REACH)) + 1) / 2 * (max - min)) / 50) * 50;
+        this._notch(kelvin / 500);
+        return this._paint({ kelvin: Math.max(min, Math.min(max, kelvin)) });
+      }
+      const hue = (Math.round(Math.atan2(x, -y) * 180 / Math.PI) + 360) % 360;
+      this._notch(hue / 30);
+      this._paint({ hs: [hue, Math.round(Math.min(1, Math.hypot(x, y) / half) ** SPREAD * 100)] });
+    });
     el.wheel.addEventListener("keydown", (e) => {
       const step = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5] }[e.key];
       if (!step) return;
       e.preventDefault();
-      const [hue, saturation] = this._chosen().colour?.hs ?? [30, 50];
+      const { colour } = this._chosen(), { min, max } = this._lamp;
+      if (this._white) return this._paint({ kelvin: Math.max(min, Math.min(max, (colour?.kelvin ?? min) + (step[0] + step[1]) * 20)) });
+      const [hue, saturation] = colour?.hs ?? [30, 50];
       this._paint({ hs: [(hue + step[0] + 360) % 360, Math.max(0, Math.min(100, saturation + step[1]))] });
     });
-    el.warmth.addEventListener("input", () => this._paint({ kelvin: Number(el.warmth.value) }));
-    el.bright.addEventListener("input", () => this._paint({ level: Number(el.bright.value) }));
+
+    // Like the iPhone's own: drag from anywhere to go up or down, tap to jump there.
+    let start = null;
+    const setLevel = (level) => {
+      level = Math.max(0, Math.min(100, Math.round(level)));
+      if (level === this._chosen().level) return;
+      this._notch(level === 100 ? 11 : level / 10); // both ends get their own tick
+      this._paint({ level });
+    };
+    this._follow(el.bright, (e) => {
+      const box = el.bright.getBoundingClientRect();
+      start ??= { y: e.clientY, level: this._chosen().level, moved: false };
+      if (Math.abs(e.clientY - start.y) > 4) start.moved = true;
+      if (start.moved) setLevel(start.level + (start.y - e.clientY) / box.height * 100);
+    }, (e) => {
+      const box = el.bright.getBoundingClientRect();
+      if (start && !start.moved && e.type === "pointerup") setLevel(Math.max(1, (box.bottom - e.clientY) / box.height * 100));
+      start = null;
+    });
+    el.bright.addEventListener("keydown", (e) => {
+      const step = { ArrowUp: 5, ArrowRight: 5, ArrowDown: -5, ArrowLeft: -5 }[e.key];
+      if (step) { e.preventDefault(); setLevel(this._chosen().level + step); }
+    });
     el.edit.addEventListener("click", () => { this._editing = !this._editing; this._drawColours(); });
+  }
+
+  /** Follow one finger on a control, from touching it to letting go. */
+  _follow(node, move, end = () => {}) {
+    let finger = null;
+    node.addEventListener("pointerdown", (e) => {
+      if (finger !== null || e.button) return;
+      finger = e.pointerId;
+      node.setPointerCapture(finger);
+      node.classList.add("held");
+      this._mark = null;
+      move(e);
+    });
+    node.addEventListener("pointermove", (e) => { if (e.pointerId === finger) move(e); });
+    for (const type of ["pointerup", "pointercancel"]) {
+      node.addEventListener(type, (e) => {
+        if (e.pointerId !== finger) return;
+        finger = null;
+        node.classList.remove("held");
+        end(e);
+      });
+    }
+  }
+
+  /** A small tick under the finger each time a drag passes a step. */
+  _notch(value) {
+    const mark = Math.ceil(value);
+    if (this._mark !== null && this._mark !== mark) this._tick();
+    this._mark = mark;
   }
 
   /** The lamp in the sheet: what was just chosen, else what the lamp says. */
   _chosen() {
-    const state = this._hass.states[this._lamp.entity], { mine } = this._lamp;
-    const on = state?.state === "on";
-    return {
-      colour: mine.hs ? { hs: mine.hs } : mine.kelvin ? { kelvin: mine.kelvin } : on ? lampColour(state.attributes) : null,
-      level: mine.level ?? (on ? Math.max(1, Math.round((state.attributes.brightness ?? 255) / 2.55)) : 0),
-    };
+    const { entity, mine, last } = this._lamp, state = this._hass.states[entity];
+    const real = state?.state === "on" ? Math.max(1, Math.round((state.attributes.brightness ?? 255) / 2.55)) : 0;
+    const level = mine.level ?? (real || (mine.on ? last || 100 : 0));
+    const chosen = mine.hs ? { hs: mine.hs } : mine.kelvin ? { kelvin: mine.kelvin } : null;
+    return { level, colour: level ? chosen ?? (real ? lampColour(state.attributes) : null) : null };
   }
 
-  /** Send a change to the lamp. While a finger moves, only the newest one waits its turn. */
+  /** Change the lamp: { hs } or { kelvin }, { level } from 0, or { on }. Only the newest change waits its turn. */
   _paint(change) {
-    const lamp = this._lamp;
-    const { level, ...colour } = change;
-    if (level === undefined) { delete lamp.mine.hs; delete lamp.mine.kelvin; }
-    Object.assign(lamp.mine, change);
-    lamp.next = { ...lamp.next };
-    if (level !== undefined) lamp.next.brightness_pct = level;
-    else {
-      delete lamp.next.hs_color;
-      delete lamp.next.color_temp_kelvin;
-      if (colour.hs) lamp.next.hs_color = colour.hs;
-      else lamp.next.color_temp_kelvin = colour.kelvin;
+    const lamp = this._lamp, { mine } = lamp, next = { ...lamp.next };
+    lamp.last = this._chosen().level || lamp.last;
+    if (change.hs || change.kelvin) {
+      for (const key of ["hs", "kelvin"]) delete mine[key];
+      for (const key of ["hs_color", "color_temp_kelvin"]) delete next[key];
+      if (change.hs) next.hs_color = change.hs;
+      else next.color_temp_kelvin = change.kelvin;
     }
+    if (change.level === undefined) { // a colour, or the power button, also turns it on
+      if (mine.level === 0) delete mine.level;
+      if (next.brightness_pct === 0) delete next.brightness_pct;
+      mine.on = true;
+    } else {
+      next.brightness_pct = change.level;
+      if (!change.level) delete mine.on;
+    }
+    Object.assign(mine, change);
+    lamp.next = next;
     clearTimeout(lamp.timer);
     this._update();
     if (!lamp.busy) this._send(lamp);
@@ -555,7 +734,8 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
       const data = lamp.next;
       lamp.next = null;
       try {
-        await this._hass.callService("light", "turn_on", data, { entity_id: lamp.entity });
+        const off = data.brightness_pct === 0;
+        await this._hass.callService("light", off ? "turn_off" : "turn_on", off ? {} : data, { entity_id: lamp.entity });
         if (this._lamp === lamp) this._note("");
       } catch {
         this._fire(window, "haptic", "failure");
@@ -573,16 +753,16 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
   async _loadColours() {
     try {
       const { value } = await this._hass.callWS({ type: "frontend/get_user_data", key: STORE });
-      this._colours = value?.colours ?? [];
+      this._colours = value?.colours ?? STARTERS;
     } catch { this._note("Your saved colours could not be read."); }
     this._drawColours();
   }
 
-  async _saveColours(colours) {
+  async _saveColours(colours, added = false) {
     const before = this._colours;
     this._colours = colours;
-    this._drawColours();
-    this._fire(window, "haptic", "success");
+    this._drawColours(added);
+    this._fire(window, "haptic", added ? "success" : "light");
     try {
       await this._hass.callWS({ type: "frontend/set_user_data", key: STORE, value: { colours } });
       this._note("");
@@ -593,57 +773,87 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     }
   }
 
-  _drawColours() {
+  _drawColours(added = false) {
     if (!this._lamp) return;
-    const colours = this._colours ?? [], now = this._chosen().colour;
+    const colours = this._colours ?? [];
     if (!colours.length) this._editing = false;
-    this._el.edit.textContent = this._editing ? "Done editing" : "Edit";
+    this._el.edit.textContent = this._editing ? "Done" : "Edit";
     this._el.edit.style.visibility = colours.length ? "" : "hidden"; // keeps its room, so the sheet does not jump
     const buttons = colours.map((colour, index) => {
       const button = document.createElement("button");
       button.style.background = css(shown(colour));
       const label = colour.hs ? `hue ${colour.hs[0]}, strength ${colour.hs[1]}%` : `white ${colour.kelvin} K`;
       button.setAttribute("aria-label", this._editing ? `Remove ${label}` : `Use ${label}`);
-      button.classList.toggle("now", sameColour(colour, now));
       button.classList.toggle("gone", this._editing);
+      button.classList.toggle("new", added && index === 0);
       this._press(button, () => {
         if (this._editing) return this._saveColours(colours.filter((_, i) => i !== index));
         this._fire(window, "haptic", "light");
+        this._white = !colour.hs;
         this._paint(colour);
       }, () => { this._editing = true; this._drawColours(); });
       return button;
     });
-    if (!this._editing && this._colours && colours.length < 14) {
-      const add = document.createElement("button");
+    this._add = null;
+    if (this._colours) {
+      const add = this._add = document.createElement("button");
       add.className = "add";
       add.textContent = "+";
       add.setAttribute("aria-label", "Save this colour");
-      add.disabled = !now || colours.some((c) => sameColour(c, now));
-      add.style.opacity = add.disabled ? 0.4 : 1;
-      add.addEventListener("click", () => this._saveColours([...this._colours, this._chosen().colour]));
-      buttons.push(add);
+      add.addEventListener("click", () => this._saveColours([this._chosen().colour, ...this._colours].slice(0, 18), true));
+      buttons.unshift(add); // first, so it stays put and new colours land beside it
     }
     this._el.colours.replaceChildren(...buttons);
+    if (added) this._el.colours.scrollLeft = 0;
+    this._markColours();
+  }
+
+  /** Ring the saved colour that is in use. */
+  _markColours() {
+    const { colour } = this._chosen(), colours = this._colours ?? [];
+    colours.forEach((saved, i) => this._el.colours.children[i + 1]?.classList.toggle("now", !this._editing && sameColour(saved, colour)));
+    if (this._add) this._add.disabled = this._editing || !colour || colours.some((saved) => sameColour(saved, colour));
   }
 
   _drawSheet() {
-    const el = this._el, { colour, level } = this._chosen();
-    el.dot.hidden = !colour?.hs;
-    if (colour?.hs) {
-      const [hue, saturation] = colour.hs, angle = hue * Math.PI / 180;
-      el.dot.style.left = `${50 + Math.sin(angle) * saturation / 2}%`;
-      el.dot.style.top = `${50 - Math.cos(angle) * saturation / 2}%`;
-      el.dot.style.background = css(hueColour(colour.hs));
-      el.wheel.setAttribute("aria-valuenow", hue);
+    const el = this._el, { colour, level } = this._chosen(), { before, min, max } = this._lamp;
+    const paint = wall(level, colour), glow = shown(colour);
+    el.sheet.style.setProperty("--glow", css(level ? glow : [183, 154, 143]));
+    el.sheet.style.background = css(mix([47, 26, 41], glow, level ? 0.1 : 0));
+    // Light spreads from the lamp shade, further when it is brighter.
+    const light = css(mix(paint, [255, 255, 255], level ? 0.25 + level / 250 : 0));
+    el.scene.style.background = `radial-gradient(circle at calc(100% - 180px) 34%, ${light}, ${css(paint)} ${60 + level * 1.6}px)`;
+    el.scene.style.color = isPale(paint) ? "#3a1f2b" : "#fff3e4";
+    for (const shade of el.scene.querySelectorAll(".shade")) shade.style.fill = level ? css(mix(glow, [255, 255, 255], 0.8)) : "#b79a8f";
+    el["sheet-state"].textContent = level ? `${level}%` : "Off";
+    el.power.classList.toggle("on", level > 0);
+    el.power.setAttribute("aria-label", level ? "Turn off" : "Turn on");
+    el.undo.hidden = level === before.level && (sameColour(colour, before.colour) || !colour === !before.colour && !colour);
+
+    const white = this._white;
+    el.modes.classList.toggle("white", white);
+    el.wheel.classList.toggle("white", white);
+    el["mode-colour"].setAttribute("aria-pressed", String(!white));
+    el["mode-white"].setAttribute("aria-pressed", String(white));
+    el.wheel.setAttribute("aria-label", white ? "White, warm to cool" : "Colour");
+    el.wheel.setAttribute("aria-valuetext", colour?.hs ? `hue ${colour.hs[0]}, strength ${colour.hs[1]}%` : colour ? `${colour.kelvin} K` : "none");
+    el.dot.hidden = !colour || !colour.hs !== white;
+    if (!el.dot.hidden) {
+      let x = 0, y;
+      if (white) y = ((max - colour.kelvin) / (max - min) * 2 - 1) * WHITE_REACH;
+      else {
+        const angle = colour.hs[0] * Math.PI / 180, far = (colour.hs[1] / 100) ** (1 / SPREAD);
+        x = Math.sin(angle) * far;
+        y = -Math.cos(angle) * far;
+      }
+      el.dot.style.left = `${50 + x * 50}%`;
+      el.dot.style.top = `${50 + y * 50}%`;
+      el.dot.style.background = css(glow);
     }
-    el.warmth.classList.toggle("idle", !colour?.kelvin);
-    if (colour?.kelvin) el.warmth.value = colour.kelvin;
-    el.bright.value = level || 1;
-    el["bright-value"].textContent = level ? `${level}%` : "Off";
-    const edge = `calc(22px + (100% - 44px) * ${level / 100})`;
-    el.bright.style.background = level ? `linear-gradient(90deg, ${css(shown(colour))} ${edge}, #ffffff26 ${edge})` : "#ffffff26";
-    const key = JSON.stringify([colour, this._colours, this._editing]);
-    if (key !== this._coloursKey) { this._coloursKey = key; this._drawColours(); }
+    el.fill.style.transform = `scaleY(${level / 100})`;
+    el.sun.style.color = level > 14 && isPale(glow) ? "#3a1f2b" : "#fff3e4";
+    el.bright.setAttribute("aria-valuenow", level);
+    this._markColours();
   }
 
   _toggle({ entity, name }) {
@@ -714,7 +924,7 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
       if (dimmer) {
         dimmer.input.disabled = room.dead;
         if (Number(dimmer.input.value) !== level) dimmer.input.value = level;
-        const edge = `calc(22px + (100% - 44px) * ${level / 100})`;
+        const edge = level === 100 ? "100%" : `calc(22px + (100% - 44px) * ${level / 100})`;
         dimmer.input.style.background = lit ? `linear-gradient(90deg, ${css(shown(colour))} ${edge}, #2f4d2d ${edge})` : "";
         text(dimmer.value, room.dead ? "" : lit ? `${level}%` : "Off");
       }

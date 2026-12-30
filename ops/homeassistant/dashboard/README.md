@@ -1,6 +1,6 @@
 # "Our home" dashboard
 
-A phone dashboard with three tabs. **House** is a drawing of the home: tap a room for its light, tap the coffee machine to switch it, and drag to dim. Press and hold a lamp for its colour wheel and your saved colours. Rooms light up in the lamp's own colour. The sky around it follows the real weather and sun; tap it for the forecast. **More** has the forecast, the automations, internet use and the coffee machine's energy. **Tiles** has the same controls on Home Assistant's own cards, as the fallback if an update ever breaks the drawing.
+A phone dashboard with three tabs. **House** is a drawing of the home: tap a room for its light, tap the coffee machine to switch it, and drag to dim. Press and hold a lamp for its own sheet: colour wheel, whites, brightness, power, undo and your saved colours. Rooms light up in the lamp's own colour. The sky around it follows the real weather and sun; tap it for the forecast. **More** has the forecast, the automations, internet use and the coffee machine's energy. **Tiles** has the same controls on Home Assistant's own cards, as the fallback if an update ever breaks the drawing.
 
 | File | Goes to |
 |---|---|
