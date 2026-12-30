@@ -190,6 +190,94 @@ class ToolGuards(unittest.TestCase):
         self.net.routes[("GET", f"{c.MEDIUX}/movie-set/777")] = (200, {}, {"data": SET})  # SET is for MediUX movie 603
         self.assertIn("not for this title", curate("art", "a" * 32, "777", "noir")[1])
 
+    def franchise(self):
+        """Films a (600), b (601) and c (602) are one franchise; MediUX has collection sets for it and no movie sets."""
+        conn = c.db()
+        for tmdb, col in ((600, 9888), (601, 9888), (602, 9888), (603, None)):
+            conn.execute("INSERT INTO tmdb(tmdb_id, collection_id, collection_name, fetched) VALUES(?,?,?,0)", (tmdb, col, col and "Saga"))
+            c.kv_set(conn, f"lookup:movies/tmdb/{tmdb}", tmdb)
+        c.kv_set(conn, "lookup:collections/tmdb/9888", 9888)
+        img = {"id": "6d5b60e2-ad28-4e03-8dcf-dddbcbdec4fc", "extension": "jpg"}
+
+        def row(sid, who, average):
+            return {"kind": "collectionSet", "id": sid, "title": f"Set #{sid}", "creator": {"id": "u", "username": who}, "language": "en",
+                    "downloadCount": average * 2, "downloadAverage": average, "updatedAt": "2026-12-01T00:00:00.000Z"}
+
+        def film(mid, poster):
+            return {"id": mid, "title": f"Film {mid}", "poster": poster, "backdrop": None, "logo": None}
+        self.sets = {50: {**row(50, "willtong93", 9), "collection": {"id": 9888, "title": "Saga", "poster": img, "movies": [film(600, img), film(601, img)]}},
+                     51: {**row(51, "coveronly", 20), "collection": {"id": 9888, "title": "Saga", "poster": img, "movies": []}}}
+        for mid in (600, 601, 602, 603):
+            self.net.routes[("GET", f"{c.MEDIUX}/movies/{mid}/sets")] = (200, {}, {"data": []})
+        self.net.routes[("GET", f"{c.MEDIUX}/collections/9888/sets")] = (200, {}, {"data": [row(50, "willtong93", 9), row(51, "coveronly", 20)]})
+        for sid, full in self.sets.items():
+            self.net.routes[("GET", f"{c.MEDIUX}/collection-set/{sid}")] = (200, {}, {"data": full})
+        self.net.routes[("GET", c.MEDIUX_IMG)] = (200, {}, JPEG)
+
+    @staticmethod
+    def data(out):
+        return json.loads(out.split("\n", 1)[1])
+
+    def test_franchise_sets_count_as_sets_for_each_film(self):
+        """Home Alone, Spider-Man and Bond looked artless: MediUX files their posters only under the franchise."""
+        self.franchise()
+        rc, out = curate("sets", "a" * 32)
+        self.assertEqual(rc, 0, out)
+        rows = self.data(out)["sets"]
+        self.assertEqual([(r["set_id"], r["creator"], r["holds"], r["franchise_set"]) for r in rows], [(50, "willtong93", ["poster"], True)])
+        self.assertEqual(self.data(curate("sets", "c" * 32)[1])["sets"], [])  # the creator left film c out
+        self.assertEqual(self.data(curate("sets", "d" * 32)[1])["sets"], [])  # film d is in no franchise
+        self.assertEqual(len(self.net.called("GET", f"{c.MEDIUX}/collection-set/50")), 1)  # unchanged set: read once, then our copy
+
+    def test_an_outage_never_reads_as_no_artwork(self):
+        self.franchise()
+        c.db().execute("DELETE FROM tmdb WHERE tmdb_id=600").connection.commit()
+        (c.SECRETS / "tmdb.token").write_text("t")
+        self.addCleanup((c.SECRETS / "tmdb.token").unlink)
+        self.net.routes[("GET", c.TMDB)] = (500, {}, b"")
+        rc, out = curate("sets", "a" * 32)
+        self.assertEqual(rc, 0, out)  # its own sets still come back
+        self.assertIn("NOT checked", self.data(out)["warning"])
+        self.assertNotIn("warning", self.data(curate("sets", "b" * 32)[1]))
+
+    def test_changed_franchise_set_is_read_again(self):
+        self.franchise()
+        curate("sets", "a" * 32)
+        newer = {"updatedAt": "2026-12-20T00:00:00.000Z"}
+        rows = [{k: v for k, v in full.items() if k != "collection"} | newer for full in self.sets.values()]
+        self.net.routes[("GET", f"{c.MEDIUX}/collections/9888/sets")] = (200, {}, {"data": rows})
+        curate("sets", "a" * 32)
+        self.assertEqual(len(self.net.called("GET", f"{c.MEDIUX}/collection-set/50")), 2)
+
+    def test_art_places_one_film_of_a_franchise_set(self):
+        self.franchise()
+        for x in "abc":
+            folder = MEDIA / f"movies/Library/F{x}"
+            folder.mkdir(parents=True, exist_ok=True)
+            for f in folder.iterdir():
+                f.unlink()
+        self.addCleanup((MEDIA / "movies/Library/Fa/poster.jpg").unlink, missing_ok=True)
+        start_run()
+        rc, out = curate("art", "a" * 32, "50", "the whole saga matches")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("placed poster for Film a", out)
+        self.assertEqual((MEDIA / "movies/Library/Fa/poster.jpg").read_bytes(), JPEG)
+        self.assertFalse((MEDIA / "movies/Library/Fb/poster.jpg").exists())  # only the film asked for
+        self.assertIn("not for this title", curate("art", "c" * 32, "50", "x")[1])  # not covered by the set
+        self.assertIn("not for this title", curate("art", "5" * 32, "50", "x")[1])  # a series can't take one
+
+    def test_creator_and_new_sets_list_franchise_work(self):
+        self.franchise()
+        row = {**{k: v for k, v in self.sets[50].items() if k != "collection"}, "entity": {"kind": "collection", "id": 9888, "title": "Saga"}}
+        self.net.routes[("GET", f"{c.MEDIUX}/users/willtong93")] = (200, {}, {"data": {"username": "willtong93"}})
+        self.net.routes[("GET", f"{c.MEDIUX}/users/willtong93/sets/")] = (200, {}, {"data": []})
+        self.net.routes[("GET", f"{c.MEDIUX}/users/willtong93/sets/collection-sets/pages/1")] = (200, {}, {"data": [row]})
+        rc, out = curate("creator", "willtong93")
+        self.assertEqual([(r["item_id"][0], r["set_id"], r["franchise_set"]) for r in self.data(out)["sets_for_our_titles"]], [("a", 50, True), ("b", 50, True)])
+        self.net.routes[("GET", f"{c.MEDIUX}/feeds/media-sets/")] = (200, {}, {"data": []})
+        self.net.routes[("GET", f"{c.MEDIUX}/feeds/media-sets/{time.strftime('%Y-%m-%d', time.gmtime())}")] = (200, {}, {"data": [row]})
+        self.assertEqual([r["title"] for r in self.data(curate("new-sets", "1")[1])], ["Film a", "Film b"])
+
     def test_own_covers_are_not_mistaken_for_the_owners(self):
         """The curator's own poster file must not read as the owner's choice, or it could never upgrade it."""
         folder = MEDIA / "movies/Library/Fa"
