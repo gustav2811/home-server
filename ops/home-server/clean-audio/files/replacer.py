@@ -228,9 +228,9 @@ class SafeReplacer:
             job["trial"] = str(self.holding / f".clean-audio-{job.id}.trial")
             self._save(job)
             try:
-                self._try(job)
                 if not dry_run:
                     self._link(job)
+                self._try(job)
                 return self._run(job, before, additions, before_rename, codes)
             except BaseException:
                 # Undo only what certainly hasn't happened yet, and only on a drive that is really there.
@@ -270,13 +270,9 @@ class SafeReplacer:
         folder = Path(job.trial)
         a, b = folder / "a", folder / "b"
         folder.mkdir()
-        try:
-            os.link(job.source, folder / "link")
-            self.step("tried")
-        except OSError as exc:
-            if exc.errno in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.EOPNOTSUPP, errno.EACCES):
-                raise Refused(f"the original can't be linked into the holding folder: {exc.strerror}") from None
-            raise
+        if job.dry:  # a real run has its lasting link already
+            self._link_original(job, folder / "link")
+        self.step("tried")
         a.write_bytes(b"a")
         b.write_bytes(b"b")
         try:
@@ -287,6 +283,15 @@ class SafeReplacer:
                               "the wrong moment could be lost") from None
             raise
         self._end_trial(job)
+
+    @staticmethod
+    def _link_original(job: Job, to: Path) -> None:
+        try:
+            os.link(job.source, to)
+        except OSError as exc:
+            if exc.errno in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.EOPNOTSUPP, errno.EACCES):
+                raise Refused(f"the original can't be linked into the holding folder: {exc.strerror}") from None
+            raise
 
     def _end_trial(self, job: Job) -> None:
         if job.trial:
@@ -378,7 +383,7 @@ class SafeReplacer:
         job["held"] = str(self.holding / f"{job.id}-{name}")
         self._save(job)
         self.step("link planned")
-        os.link(source, job.held)
+        self._link_original(job, Path(job.held))
         self.step("link made")
         fsync_path(self.holding)
         if _inode(job.held) != job.source_ino:
@@ -545,7 +550,8 @@ class SafeReplacer:
         self._clear_temp(job, Path(job.temp))
         if _inode(job.held) not in (None, job.source_ino, _inode(job.source)):  # we linked a newer file, now gone too
             job.update(displaced=[*(job.displaced or ()), job.held], held=None)
-        if job.displaced or job.held and _inode(job.held) is not None and _inode(job.source) != _inode(job.held):
+        held = _inode(job.held)
+        if job.displaced or held is not None and _inode(job.source) != held:  # the title last, right before the unlink
             # Our file is nowhere, and its inode number may be used again.
             job.update(output=_mark(Fingerprint(-1, "")), output_ino=-1)
             self._swapped(job)

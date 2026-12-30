@@ -183,7 +183,7 @@ class DuringTheRewrite(WithTorrents, Races):
         self.assertEqual((sha(film), self.shas(self.hold)), (sha(clip(ORIGINAL).path), []))
 
     def test_a_cut_off_import(self):
-        for step in ("prepared", "written", "compared", "verified"):
+        for step in ("linked", "tried", "prepared", "written", "compared", "verified"):
             with self.subTest(step):
                 film = self.put(ORIGINAL)
                 with self.assertRaises(Stopped):
