@@ -14,8 +14,8 @@ from typing import Sequence
 from contract.config import normalise
 from contract.record import ASR, BOTH, SUBTITLE, Cue, Token
 
-from .subtitles import listed_words, spoken
-from .words import Matcher
+from .subtitles import listed_words, new_starts, sentence_ends, spoken
+from .words import CLOSE, Matcher
 
 BLOCK = 150                         # subtitle words aligned at a time; difflib on a whole film takes minutes
 LONGEST_WORD = 3.0                  # whisper sometimes stretches one word over a long silence before it
@@ -230,6 +230,21 @@ def sung(cues: Sequence[Cue]) -> set[int]:
     return {c.i for c in cues if re.search("[\u266a\u266b\u266c]", c.text)}
 
 
+def breaks(tokens: Sequence[Token], cues: Sequence[Cue]) -> set[int]:
+    """The words that begin a new sentence or a new speaker's words, or come after a pause."""
+    out = {i + 1 for i, t in enumerate(tokens) if sentence_ends(t.text) or sentence_ends(t.heard or "")}
+    out |= {i for i in range(1, len(tokens)) if tokens[i].start - tokens[i - 1].end > CLOSE}
+    groups: dict[int, list[int]] = {}
+    for i, t in enumerate(tokens):
+        if t.cue is not None:
+            groups.setdefault(t.cue, []).append(i)
+    for cue in cues:
+        if group := groups.get(cue.i):
+            starts = new_starts(cue.text, len(spoken(cue.text)) != len(group))
+            out |= {group[n] if n < len(group) else group[-1] + 1 for n in starts}
+    return out
+
+
 def flag(tokens: Sequence[Token], cues: Sequence[Cue], matcher: Matcher, songs: bool = True,
          gone: Collection[int] = ()) -> list[Flag]:
     """Every listed word, in the subtitles or in what was heard. `gone` are words already removed: what is on either
@@ -238,11 +253,11 @@ def flag(tokens: Sequence[Token], cues: Sequence[Cue], matcher: Matcher, songs: 
     texts = [None if t.cue in skip or i in gone else t.text for i, t in enumerate(tokens)]
     heard = [None if text is None else t.heard or (t.text if t.source in (ASR, BOTH) else None)
              for t, text in zip(tokens, texts)]
-    times = [(t.start, t.end) for t in tokens]
+    times, ends = [(t.start, t.end) for t in tokens], breaks(tokens, cues)
     # What was heard goes second, so the same words found in both places are one hit from the subtitles.
     hits = [(h, False) for h in matcher.find([t if tokens[i].cue is not None else None for i, t in enumerate(texts)],
-                                              times=times)]
-    hits += [(h, True) for h in matcher.find(heard, heard=True, times=times)]
+                                              times=times, breaks=ends)]
+    hits += [(h, True) for h in matcher.find(heard, heard=True, times=times, breaks=ends)]
     out: list[Flag] = []
     for h, by_ear in sorted(hits, key=lambda x: (x[0].first - x[0].last, x[1], x[0].first)):
         span = list(range(h.first, h.last + 1))

@@ -192,6 +192,17 @@ class Kept(Case):
         self.assertEqual((r.record.status, len(r.details["checks"])), (PROCESSING, 3))
         self.assertGreater(voice_left(clip, r, clip.find("pumpkin")[0]), 0.9)
 
+    def test_the_next_speaker_isnt_part_of_it(self):
+        lines = ["We look at the banana.", "You are here my friend."]
+        words = " ".join(lines).split()
+        clip = clip_of(lines, extras=False, lossless=True)
+        r = self.run_clip(clip, vocabulary=words, judge=FixedJudge())
+        self.assertEqual([w.text for w in r.record.removed], ["banana."])
+        self.assertGreater(voice_left(clip, r, clip.find("you")[0]), 0.95)
+        self.assertIn("You are here my friend.", r.clean_subtitles.read_text("utf-8"))
+        r = self.run_clip(clip, vocabulary=words, judge=keep("strong"))  # and the checker, which hears no full stop
+        self.assertEqual((r.record.status, len(r.record.words)), (NOTHING, 1))
+
     def test_only_the_rest_of_a_phrase_goes(self):
         lines = ["We look at the great pumpkin now"]
         clip = clip_of(lines, subtitles=False, extras=False, lossless=True)
