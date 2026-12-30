@@ -122,6 +122,10 @@ class DriveTrouble(Exception):
     """Stops the whole run, not just this title."""
 
 
+class Busy(Exception):
+    """Not now: someone is watching, Jellyfin can't say, or another job holds the lock. Not a failure of the title."""
+
+
 class Downloads(Protocol):
     """qBittorrent. files/ never deletes a download itself."""
 
