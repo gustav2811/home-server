@@ -12,7 +12,7 @@ python3 -m files --config clean-audio.json recover                        # afte
 python3 -m files --config clean-audio.json finish                         # a day later
 python3 -m files --config clean-audio.json restore ID                     # or discard ID, for what finish reports
 python3 -m files --config clean-audio.json clear                          # the drive has been checked
-python3 -m files verify ORIGINAL NEW
+python3 -m files verify ORIGINAL NEW [--trimmed]                          # --trimmed: subtitles were left out, see below
 ```
 
 Without `--apply`, nothing in the library changes. A dry `add` or `strip` does write and check the whole new file, in
@@ -44,6 +44,11 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
   It stays until the read a day later, also when a torrent still has the original. A dry run makes no such name.
 - **Our own tracks** are known by code, flags and exact name: `Clean`, or `warning.text` with any number in it. After
   a change of `warning.text`, a redo of a very sweary title is refused until its old tracks are stripped with the old text.
+- **Subtitles in other languages** are left out when a clean track goes in, if `files.keep_subtitles` (English) doesn't
+  name them. All stay if the film has none in a language that is named, in an AVI, and when the setting is `null`. A track
+  stays if its language is missing or unclear. Sound tracks and fonts aren't touched. The comparison is told which
+  tracks went, and refuses a file that lacks any other. `strip` doesn't bring them back; until `finish` lets the original
+  go, that still has them.
 - **Timing.** The clean track's encoder priming is left out, so its first packet plays at time 0 on every player. The
   first 21 ms fade in. A clean track that starts more than 50 ms after 0, or ends more than 100 ms from the film's
   English sound, is refused.

@@ -34,7 +34,8 @@ from contract.interfaces import Addition, Busy, Downloads, DriveTrouble, Replace
 from contract.record import NOTHING, RELEASED, Fingerprint, Store, write_json
 
 from . import mux
-from .compare import AVI, CONTAINERS, Packets, Probe, compare, label, our_title, ours, packets, probe
+from .compare import (AVI, CONTAINERS, Packets, Probe, compare, extra_subtitles, label, our_title, ours, packets,
+                      probe)
 from .downloads import DownloadsError, Gone, NoDownloads
 from .drive import Drive
 from .tools import DRIVE_ERRNOS, ToolFailed, exchange, fingerprint_from_disk, forget, fsync_path, rename_new, run
@@ -113,6 +114,10 @@ class SafeReplacer:
         self.jobs = self.state / "jobs"
         self.hold_seconds = config["files"]["hold_hours"] * 3600
         self.codes = sorted({*mux.CODES, *(level["code"] for level in config["levels"].values())})
+        keep = config["files"]["keep_subtitles"] or []
+        if isinstance(keep, str) or not all(re.fullmatch("[a-z]{3}", str(code)) for code in keep):
+            raise Refused(f"files.keep_subtitles is a list of three-letter codes such as [\"eng\"], not {keep!r}")
+        self.keep_subtitles = keep
         self.downloads = downloads or NoDownloads()
         self.drive = drive or Drive(config, clock=clock)
         self.step, self.clock = on_step, clock
@@ -192,7 +197,8 @@ class SafeReplacer:
         """A dry run writes and checks the new file in the holding folder, then throws it away. It says exactly
         what a real run would find, and never touches the library.
 
-        Our own earlier clean tracks with the same language code are replaced, not doubled."""
+        Our own earlier clean tracks with the same language code are replaced, not doubled. Subtitles in languages
+        that files.keep_subtitles doesn't name are left out."""
         if not additions:
             raise Refused("nothing to add")
         if odd := [a.title for a in additions if not our_title(a.title, self.warning)]:
@@ -202,7 +208,8 @@ class SafeReplacer:
                              {a.language for a in additions})
 
     def strip(self, source: Path, codes: Sequence[str] | None = None, dry_run: bool = True) -> ReplaceResult:
-        """Undo: the same file without our clean tracks, by the same safe path."""
+        """Undo: the same file without our clean tracks, by the same safe path. Subtitles that were left out when
+        the clean track came don't come back."""
         source = Path(source).absolute()
         return self._rewrite(source, [], Fingerprint.of(source), lambda path, output: None, dry_run,
                              set(codes or self.codes))
@@ -311,6 +318,9 @@ class SafeReplacer:
                     raise Refused(f"the original already uses this language code: {', '.join(foreign)}")
             if not additions and not dropped:
                 raise Refused("there are no clean tracks to strip")
+            extra = extra_subtitles(old, self.keep_subtitles) if additions else []
+            left_out = [label(old.streams[n], n) for n in extra]
+            dropped = sorted({*dropped, *extra})
             prepared = [mux.prepare(a, kind, work, n) for n, a in enumerate(additions)]
             self.step("prepared")
             mux.write(old, additions, prepared, temp, kind, dropped, work)
@@ -327,7 +337,7 @@ class SafeReplacer:
         self.step("compared")
         if differences:
             self._undo(job)
-            return ReplaceResult(source, job.source_mark, None, job.dry, differences)
+            return ReplaceResult(source, job.source_mark, None, job.dry, differences, left_out)
         output = fingerprint_from_disk(temp)
         if output != meant:
             raise self.drive.trouble(f"the drive gave back something else than was written for {source.name}")
@@ -340,7 +350,7 @@ class SafeReplacer:
         self.step("verified")
         if job.dry:
             self._undo(job)
-            return ReplaceResult(final, output, None, True)
+            return ReplaceResult(final, output, None, True, left_out=left_out)
 
         self.drive.check(None)  # writing a whole film is when a weak drive drops off
         self._save(job, SAVING)
@@ -356,7 +366,7 @@ class SafeReplacer:
             raise Refused(f"{source.name} was replaced or deleted at the last moment, so nothing of ours stays there")
         self._swapped(job)
         self._share(job)
-        return ReplaceResult(final, output, Path(job.held) if job.held else None, False)
+        return ReplaceResult(final, output, Path(job.held) if job.held else None, False, left_out=left_out)
 
     def _copy_owner(self, before: os.stat_result, source: Path, temp: Path) -> None:
         """Same owner, group, mode and access list as the original, as far as this user may.

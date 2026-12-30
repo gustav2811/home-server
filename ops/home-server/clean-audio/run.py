@@ -63,8 +63,9 @@ def add_by_hand(title: str, kind: str, args: argparse.Namespace, config: dict, s
     done = replacer.replace(source, additions, expected, ready, dry_run=not args.apply)
     if done.differences:
         raise ValueError("the new file would differ: " + "; ".join(done.differences))
-    return f"{done.path.relative_to(root)}: " + ("ready; run the reconciler to show it" if args.apply
-                                                 else "would become ready. Dry run: nothing was changed")
+    without = f", without {len(done.left_out)} subtitles in other languages" if done.left_out else ""
+    return f"{done.path.relative_to(root)}{without}: " + ("ready; run the reconciler to show it" if args.apply
+                                                          else "would become ready. Dry run: nothing was changed")
 
 
 def main(argv: list[str] | None = None) -> int:

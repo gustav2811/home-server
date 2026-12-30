@@ -116,6 +116,7 @@ class ReplaceResult:
     held: Path | None               # the linked original in the holding folder, if one was needed
     dry_run: bool
     differences: list[str] = field(default_factory=list)  # empty, or why it was refused
+    left_out: list[str] = field(default_factory=list)     # subtitles in languages that files.keep_subtitles doesn't name
 
 
 class DriveTrouble(Exception):

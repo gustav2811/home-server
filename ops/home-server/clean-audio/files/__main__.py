@@ -2,7 +2,8 @@
 
   add FILE --audio CLEAN.m4a [--srt CLEAN.srt]   put clean tracks into one file, by the safe path (for M0)
   strip FILE                                     take our clean tracks out again
-  verify ORIGINAL NEW                            compare two files; changes nothing
+  verify ORIGINAL NEW [--trimmed]                compare two files; changes nothing. --trimmed: the subtitles that
+                                                 files.keep_subtitles doesn't name were left out on purpose
   finish                                         after hold_hours: check once more, then let originals go
   restore ID / discard ID                        decide about an original that finish reports, or about a journal
                                                  entry that can't be read (discard only)
@@ -22,7 +23,7 @@ from contract.config import load_config
 from contract.interfaces import Addition, Busy, DriveTrouble
 from contract.record import Fingerprint
 
-from .compare import compare, label
+from .compare import compare, extra_subtitles, label, probe
 from .downloads import DownloadsError, QBittorrent
 from .drive import Drive
 from .mux import Unsuitable
@@ -54,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     p = command("verify", changes=False)
     p.add_argument("original", type=Path)
     p.add_argument("new", type=Path)
+    p.add_argument("--trimmed", action="store_true")
     for name in ("restore", "discard"):
         command(name).add_argument("id")
     for name in ("finish", "recover", "clear"):
@@ -71,14 +73,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
     if args.command == "verify":
-        result = compare(args.original, args.new)
+        extra = extra_subtitles(probe(args.original), config["files"]["keep_subtitles"] or []) if args.trimmed else []
+        result = compare(args.original, args.new, extra)
+        for n in extra:
+            print(f"left out: {label(result.old.streams[n], n)}")
         for n in result.added:
             print(f"added: {label(result.new.streams[n], n)}")
-        print("\n".join(result.differences) or "everything in the original is in the new file, unchanged")
+        print("\n".join(result.differences) or f"everything {'else ' if extra else ''}in the original is in the new "
+              "file, unchanged")
         return 1 if result.differences else 0
 
-    config = load_config(args.config)
     drive = Drive(config)
     if args.command == "drive":
         lines = drive.report()
@@ -103,6 +109,8 @@ def _run(args: argparse.Namespace) -> int:
             print("refused, the new file would differ:\n" + "\n".join(result.differences))
             return 1
         print(f"{'checked, and would become' if dry else 'done:'} {result.path} ({result.output.size:,} bytes)")
+        if result.left_out:
+            print(f"without {len(result.left_out)} subtitles in other languages: {', '.join(result.left_out)}")
         if result.held:
             print(f"the original is held at {result.held}")
     elif args.command in ("restore", "discard"):

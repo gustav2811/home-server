@@ -50,7 +50,11 @@ DEFAULTS: dict[str, Any] = {
         "separator": {"model": "voc_ft.onnx", "sha256": None},  # None: the hash pinned in pipeline/
         "threads": 4,
     },
-    "files": {"hold_hours": 24, "min_free_gb": 20, "drive_device": None, "drive_uuid": None},
+    "files": {
+        "hold_hours": 24, "min_free_gb": 20, "drive_device": None, "drive_uuid": None,
+        # Subtitles in other languages are left out when a title gets its clean track, for good. None keeps them all.
+        "keep_subtitles": ["eng"],
+    },
     "downloads": {                   # qBittorrent; url None means it isn't used
         "url": None, "username": None, "password_file": None,
         "path_map": {},              # qBittorrent's path prefix -> path on this machine

@@ -21,7 +21,7 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Collection, Iterator, Sequence
 
 from . import boxes
 from .tools import ToolFailed, popen, run
@@ -68,6 +68,7 @@ _STATS = re.compile(r"^(BPS|DURATION|NUMBER_OF_FRAMES|NUMBER_OF_BYTES|_STATISTIC
 _SKIP_TAGS = {"encoder", "major_brand", "minor_version", "compatible_brands", "creation_time", "vendor_id"}
 _TWINS = dict(p.split("/") for p in "alb/sqi arm/hye baq/eus bur/mya chi/zho cze/ces dut/nld fre/fra geo/kat ger/deu "
               "gre/ell ice/isl mac/mkd mao/mri may/msa per/fas rum/ron slo/slk tib/bod wel/cym".split())
+_LANGUAGE = re.compile(r"(?!und|mis|mul|zxx|q[a-t])[a-z]{3}")  # not "unknown", "several", "none" or private use
 _NONE = -(1 << 62)
 _PACKET = struct.Struct("<qqqBI16s")  # pts, dts and duration in microseconds, flags, size, content hash
 _CONTENT = slice(25, 45)
@@ -371,8 +372,8 @@ class Comparison:
 
 
 def compare(original: str | Path, new: str | Path, dropped: Sequence[int] = (), new_kind: str | None = None) -> Comparison:
-    """`dropped` are positions (in Probe.streams) of our own earlier tracks that were left out on purpose.
-    Additions come after the original's tracks."""
+    """`dropped` are positions (in Probe.streams) of the tracks that were left out on purpose: our own earlier ones,
+    and extra_subtitles(). Additions come after the original's tracks."""
     old, now = probe(original), probe(new, new_kind)
     out: list[str] = []
     a_packets, b_packets = packets(original), packets(new)
@@ -535,6 +536,7 @@ def _compare_mp4(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
     out = []
     by_id = [{t.id: t for t in p.movie.tracks} for p in (old, now)]
     kept = [s for n, s in enumerate(old.streams) if n not in dropped]
+    left_out = {int(s["id"], 0) for n, s in enumerate(old.streams) if n in dropped}
     renumbered = {}
     pairs = []
     for a, b in zip(kept, now.streams):
@@ -549,7 +551,8 @@ def _compare_mp4(old: Probe, now: Probe, dropped: Sequence[int]) -> list[str]:
         if not old.movie.fragmented:
             fields += [("samples", x.samples, y.samples), ("bytes", x.bytes, y.bytes)]
         fields.append(("links to other tracks",
-                       {k: [renumbered.get(i) for i in v] for k, v in x.refs.items() if k != "chap"},
+                       {k: [renumbered.get(i) for i in v if i not in left_out] for k, v in x.refs.items()
+                        if k != "chap" and not left_out.issuperset(v)},
                        {k: v for k, v in y.refs.items() if k != "chap"}))
         out += [f"track {n}: {name} was {u!r}, now {v!r}"[:300] for name, u, v in fields if u != v]
         if lost := x.entry_boxes - y.entry_boxes - _ENTRY_OK:
@@ -580,6 +583,17 @@ def ours(stream: dict, codes: Sequence[str], warning: str) -> bool:
     name = tags.get("title") or tags.get("handler_name") or ""
     return (tags.get("language") in codes and our_title(name, warning)
             and not flags.get("default") and not flags.get("forced"))
+
+
+def extra_subtitles(film: Probe, keep: Collection[str]) -> list[int]:
+    """Subtitles in other languages than `keep`, as positions in film.streams. What is left out is gone for good, so
+    it's none of them if the film has no subtitles in a language of `keep`, and never one without a clear language."""
+    keep = {language(code) for code in keep}
+    codes = {n: language(s.get("tags", {}).get("language")) for n, s in enumerate(film.streams)
+             if s["codec_type"] == "subtitle"}
+    if film.kind == AVI or not keep & set(codes.values()):
+        return []
+    return [n for n, code in codes.items() if code not in keep and _LANGUAGE.fullmatch(code)]
 
 
 def cues(path: str | Path, stream: int = 0) -> list[tuple[int, int, str]]:
