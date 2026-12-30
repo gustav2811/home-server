@@ -311,6 +311,7 @@ class Metadata(unittest.TestCase):
         video(s.library / mine, None)
         s.scan()
         s.jf.edit(s.by_path()[mine]["Id"], LockedFields=["Tags"])       # the owner's own lock
+        by_hand = {mine, "series/Library/Shed Tales/Season 01/Shed Tales - S01E01.mkv"}     # the second in test_8
         s.reconcile()
         rows = s.by_path()
         self.assertEqual((rows[episode(1)]["LockedFields"], rows[mine]["Tags"]), (["Tags"], ["clean-pending"]))
@@ -325,7 +326,7 @@ class Metadata(unittest.TestCase):
         self.assertEqual(releaser.last_problems, [])
         for path, row in s.by_path().items():
             self.assertEqual({"clean-ready", "clean-pending"} & set(row["Tags"]), set(), path)
-            self.assertEqual(row["LockedFields"], ["Tags"] if path == mine else [], path)
+            self.assertEqual(row["LockedFields"], ["Tags"] if path in by_hand else [], path)
             self.assertFalse((row.get("Overview") or "").startswith("Clean version"), path)
         self.assertEqual([r for t in ("clean-ready", "clean-pending") for r in s.jf.items(Tags=t)], [])
         # The locks are really gone: a change to the series reaches its episodes again, except the owner's.
