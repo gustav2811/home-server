@@ -68,11 +68,13 @@ def parse_cuts(text: str) -> list[HandCut]:
 def _find_words(c: HandCut, tokens: Sequence[Token]) -> list[int]:
     """The subtitle words meant by a cut: these words in this order, nearest to its time."""
     want = [normalise(w) for w in c.words.split() if normalise(w)]
+    if not want:
+        return []
     best: tuple[float, list[int]] | None = None
     for i in range(len(tokens) - len(want) + 1):
         run = tokens[i:i + len(want)]
         away = abs((run[0].start + run[-1].end) / 2 - (c.start + c.end) / 2)
-        if want and [normalise(t.text) for t in run] == want and away < 3 and (best is None or away < best[0]):
+        if [normalise(t.text) for t in run] == want and away < 3 and (best is None or away < best[0]):
             best = (away, [t.i for t in run])
     return best[1] if best else []
 

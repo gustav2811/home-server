@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from contract.config import normalise
 from contract.record import Cue, Token
 
 from .audio import ENGLISH, SoundError, TextStream, run, url
@@ -143,6 +144,7 @@ def pieces(text: str) -> list[Piece]:
         if kind != "word":
             out.append(Piece(kind, chunk))
         else:
+            chunk = re.sub(r"^([\u2014\u2013-]+)(?=[\"'\u201c]?\w)", "\\1\n", chunk)
             for part in _DASHED.sub(lambda d: d.group(1) + "\n", chunk).split("\n"):
                 word = re.search(r"\w", part) or re.search(r"\*{2,}", part)
                 out.append(Piece("word" if word else "mark", part))
@@ -194,6 +196,13 @@ def _mend(before: Piece | None, run_: list[Piece], after: Piece | None) -> None:
         after.text = next(c for c in lead if c in _OPEN) + after.text
     if after is not None and starts and (m := re.search(r"\w", joined)) and m.group().isupper():
         after.text = _capital(after.text)
+
+
+def _no_empty_tags(text: str) -> str:
+    previous = None
+    while previous != text:
+        previous, text = text, re.sub(r"<(\w+)[^<>]*>(\s*)</\1>", r"\2", text)
+    return text
 
 
 def clean_text(text: str, gone: Iterable[int]) -> str:
@@ -249,16 +258,15 @@ def clean_text(text: str, gone: Iterable[int]) -> str:
     out = []
     for had, body in lines:
         if had:
-            body = re.sub(r"([\u2014\u2013-])(\s+[\u2014\u2013-])+(?=\s|$)", r"\1", body)
+            body = _no_empty_tags(body)
+            body = re.sub(r"([\u2014\u2013-])(\s+[\u2014\u2013-])+(?=\s|\w|$)", r"\1", body)
             body = re.sub(r"[ \t]{2,}", " ", body)
+            body = re.sub(r"\s+(?=(?:</[^<>]+>)*[.,!?;:](?:\s|$))", "", body)  # a mark left on its own
             body = re.sub(r"(<[^/<>]+>) +", r"\1", body)
             body = re.sub(r"\s+(</[^<>]+>)", r"\1", body).strip()
         if body or not had:
             out.append(body)
-    result = "\n".join(out)
-    previous = None
-    while previous != result:
-        previous, result = result, re.sub(r"<(\w+)[^<>]*>(\s*)</\1>", r"\2", result)
+    result = _no_empty_tags("\n".join(out))
     result = "\n".join(s for s in (re.sub(r" {2,}", " ", r).strip() for r in result.split("\n")) if s)
     bare = _TAG.sub("", result)
     return result if re.search(r"\w", bare) else ""
@@ -266,13 +274,13 @@ def clean_text(text: str, gone: Iterable[int]) -> str:
 
 def scrub(text: str, matcher: Matcher, allowed: list[str]) -> str:
     """The last guard: takes out any listed word still in a cue, wherever it is (a sound description, a name label),
-    except the ones deliberately kept, given as they are written."""
-    left = list(allowed)
+    except the ones deliberately kept."""
+    left = [normalise(w) or w for w in allowed]
     hits = []
     words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s\[\]()<>\u266a]+", _TAG.sub(
         lambda t: " " * len(t.group()), text))]
     for h in matcher.find([w for w, *_ in words]):
-        chunk = [w for w, *_ in words[h.first:h.last + 1]]
+        chunk = [normalise(w) or w for w, *_ in words[h.first:h.last + 1]]
         if all(w in left for w in chunk):
             for w in chunk:
                 left.remove(w)

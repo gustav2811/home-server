@@ -157,7 +157,9 @@ def _splice(audio: np.ndarray, new: np.ndarray, rate: int, spans: Sequence[Span]
                 w[:n] = ramp
             if b < audio.shape[1]:
                 w[-n:] = ramp[::-1]
-        out[:, a:b] = audio[:, a:b] * (1 - w) + new[:, a:b] * w
+        for c in range(len(audio)):
+            if not np.array_equal(new[c, a:b], audio[c, a:b]):  # a channel the method left alone stays exact
+                out[c, a:b] = audio[c, a:b] * (1 - w) + new[c, a:b] * w
     return out
 
 

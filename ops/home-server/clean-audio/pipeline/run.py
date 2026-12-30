@@ -287,8 +287,10 @@ class CleanPipeline:
                     cut_end=round(h.end + margins["margin_after"], 3), confidence=h.confidence,
                     decided_by=SELF_CHECK)
                 words.append(w)
-            # The last try leaves nothing to hear: a gap is better than the word.
-            cutter.strength[w.id] = 2 if last else 1
+                cutter.known[w.id] = (h.start, h.end)
+            # A cut in the right place that left something separates twice. The last try leaves nothing to hear: a gap
+            # is better than the word.
+            cutter.strength[w.id] = 2 if last else int(h.of is not None and not h.missed)
             spots.append((max(0.0, w.cut_start - NEAR), w.cut_end + NEAR))
         spots.sort()
         joined: list[tuple[float, float]] = []
