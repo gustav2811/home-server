@@ -72,6 +72,13 @@ def _state(path: str | Path) -> list[int]:
     return [s.st_ino, s.st_size, s.st_mtime_ns]
 
 
+def _state_now(path: str | Path) -> list[int] | None:
+    try:
+        return _state(path)
+    except FileNotFoundError:
+        return None
+
+
 def _uptime() -> list:
     """This start of the computer, and the seconds since, asleep or not. Nobody can set this clock."""
     return [Path("/proc/sys/kernel/random/boot_id").read_text().strip(), time.clock_gettime(time.CLOCK_BOOTTIME)]
@@ -484,8 +491,15 @@ class SafeReplacer:
             stat = os.stat(temp)
         except FileNotFoundError:
             return
-        if stat.st_ino == job.output_ino or job.output_ino is None or stat.st_ino == job.source_ino and stat.st_nlink > 1:
+        elsewhere = stat.st_ino in (_inode(job.held), _inode(job.source)) or job.torrent and stat.st_nlink > 1
+        original = stat.st_ino == job.source_ino
+        if stat.st_ino == job.output_ino or job.output_ino is None or original and elsewhere:
             os.unlink(temp)
+        elif original and _inode(job.held) is None:  # its torrent went away meanwhile
+            job["held"] = str(self.holding / f"{job.id}-original{Path(job.source).suffix}")
+            self._save(job)
+            rename_new(temp, job.held)
+            fsync_path(self.holding)
         else:
             kept = self.holding / f"{job.id}-displaced-{stat.st_ino}{Path(job.source).suffix}"
             job["displaced"] = sorted({*(job.displaced or ()), str(kept)})
@@ -534,7 +548,7 @@ class SafeReplacer:
         self._allowed(dry_run)
         with self._lock(), self._watching():
             out = self._damaged_entries()
-            jobs = [j for j in self.pending() if j.state != SWAPPED or j.exchange or j.aside]
+            jobs = [j for j in self.pending() if j.state != SWAPPED or j.exchange or j.aside or os.path.lexists(j.temp)]
             if jobs or not dry_run:
                 self.drive.check(None)
             for job in jobs:
@@ -619,6 +633,8 @@ class SafeReplacer:
                 return out
             self.drive.check(None)
             for job in due:
+                if not dry_run:
+                    self._clear_temp(job, Path(job.temp))  # from a put-back that was killed early
                 out.append(f"{Path(job.final).name}: {self._judge(job, dry_run)}")
             out += self._torrents(dry_run)
         return out
@@ -647,26 +663,42 @@ class SafeReplacer:
                 todo += earlier.supersedes or ()
         return found
 
-    def _judge(self, job: Job, dry_run: bool) -> str:
+    def _judge(self, job: Job, dry_run: bool, tries: int = 3) -> str:
+        """Reading takes long enough for the file to be deleted or replaced. Then what was read says nothing."""
+        if not tries:
+            return "the file keeps changing. The original is kept, and the next run looks again"
         final, source, output = Path(job.final), Path(job.source), job.output_mark
         would = "would let the original go" if dry_run else "the original has gone"
         here = final if final.exists() else self._moved(job) or (source if source.exists() else None)
         if here is None:
             return ("the file is missing. It may have been deleted on purpose, so nothing was put back. "
-                    + (f"The original is kept: use restore or discard with {job.id}" if job.held or job.displaced else
-                       "The original is still with its torrent" if job.torrent else "There is no other copy"))
-        stat = os.stat(here)
-        if stat.st_ino == job.output_ino:
-            if fingerprint_from_disk(here) == output:
-                if not dry_run:
-                    self._let_go(job, here)
+                    + (f"Kept: {self._kept(job)}. Use restore with {job.id}, or discard to delete that" if self._kept(job) else
+                       f"The original is still with its torrent. Use discard with {job.id} to close this; the torrent "
+                       "is left alone" if job.torrent else
+                       f"There is no other copy. Use discard with {job.id} to close this")
+                    + ". If the title has a newer file under another name, discard is right")
+        state = _state_now(here)
+        if state is None:
+            return self._judge(job, dry_run, tries - 1)
+        if state[0] == job.output_ino:
+            try:
+                correct = fingerprint_from_disk(here) == output
+            except OSError:
+                if _state_now(here) == state:
+                    raise
+                correct = False
+            if _state_now(here) != state:
+                return self._judge(job, dry_run, tries - 1)
+            if correct:
+                if not dry_run and not self._let_go(job, here, state):
+                    return self._judge(job, dry_run, tries - 1)
                 return f"read back in full and correct; {would}"
-            if (stat.st_size, stat.st_mtime_ns) != (output.size, job.output_mtime):
+            if state[1:] != [output.size, job.output_mtime]:
                 return f"someone changed the new file. The original is kept: use restore or discard with {job.id}"
             if dry_run:
                 return "the new file is damaged; would put the original back and stop"
             self.drive.trouble(f"{here.name} no longer reads back as it was written")  # noted before the next step
-            fate = ("the original is back in its place" if self._put_back(job, here) else
+            fate = ("the original is back in its place" if self._put_back(job, here, state) else
                     "the original is with its torrent, which stays" if job.torrent else
                     "the original couldn't be put back; look in the holding folder")
             raise self.drive.trouble(f"{here.name} no longer reads back as it was written; {fate}")
@@ -679,14 +711,19 @@ class SafeReplacer:
                 self._forget(job)
             return "the original is in the library; its extra link isn't needed"
         # Another file: Sonarr or Radarr brought in an upgrade, and would have deleted the old file itself.
-        if problem := self._unreadable(here, job):
-            return (f"another file has taken its place, but {problem}. The original is kept: use restore or discard "
-                    f"with {job.id}")
+        problem = self._unreadable(here, job)
+        if _state_now(here) != state:
+            return self._judge(job, dry_run, tries - 1)
+        if problem:
+            return (f"another file has taken its place, but {problem}. "
+                    + (f"Kept: {self._kept(job)}. Use restore or discard with {job.id}" if self._kept(job) else
+                       f"Use discard with {job.id} to close this; no torrent is touched"))
         if not dry_run:
-            for j in self._chain(job):
-                self._drop_link(j, displaced=True)
-                j["checked"], j["seen"] = True, _state(here)
+            for j in reversed(self._chain(job)):
+                j.update(checked=True, seen=state, good=[str(here), state])
                 self._save(j)
+                if not self._release(j):
+                    return self._judge(job, dry_run, tries - 1)
         return f"a newer file has taken its place and reads well; {would}"
 
     def _moved(self, job: Job) -> Path | None:
@@ -729,8 +766,23 @@ class SafeReplacer:
             fsync_path(self.holding)
             self.step("held link gone")
 
-    def _let_go(self, job: Job, here: Path) -> None:
-        for j in self._chain(job):
+    def _kept(self, job: Job) -> str:
+        return ", ".join(p for p in [job.held, *(job.displaced or ())] if p and os.path.exists(p))
+
+    def _release(self, job: Job) -> bool:
+        """Lets the held copies go, if the file that was read is still exactly there. Otherwise the title has to be
+        judged again."""
+        if self._kept(job):
+            here, state = job.good or ("", 0)
+            if _state_now(here) != state:
+                job.update(checked=False, seen=None, good=None)
+                self._save(job)
+                return False
+            self._drop_link(job, displaced=True)
+        return True
+
+    def _let_go(self, job: Job, here: Path, state: list[int]) -> bool:
+        for j in reversed(self._chain(job)):  # the newest last: while it's there it covers the others
             j.update(final=str(here), output=job.output, output_ino=job.output_ino, output_mtime=job.output_mtime)
             if j.held and _inode(j.held) is not None:
                 try:  # qBittorrent may have been away when the title was rewritten
@@ -740,17 +792,18 @@ class SafeReplacer:
                     if os.stat(j.held).st_nlink > 1:  # something shares it: keep the link until we can ask
                         continue
             # Written down first: once the original is gone, this job must not judge again.
-            j["checked"] = True
+            j.update(checked=True, good=[str(here), state])
             self._save(j)
             self.step("checked")
-            self._drop_link(j, displaced=True)
+            if not self._release(j):
+                return False
             if not j.torrent:
                 self._forget(j)
+        return True
 
-    def _put_back(self, job: Job, here: Path | None) -> bool:
+    def _put_back(self, job: Job, here: Path | None, before: list[int] | None = None) -> bool:
         """`here` is our own file, which makes way. False if the original stays where it was kept, because it
-        doesn't read well either or another file has turned up."""
-        before = _state(here) if here else None
+        doesn't read well either or another file has turned up. `before` is the state in which `here` was judged."""
         if not job.held or not self._good(job.held, job.source_mark):
             return False
         source, temp = Path(job.source), Path(job.temp)
@@ -771,6 +824,8 @@ class SafeReplacer:
                 self._remove(job, source, _state(job.held))
                 return False
         fsync_path(source.parent)
+        if _inode(source) != _inode(job.held):  # replaced or deleted again already
+            return False
         self._drop_link(job)
         if not job.displaced:
             self._forget(job)
@@ -786,9 +841,10 @@ class SafeReplacer:
         if not dry_run:
             for j in jobs:
                 if j.checked:  # a crash may have left the link
-                    self._drop_link(j, displaced=True)
+                    self._release(j)
         for torrent in sorted({j.torrent for j in jobs if j.checked and j.torrent}):
             mine = [j for j in jobs if j.torrent == torrent]
+            looked: dict[Path, list[int]] = {}
             try:
                 stopped = self.downloads.finished_seeding(torrent)  # or Gone, and then nothing else matters
                 if waiting := [j for j in mine if not j.checked]:
@@ -797,7 +853,7 @@ class SafeReplacer:
                 if not stopped:
                     out.append(f"torrent {torrent[:8]} stays: it is still seeding")
                     continue
-                if why := next(filter(None, (self._lost(j, dry_run) for j in mine)), None):
+                if why := next(filter(None, (self._lost(j, dry_run, looked) for j in mine)), None):
                     out.append(f"torrent {torrent[:8]} stays: {why}")
                     continue
                 if all(j.seen for j in mine):
@@ -808,6 +864,9 @@ class SafeReplacer:
                     continue
                 if why := self._must_stay(torrent, mine):
                     out.append(f"torrent {torrent[:8]} stays: {why}")
+                    continue
+                if changed := [p for p, state in looked.items() if _state_now(p) != state]:
+                    out.append(f"torrent {torrent[:8]} stays: {changed[0].name} changed while the others were read")
                     continue
                 if not dry_run:
                     self.downloads.remove(torrent)
@@ -829,7 +888,6 @@ class SafeReplacer:
                     self._forget(j)
         for j in jobs:  # upgraded titles without a torrent have nothing left to wait for
             if j.checked and not j.torrent and not dry_run:
-                self._drop_link(j)
                 self._forget(j)
         return out
 
@@ -853,18 +911,23 @@ class SafeReplacer:
                         f"{path.name} isn't in the library, so this would be the only copy")
         return None
 
-    def _lost(self, job: Job, dry_run: bool) -> str | None:
+    def _lost(self, job: Job, dry_run: bool, looked: dict[Path, list[int]]) -> str | None:
         """Why the title may still need its torrent, although it was checked a day after the swap."""
         final = Path(job.final)
         here = final if final.exists() else self._moved(job)
-        if here is None:
-            return f"{final.name} isn't in the library any more, so this may be the only copy"
-        now = _state(here)
+        now = here and _state_now(here)
+        if not now:
+            return (f"{final.name} isn't in the library any more, so this may be the only copy. Use discard with {job.id} "
+                    "to close this; the torrent is left alone")
+        looked[here] = now
         if now[0] == job.output_ino:
             return None if job.output_mark.matches(here) else f"{here.name} has changed since it was checked"
         if job.seen != now:
             if problem := self._unreadable(here, job):
-                return f"another file has replaced {here.name}, but {problem}"
+                return (f"another file has replaced {here.name}, but {problem}. Use discard with {job.id} to close this; "
+                        "the torrent is left alone")
+            if _state_now(here) != now:
+                return f"{here.name} changed while it was read"
             job["seen"] = now
             if not dry_run:
                 self._save(job)
@@ -903,26 +966,63 @@ class SafeReplacer:
             job = next((j for j in self.pending() if j.id == job_id and j.state == SWAPPED), None)
             if entry := next((p for p in self.unreadable if p.stem == job_id), None):
                 return self._discard_entry(entry, keep_original, dry_run)
-            if job is None or not (job.held or job.displaced):
-                raise Refused(f"no held original with the id {job_id}")
+            if job is None:
+                raise Refused(f"no finished job with the id {job_id}")
             if job.exchange or job.aside:
                 raise Refused("this job was interrupted: run recover first")
             self.drive.check(None)
+            if not dry_run:
+                self._clear_temp(job, Path(job.temp))
             source, final = Path(job.source), Path(job.final)
             if keep_original:
-                if not job.held or not self._good(job.held, job.source_mark):
-                    raise Refused("the held original doesn't read back correctly")
                 if source.exists() and _inode(source) != job.output_ino:
                     raise Refused(f"another file is at {source}; move it away first")
+                now = _state_now(final)
+                ours = now is not None and now[0] == job.output_ino
+                kept = [p for p in [job.held, *(job.displaced or ())] if p and os.path.exists(p)]
+                copy = next((p for p in kept if self._good(p, job.source_mark)), None)
+                if copy is None:
+                    return self._restore_newer(job, dry_run)
                 if not dry_run:
                     source.parent.mkdir(parents=True, exist_ok=True)
-                    if not self._put_back(job, final if _inode(final) == job.output_ino else None):
-                        raise Refused(f"another file turned up at {source}, so the original stays in the holding folder")
-                return f"{'would put' if dry_run else 'put'} the original back at {source}"
+                    if copy != job.held:  # from here on it is the held one
+                        job.update(held=copy, source_ino=_inode(copy), displaced=[p for p in kept if p != copy])
+                        self._save(job)
+                    if not self._put_back(job, final if ours else None, now if ours else None):
+                        raise Refused(f"another file turned up at {source}, so the original stays at {copy}")
+                return f"{'would put' if dry_run else 'put'} the original back at {source}, from {copy}"
+            # Without a held copy this only closes the entry. A torrent whose title isn't accounted for stays.
+            held = self._kept(job)
             if not dry_run:
                 self._drop_link(job, displaced=True)
                 self._forget(job)
-            return f"{'would delete' if dry_run else 'deleted'} the held original of {source.name}"
+            if held:
+                return f"{'would delete' if dry_run else 'deleted'} {held}"
+            return (f"{'would close' if dry_run else 'closed'} the entry of {source.name}; no file is deleted"
+                    + (", and its torrent is left alone" if job.torrent else ""))
+
+    def _restore_newer(self, job: Job, dry_run: bool) -> str:
+        """The original isn't here, but a newer file that was pushed aside may be."""
+        source = Path(job.source)
+        copy = next((p for p in job.displaced or () if os.path.exists(p) and not self._unreadable(Path(p), job)), None)
+        if copy is None:
+            raise Refused("no held copy reads back correctly" + (
+                "; the original is with its torrent" if job.torrent else ""))
+        if source.exists():
+            raise Refused(f"another file is at {source}; move it away first")
+        if not dry_run:
+            source.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                rename_new(copy, source)
+            except FileExistsError:
+                raise Refused(f"another file turned up at {source}, so nothing was moved") from None
+            fsync_path(source.parent)
+            fsync_path(self.holding)
+            job["displaced"] = [p for p in job.displaced if p != copy]
+            self._save(job)
+            if not self._kept(job):
+                self._forget(job)
+        return f"{'would put' if dry_run else 'put'} the newer file back at {source}, from {copy}"
 
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".mov", ".wmv", ".webm", ".mpg", ".mpeg", ".iso", ".vob",

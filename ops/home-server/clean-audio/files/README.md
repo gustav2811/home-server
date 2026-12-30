@@ -61,7 +61,13 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
   | Our file, changed by someone | Reported. The original stays until `restore` or `discard` |
   | A newer file that decodes in full and is at least 97% as long | The original goes, as it would have after any upgrade |
   | A newer file that doesn't | Reported, the original stays |
-  | Nothing | Reported, the original stays. The title may have been deleted on purpose |
+  | Nothing | Reported, the original stays. The title may have been deleted on purpose, or have a newer file under another name |
+
+  The file must still be the one that was read when the original goes. If it was deleted or replaced meanwhile, the title
+  is judged again.
+- **`restore ID`** puts the original back from the copy that `finish` names, or, if there is none, a newer file that was
+  pushed aside. **`discard ID`** deletes the kept copies. If the only original is with its torrent, it just closes the
+  entry and leaves the torrent alone.
 
 - **Torrents** are removed only through qBittorrent, once it has stopped them itself, and only when every video in them
   was rewritten and checked, or has nothing to remove. One episode that is missing, unreadable or was never in the
@@ -86,6 +92,8 @@ no torrent is removed. If another job holds the lock, everything raises `Busy`.
 
 Known gaps:
 
+- Someone who deletes the title in the instant between the last look at it and the original's delete leaves no copy, as
+  a moment later would have.
 - For microseconds, an upgrade that lands during the swap is under a hidden name and ours is under the title's. A
   program that opens the title just then sees our file.
 - Reading a newer file means decoding all of it, which can take an hour or more for a 4K film. A newer file with any
