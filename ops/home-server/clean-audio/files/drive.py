@@ -186,20 +186,17 @@ class Drive:
 
     def _probe_write(self, full_ok: bool = False) -> None:
         """A drive that has failed underneath can still look mounted and writable."""
-        folder = self.holding if self.holding and self.holding.exists() else self.library
-        path = folder / f".clean-audio-probe-{os.getpid()}.tmp"
         try:
-            fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            fd = os.open(self.library, os.O_TMPFILE | os.O_RDWR, 0o600)  # has no name, so nothing can stay behind
             try:
                 os.write(fd, b"ok")
                 os.fsync(fd)
             finally:
                 os.close(fd)
         except OSError as exc:
-            if not (full_ok and exc.errno == errno.ENOSPC):
-                raise
-        finally:
-            path.unlink(missing_ok=True)
+            if exc.errno == errno.EOPNOTSUPP or full_ok and exc.errno == errno.ENOSPC:
+                return
+            raise
 
     def check(self, need: int | None = 0) -> None:
         """`need` is the bytes about to be written; None when only tidying up, which a full drive allows. Raises DriveTrouble, and remembers it."""

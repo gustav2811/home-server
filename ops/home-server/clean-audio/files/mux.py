@@ -1,7 +1,7 @@
 """Writes the new file: everything in the original, copied as it is, plus the additions.
 
-MKV is written by mkvmerge, MP4 by ffmpeg. For MKV, ffmpeg loses too much: it moves every track by the encoder
-delay (5 ms for AC-3), and drops track UIDs, segment links and statistics. For MP4 there is no such choice.
+MKV is written by mkvmerge, MP4 by ffmpeg. For MKV, ffmpeg loses too much: track, attachment and segment UIDs,
+links between files, and the exact times once an added track starts before 0. For MP4 there is no such choice.
 An AVI becomes an MKV through mkvmerge, which keeps the picture's packets and times as the AVI had them.
 """
 from __future__ import annotations

@@ -335,10 +335,13 @@ class SafeReplacer:
         self.step("swapped")
 
     def _undo(self, job: Job) -> bool:
-        """Back to only the original. False if the original isn't where it was, so our link has to stay."""
+        """Back to only the original. False if another file has taken its place, so our link has to stay until
+        finish_held has judged that file, as it does when a title is upgraded after the swap."""
         Path(job.temp).unlink(missing_ok=True)
         if job.held and _inode(job.held) is not None:
             if _inode(job.source) != _inode(job.held):
+                job["output"] = job.output or _mark(Fingerprint(-1, ""))
+                self._swapped(job)
                 return False
             os.unlink(job.held)
             fsync_path(self.holding)
@@ -385,8 +388,6 @@ class SafeReplacer:
             return f"{name}: would be undone, the original stays"
         if self._undo(job):
             return f"{name}: undone, the original stays"
-        job["output"] = job.output or _mark(Fingerprint(-1, ""))
-        self._swapped(job)  # finish_held judges it like any other file that was replaced meanwhile
         return f"{name}: the original isn't in the library any more; its copy stays in the holding folder for now"
 
     @staticmethod
@@ -462,8 +463,9 @@ class SafeReplacer:
     def _moved(self, job: Job) -> Path | None:
         """Renamed inside its folder, such as by Sonarr."""
         try:
-            return next((Path(e.path) for e in os.scandir(Path(job.final).parent)
-                         if e.is_file(follow_symlinks=False) and e.inode() == job.output_ino), None)
+            with os.scandir(Path(job.final).parent) as entries:
+                return next((Path(e.path) for e in entries
+                             if e.is_file(follow_symlinks=False) and e.inode() == job.output_ino), None)
         except FileNotFoundError:
             return None
 
