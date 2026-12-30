@@ -9,7 +9,8 @@ from typing import Sequence
 from contract.config import WordList, normalise
 from contract.record import GROUPS
 
-PAUSE = 2.0                         # seconds; a phrase doesn't run on across a longer silence than this
+PAUSE = 10.0                        # seconds; words further apart than this don't make a phrase. The silence between
+                                    # the parts isn't cut: see apart()
 _HIDDEN = re.compile(r"[*#@$%_]")
 # Letters that look like others: Cyrillic, Greek, and Latin ones that don't come apart into a letter and an accent.
 _LOOKALIKE = str.maketrans("\u0430\u0432\u0441\u0435\u04bb\u0456\u0458\u043a\u043c\u043d\u043e\u0440"
@@ -55,6 +56,12 @@ def _hidden(raw: str) -> re.Pattern | None:
     parts = re.split(r"([*#@$%_]+)", core)
     # One mark can stand for one letter or for several, so at least as many letters as marks when there are several.
     return re.compile("".join(re.escape(p) if not i % 2 else rf"\w{{{len(p)},}}" for i, p in enumerate(parts)))
+
+
+def apart(times: Sequence[tuple[float, float]], pause: float) -> list[tuple[int, int]]:
+    """The first and last of each run of words without a longer pause in it."""
+    starts = [0, *(i for i in range(1, len(times)) if times[i][0] - times[i - 1][1] > pause)]
+    return list(zip(starts, [i - 1 for i in starts[1:]] + [len(times) - 1]))
 
 
 class Matcher:
@@ -117,7 +124,7 @@ class Matcher:
              times: Sequence[tuple[float, float]] | None = None) -> list[Hit]:
         """Hits in a run of words, longest first where they nest. None breaks the run without ending it: it is a word
         with nothing to look at. heard=True also applies the known mishearings. With `times`, the (start, end) of each
-        word, a long pause ends a phrase."""
+        word, a very long pause ends a phrase."""
         parts: list[tuple[str, int]] = []
         found: list[Hit] = []
         for i, raw in enumerate(texts):

@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import json
 import re
 import subprocess
 import tempfile
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterator, Sequence
 
@@ -24,6 +25,8 @@ import numpy as np
 
 PRIMING = 1024
 LISTEN_RATE = 16000
+HOP = LISTEN_RATE // 4
+OPPOSITE = -0.5                     # correlation of two channels below which their sum loses what they share
 MAX_RATE = 48000
 AAC_RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
 # AAC has one standard arrangement for each of these. Anything else needs a "PCE", which many players can't read,
@@ -149,16 +152,16 @@ def speakers(layout: str, channels: int) -> tuple[str, ...]:
 
 # ---------- decoding ----------
 
-def _decode_cmd(path: str | Path, stream: int, rate: int, fmt: str, extra: str = "") -> list[str]:
+def _decode_cmd(path: str | Path, stream: int, rate: int) -> list[str]:
     return ["ffmpeg", "-v", "error", "-nostdin", "-copyts", "-i", url(path), "-map", f"0:a:{stream}", "-af",
-            f"aresample=async=1:first_pts=0{extra}", "-ar", str(rate), "-f", fmt, "-"]
+            "aresample=async=1:first_pts=0", "-ar", str(rate), "-f", "f32le", "-"]
 
 
 def blocks(path: str | Path, stream: AudioStream, seconds: float = 10.0) -> Iterator[np.ndarray]:
     """The whole track as float32 [channels, samples] blocks, at its own rate. Decoding twice gives equal samples."""
     size = int(seconds * stream.rate) * stream.channels * 4
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(_decode_cmd(path, stream.index, stream.rate, "f32le"), stdout=subprocess.PIPE,
+        proc = subprocess.Popen(_decode_cmd(path, stream.index, stream.rate), stdout=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, stderr=err)
         try:
             while data := proc.stdout.read(size):
@@ -197,8 +200,8 @@ def windows(path: str | Path, stream: AudioStream, wanted: Sequence[tuple[int, i
 MAIN, DOWNMIX, OUTSIDE = "main", "downmix", "outside"
 
 
-def listening_mixes(stream: AudioStream) -> dict[str, str]:
-    """Ways to fold the channels into one for the recognisers, as ffmpeg filters:
+def listening_mixes(stream: AudioStream) -> dict[str, list[float]]:
+    """Ways to fold the channels into one for the recognisers, as a weight for each channel:
     main     mostly the centre, where the speech is. The first recogniser hears only this one
     downmix  what a stereo device plays, both sides together: the front speakers count for more
     outside  everything but the centre, where a cut in the centre alone leaves any copy of the voice
@@ -206,10 +209,10 @@ def listening_mixes(stream: AudioStream) -> dict[str, str]:
     names = speakers(stream.layout, stream.channels)
     rest = [n for n in names if n not in ("FC", "LFE", "LFE2")]
     if "FC" not in names or not rest:
-        return {MAIN: ",pan=mono|c0=" + "+".join(f"{1 / stream.channels:.4f}*c{i}" for i in range(stream.channels))}
+        return {MAIN: [1 / stream.channels] * stream.channels}
 
-    def pan(weights: dict[str, float]) -> str:
-        return ",pan=mono|c0=" + "+".join(f"{w:.4f}*{n}" for n, w in weights.items())
+    def pan(weights: dict[str, float]) -> list[float]:
+        return [weights.get(n, 0.0) for n in names]
     fold = {"FC": 1.414} | {n: 1.0 if n in ("FL", "FR") else 0.707 for n in rest}
     return {MAIN: pan({"FC": 0.7} | {n: 0.5 / len(rest) for n in rest}),
             DOWNMIX: pan({n: w / sum(fold.values()) for n, w in fold.items()}),
@@ -218,8 +221,73 @@ def listening_mixes(stream: AudioStream) -> dict[str, str]:
 
 def listening_wav(path: str | Path, stream: AudioStream, out: Path, mix: str = MAIN) -> Path:
     """Mono 16 kHz s16, for the recognisers."""
-    cmd = _decode_cmd(path, stream.index, LISTEN_RATE, "wav", listening_mixes(stream)[mix])
-    run([*cmd[:-1], "-c:a", "pcm_s16le", "-y", str(out)])
+    weights = np.array(listening_mixes(stream)[mix], np.float32)
+    with contextlib.closing(wave.open(str(out), "wb")) as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(LISTEN_RATE)
+        for block in _mixed(blocks(path, replace(stream, rate=LISTEN_RATE)), weights):
+            w.writeframes((block * 32768).round().clip(-32768, 32767).astype("<i2").tobytes())
+    return out
+
+
+def _mixed(source: Iterator[np.ndarray], weights: np.ndarray) -> Iterator[np.ndarray]:
+    """The channels folded into one. A voice that is upside down in one of two channels would vanish in the sum, so
+    while two channels are clearly opposites only the louder one is used. This costs no extra listening."""
+    nothing = np.zeros((len(weights), 0), np.float32)
+    empty = np.zeros((len(weights), len(weights)))
+    hops, alike = [nothing, nothing], [empty, empty]    # the last few; hops[-3] is the one to write
+    gains = [weights, weights]                          # up to that of hops[-2]
+    for hop in itertools.chain(_hops(source), [nothing, nothing]):
+        hops.append(hop)
+        alike.append(_likeness(hop) if hop.shape[1] > 1 else empty)
+        # A hop follows its neighbours too, so that a change comes ahead of the word.
+        gains.append(_gains(alike[-3:], weights, gains[-1]))
+        before, now, after = gains[-3:]
+        out = hops[-3]
+        if np.array_equal(before, now) and np.array_equal(now, after):
+            yield now @ out
+        elif n := out.shape[1]:
+            at = [0, n / 2, n]
+            ramp = [np.interp(np.arange(n), at, [(b + g) / 2, g, (g + a) / 2]) for b, g, a in zip(before, now, after)]
+            yield (np.array(ramp, np.float32) * out).sum(0)
+        del hops[0], alike[0], gains[0]
+
+
+def _hops(source: Iterator[np.ndarray]) -> Iterator[np.ndarray]:
+    rest: np.ndarray | None = None
+    for block in source:
+        rest = block if rest is None else np.concatenate([rest, block], axis=1)
+        while rest.shape[1] >= HOP:
+            yield rest[:, :HOP]
+            rest = rest[:, HOP:]
+    if rest is not None and rest.shape[1]:
+        yield rest
+
+
+def _likeness(sound: np.ndarray) -> np.ndarray:
+    """How much every two channels have in common, below 0 when one is the other upside down. From the differences
+    between samples, because that is where speech stands out from bass."""
+    d = np.diff(sound).astype(np.float64)
+    return d @ d.T / HOP
+
+
+def _gains(alike: Sequence[np.ndarray], weights: np.ndarray, previous: np.ndarray) -> np.ndarray:
+    """The weights, with every channel that would cancel a louder one in any of these hops left out."""
+    power = np.diag(sum(alike))
+
+    def opposite(i: int, j: int) -> bool:
+        return any(a[i, j] < OPPOSITE * np.sqrt(a[i, i] * a[j, j]) - 1e-10 for a in alike)
+    # Of two equally loud ones, stay with the same one: a change from one to the other cancels halfway.
+    order = np.argsort(-power * weights ** 2 * np.where(previous > weights, 2, 1), kind="stable")
+    kept: list[int] = []
+    for i in order:
+        if weights[i] and not any(opposite(i, j) for j in kept):
+            kept.append(i)
+    if len(kept) == np.count_nonzero(weights):
+        return weights
+    out = np.zeros_like(weights)
+    out[kept] = weights[kept] * weights.sum() / weights[kept].sum()
     return out
 
 

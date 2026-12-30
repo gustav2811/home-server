@@ -71,6 +71,13 @@ class NothingToRemove(Case):
         self.assertRegex(r.record.hold_reason, "only 0 words")
         self.assertEqual(self.checker.calls, 0)  # known before any work is done
 
+    def test_how_few_words_is_too_few_is_the_owners_to_say(self):
+        clip = clip_of(LINES[:1], extras=False)
+        self.assertEqual(self.run_clip(clip).record.status, NOTHING)
+        r = self.run_clip(clip, config=load_config(hold={"min_words_per_minute": 500}))
+        self.assertEqual((r.record.status, self.checker.calls), (HELD, 0))
+        self.assertIn("only 5 words", r.record.hold_reason)
+
     def test_a_recogniser_that_heard_nothing_of_the_dialogue(self):
         clip = clip_of([LINES[0]] * 4 + ["Look at my friend Tom."], extras=False)
         for who in ("first", "checker"):

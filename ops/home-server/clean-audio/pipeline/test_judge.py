@@ -12,7 +12,8 @@ from contract.interfaces import JudgeUnavailable
 from contract.record import KEEP, REMOVE, Cue, Fingerprint, Transcript
 
 from pipeline import find
-from pipeline.judge import PROMPT, BadAnswer, ClaudeJudge, build_request, check_answer, decide, remove_all, render
+from pipeline.judge import (PROMPT, BadAnswer, ClaudeJudge, build_request, check_answer, decide, match_subtitles,
+                            remove_all, render)
 from pipeline.standins import FixedJudge
 
 HERE = Path(__file__).parent
@@ -145,6 +146,30 @@ class Decide(unittest.TestCase):
                 for f in r["flagged"]]}
         out = decide(transcript(["Great banana pumpkin."]), words, FixedJudge(answer), self.config)
         self.assertEqual([w.decision for w in out], [REMOVE, REMOVE])
+
+    def test_a_phrase_with_a_pause_in_it_is_cut_in_parts(self):
+        t = transcript(["Oh my...", "pumpkin, look at this."], gap=5.0)
+        whole = lambda r: {"decisions": [{"id": "w0", "decision": "remove", "keep_kind": None, "cut": [0, 3],
+                                          "reason": "x"}]}
+        for words in (decide(t, WORDS, FixedJudge(whole), load_config()), remove_all(t, WORDS, load_config())):
+            self.assertEqual([(w.id, w.tokens, w.cut_tokens[0], w.category) for w in words],
+                             [("w0", [0, 1], 0, "blasphemy"), ("w1", [2], 2, "blasphemy")])
+            self.assertGreater(words[1].cut_start - words[0].cut_end, 4)
+        kept = decide(t, WORDS, FixedJudge(keep_all("sincere")), load_config())
+        self.assertEqual([(w.decision, w.tokens) for w in kept], [("keep", [0, 1, 2])])  # one question, one answer
+        self.assertEqual(match_subtitles(t, kept, WORDS, load_config()), [])
+
+    def test_a_phrase_that_closes_over_a_removed_word_goes_too(self):
+        t = transcript(["Oh my banana pumpkin, look."])
+        only = lambda r: {"decisions": [
+            {"id": f["id"], "reason": "x"} | ({"decision": "remove", "cut": [f["tokens"][0]] * 2} if f["category"] == "strong"
+                                              else {"decision": "keep", "keep_kind": "sincere", "cut": None})
+            for f in r["flagged"]]}
+        words = decide(t, WORDS, FixedJudge(only), load_config())
+        self.assertEqual([(w.decision, w.tokens) for w in words], [("remove", [2]), ("keep", [3])])
+        added = match_subtitles(t, words, WORDS, load_config())
+        self.assertEqual([(w.id, w.tokens, w.decision, w.decided_by) for w in added],
+                         [("w2", [0, 1], "remove", "limit"), ("w3", [3], "remove", "limit")])
 
     def test_long_lists_are_asked_in_parts(self):
         judge = FixedJudge(keep_all("story"))

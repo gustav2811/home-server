@@ -357,8 +357,9 @@ def _wrap(text: str, width: int = 42) -> str:
 
 
 def clean_cues(cues: Sequence[Cue], tokens: Sequence[Token], removed: set[int], kept: set[int],
-               matcher: Matcher) -> list[tuple[float, float, str]]:
-    """Cues with the same words gone as in the sound. `removed` and `kept` are token indexes.
+               matcher: Matcher, scrubbed: list[Cue] | None = None) -> list[tuple[float, float, str]]:
+    """Cues with the same words gone as in the sound. `removed` and `kept` are token indexes. `scrubbed` collects the
+    cues that also lost a listed word no record accounts for: the sound still has that one.
     Raises if a listed word that wasn't kept is still there."""
     generated = not cues
     if generated:
@@ -381,7 +382,9 @@ def clean_cues(cues: Sequence[Cue], tokens: Sequence[Token], removed: set[int], 
         else:
             text = clean_text(cue.text, gone, whole)
         allowed = [t.text for t in group if t.i in kept]
-        text = scrub(text, matcher, allowed)
+        before, text = text, scrub(text, matcher, allowed)
+        if text != before and scrubbed is not None:
+            scrubbed.append(cue)
         if generated:
             text = _wrap(text)
         if scrub(text, matcher, allowed) != text:

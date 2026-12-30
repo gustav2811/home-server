@@ -11,20 +11,17 @@ from pathlib import Path
 
 from contract.config import Version, WordList, digest, normalise
 from contract.interfaces import JUDGE_AWAY, Judge, JudgeUnavailable, PipelineResult, Recogniser, Separator
-from contract.record import (BOTH, FAILED, HELD, KEEP, NOTHING, PROCESSING, REMOVE, SELF_CHECK, Fingerprint, Store,
+from contract.record import (BOTH, FAILED, HELD, KEEP, NOTHING, PROCESSING, REMOVE, SELF_CHECK, Cue, Fingerprint, Store,
                              TitleRecord, Token, Transcript, WordRecord)
 
 from . import audio, cut, find, judge as judging, subtitles
 from .audio import Wav
 from .remove import RememberLast, method_for, wider
-from .words import Matcher, fold
+from .words import Matcher, apart, fold
 
-LOGIC = 2                           # raise when the code's own behaviour changes what gets removed
+LOGIC = 3                           # raise when the code's own behaviour changes what gets removed
 NEAR = 5.0                          # seconds around a redone cut that the checker hears again
 WIDER = 0.1                         # how much a cut grows on each side when a word is still heard
-# Fewer words than this and something went wrong, or it's a silent film: an ordinary one has 60 to 100 a minute, a very
-# quiet one about 20, and a recogniser that understands nothing still makes up a few.
-FEWEST_PER_MINUTE = 10
 DEAF = 0.2                          # a recogniser with less than this share of the words others found heard nothing
 
 
@@ -97,7 +94,8 @@ class CleanPipeline:
             return self._hold(result, "burned-in subtitles")
         if self.config["hold"]["foreign_dialogue"] and (why := self._foreign(stream, transcript, details)):
             return self._hold(result, f"dialogue mainly in another language: {why}")
-        if why := _too_quiet(transcript):
+        fewest = self.config["hold"]["min_words_per_minute"]
+        if why := _too_quiet(transcript, fewest):
             return self._hold(result, why)
 
         try:
@@ -113,6 +111,8 @@ class CleanPipeline:
             record.words = judging.remove_all(transcript, self.words, self.config, self.level)
             record.needs_rejudge = True
 
+        judging.match_subtitles(transcript, record.words, self.words, self.config, self.level)
+
         # Even with nothing removed, a viewer needs the track if their player could land on another one: a foreign
         # track, or a default that isn't the one checked here.
         details["needed_anyway"] = len(info.languages) > 1 or audio.plays_by_default(info.audio) != stream
@@ -126,7 +126,7 @@ class CleanPipeline:
         changed: list[tuple[float, float]] | None = None
         rounds = self.config["check"]["max_rounds"]
         for attempt in range(rounds + 1):
-            lines, cues_changed = self._subtitles(transcript, record.words)
+            lines, cues_changed, extra = self._subtitles(transcript, record.words)
             wanted = details["needed_anyway"] or cues_changed or any(w.decision == REMOVE for w in record.words)
             if wanted:
                 patches, edits = self._timed(timings, "remove", cutter.update, record.words)
@@ -145,7 +145,7 @@ class CleanPipeline:
             heard, all_heard, spared = self._timed(timings, "check", self._listed_words, sounds, changed,
                                                    record.words, transcript.tokens)
             result.heard = self._heard(result, all_heard, changed)
-            if attempt == 0 and (why := _too_quiet(transcript, len(all_heard))):
+            if attempt == 0 and (why := _too_quiet(transcript, fewest, len(all_heard))):
                 result.clean_audio = None
                 return self._hold(result, why)
             details.setdefault("checks", []).append(
@@ -162,9 +162,16 @@ class CleanPipeline:
                 result.clean_audio = None
                 return self._finish(result, edits)
             changed = self._redo(todo, record.words, cutter, spared, last=attempt == rounds - 1)
+            more = judging.match_subtitles(transcript, record.words, self.words, self.config, self.level)
+            if changed is not None:
+                changed = _joined([*changed, *((max(0.0, w.cut_start - NEAR), w.cut_end + NEAR) for w in more)])
 
         if not record.source.matches(source):
             raise RuntimeError("the source file changed while it was being processed")
+        if extra:
+            result.clean_audio = None
+            return self._hold(result, "the subtitles would lose a listed word that is still in the sound, at " +
+                              ", ".join(f"{c.start:.1f} s" for c in extra[:10]))
         removed = [w for w in record.words if w.decision == REMOVE]
         if not wanted:
             record.status = NOTHING
@@ -182,13 +189,18 @@ class CleanPipeline:
         return self._finish(result, edits)
 
     def _subtitles(self, transcript: Transcript, words: Sequence[WordRecord]
-                   ) -> tuple[list[tuple[float, float, str]], bool]:
-        """The clean subtitles, and whether they differ from the ones the file has."""
+                   ) -> tuple[list[tuple[float, float, str]], bool, list[Cue]]:
+        """The clean subtitles, whether they differ from the ones the file has, and the cues that lost a listed word
+        without a record for it. In songs that is meant, if the owner doesn't count those as speech."""
         gone = {i for w in words if w.decision == REMOVE for i in w.cut_tokens}
         kept = {i for w in words if w.decision == KEEP for i in w.tokens} - gone
-        lines = subtitles.clean_cues(transcript.cues, transcript.tokens, gone, kept, self.matcher)
+        extra: list[Cue] = []
+        lines = subtitles.clean_cues(transcript.cues, transcript.tokens, gone, kept, self.matcher, extra)
         cues = transcript.cues
-        return lines, bool(cues) and lines != [(c.start, c.end, c.text) for c in cues]
+        if not self.config["songs_as_speech"]:
+            songs = find.sung(cues)
+            extra = [c for c in extra if c.i not in songs]
+        return lines, bool(cues) and lines != [(c.start, c.end, c.text) for c in cues], extra
 
     def _heard(self, result: PipelineResult, new: list[Token], around: list[tuple[float, float]] | None) -> Transcript:
         """What the checker heard in the finished track. After a redo, only the parts it heard again are new."""
@@ -316,26 +328,32 @@ class CleanPipeline:
             last = first            # up to the first kept word; anything after that comes up in the next round
             while alone.get(last + 1) is False:
                 last += 1
-            part = heard[first:last + 1]
-            start, end = part[0].start, part[-1].end
-            same = sorted({j for i in range(first, last + 1) for j in opposite[i]})
-            w, missed, place = self._leftover(start, end, words), False, (start, end)
-            if w is None:           # the word is where the cut isn't
-                w = next((w for w in words if w.decision == REMOVE and set(same) & set(w.cut_tokens)), None)
-                missed = w is not None
-            if missed:
-                a, b = first, last
-                while set(opposite.get(a - 1, ())) & set(w.cut_tokens):
-                    a -= 1
-                while set(opposite.get(b + 1, ())) & set(w.cut_tokens):
-                    b += 1
-                place = heard[a].start, heard[b].end
-            out.append(_Heard(hit.category, " ".join(t.text for t in part), start, end,
-                              min((t.confidence for t in part if t.confidence is not None), default=0.5), same,
-                              w and w.id, missed, place,
-                              self.config["check"]["outvote_checker"] and w is None and bool(same)
-                              and all(tokens[i].source == BOTH for i in same)))
+            # The parts of a phrase with a pause in it are cut one by one.
+            for a, b in apart([(t.start, t.end) for t in heard[first:last + 1]], judging.REACH):
+                out.append(self._hit(hit.category, heard, first + a, first + b, opposite, words, tokens))
         return out
+
+    def _hit(self, category: str, heard: Sequence[Token], first: int, last: int, opposite: dict[int, list[int]],
+             words: Sequence[WordRecord], tokens: Sequence[Token]) -> _Heard:
+        part = heard[first:last + 1]
+        start, end = part[0].start, part[-1].end
+        same = sorted({j for i in range(first, last + 1) for j in opposite[i]})
+        w, missed, place = self._leftover(start, end, words), False, (start, end)
+        if w is None:               # the word is where the cut isn't
+            w = next((w for w in words if w.decision == REMOVE and set(same) & set(w.cut_tokens)), None)
+            missed = w is not None
+        if missed:
+            a, b = first, last
+            while set(opposite.get(a - 1, ())) & set(w.cut_tokens):
+                a -= 1
+            while set(opposite.get(b + 1, ())) & set(w.cut_tokens):
+                b += 1
+            place = heard[a].start, heard[b].end
+        return _Heard(category, " ".join(t.text for t in part), start, end,
+                      min((t.confidence for t in part if t.confidence is not None), default=0.5), same,
+                      w and w.id, missed, place,
+                      self.config["check"]["outvote_checker"] and w is None and bool(same)
+                      and all(tokens[i].source == BOTH for i in same))
 
     @staticmethod
     def _leftover(start: float, end: float, words: Sequence[WordRecord]) -> WordRecord | None:
@@ -360,9 +378,12 @@ class CleanPipeline:
                 w.cut_end = round(h.place[1] + margins["margin_after"], 3)
                 cutter.known[w.id] = h.place
                 cutter.settled.discard(w.id)
+                cutter.narrow.pop(w.id, None)
             elif w is not None:
-                w.cut_start = round(max(0.0, min(w.cut_start - WIDER, h.start)), 4)
-                w.cut_end = round(max(w.cut_end + WIDER, h.end), 4)
+                a, b = cutter.narrow.setdefault(w.id, (w.cut_start, w.cut_end))
+                # Silence takes the words beside it as well, so it gets the first cut and no more than what was heard.
+                a, b = (a, b) if last else (w.cut_start - WIDER, w.cut_end + WIDER)
+                w.cut_start, w.cut_end = round(max(0.0, min(a, h.start)), 4), round(max(b, h.end), 4)
                 for s in spared:    # but not into a word that was kept
                     if s.start > h.start:
                         w.cut_end = min(w.cut_end, max(h.end, round(s.start, 4)))
@@ -390,14 +411,17 @@ class CleanPipeline:
         if any(h.outside for h in heard) and cutter.wide and not cutter.everywhere:
             cutter.everywhere = True  # what bleeds here may bleed anywhere, so every cut is made again
             return None
-        spots.sort()
-        joined: list[tuple[float, float]] = []
-        for a, b in spots:
-            if joined and a <= joined[-1][1]:
-                joined[-1] = (joined[-1][0], max(b, joined[-1][1]))
-            else:
-                joined.append((a, b))
-        return joined
+        return _joined(spots)
+
+
+def _joined(spots: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for a, b in sorted(spots):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((a, b))
+    return out
 
 
 def _excerpt(wav: Wav, a: float, b: float, out: Path) -> Path:
@@ -432,14 +456,14 @@ def _opposite(heard: Sequence[Token], first: int, last: int, tokens: Sequence[To
     return out
 
 
-def _too_quiet(transcript: Transcript, checked: int | None = None) -> str | None:
+def _too_quiet(transcript: Transcript, fewest: float, checked: int | None = None) -> str | None:
     """Why so few words can't be right, or None. "Nothing to remove" is only true if somebody could hear."""
     counts = {"the subtitles": sum(t.cue is not None for t in transcript.tokens),
               "the first recogniser": len(find.heard_in(transcript.tokens))}
     if checked is not None:
         counts["the checker"] = checked
     most = max(counts.values())
-    if most < FEWEST_PER_MINUTE * transcript.duration / 60:
+    if most < fewest * transcript.duration / 60:
         return f"only {most} words found in {transcript.duration / 60:.1f} minutes"
     for name, n in counts.items():
         if name != "the subtitles" and (n == 0 or most >= 20 and n < DEAF * most):

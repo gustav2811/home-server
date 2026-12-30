@@ -1,10 +1,11 @@
 """The second listen: what it finds, what is done about it, and what it leaves alone."""
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
-from contract.config import load_config
-from contract.media import RATE, read_audio
-from contract.record import FAILED, KEEP, NOTHING, PROCESSING, REMOVE, Token, WordRecord
+from contract.config import WordList, load_config
+from contract.media import RATE, make_clip, read_audio, script_audio, srt
+from contract.record import FAILED, HELD, KEEP, NOTHING, PROCESSING, REMOVE, Token, WordRecord
 
 from pipeline.cases import LINES, VOCABULARY, WORDS, Case, clip_of, deaf_to, keep, rms, voice_left
 from pipeline.run import WIDER, CleanPipeline, _Heard
@@ -52,6 +53,16 @@ class Checking(Case):
         for w in clip.find("banana"):
             self.assertLess(rms(after[:, int(w.start * RATE):int(w.end * RATE)]), 0.003)
 
+    def test_the_silence_spares_the_words_beside_it(self):
+        lines = ["We look at the banana garden here"]
+        clip = clip_of(lines, extras=False, lossless=True)
+        r = self.run_clip(clip, vocabulary=lines[0].split(), judge=FixedJudge(),
+                          separator=TrueBackground(clip, spoils=0.9))
+        self.assertEqual((r.record.status, {e["strength"] for e in r.details["edits"]}), (PROCESSING, {2}))
+        for beside in ("the", "garden"):
+            self.assertGreater(voice_left(clip, r, clip.find(beside)[0]), 0.95, beside)
+        self.assertEqual(r.clean_subtitles.read_text("utf-8").split("\n")[2], "We look at the garden here")
+
     def test_a_word_that_wont_go_fails_the_title(self):
         class Stubborn(Ear):
             def listen(self, wav, language=None):
@@ -85,7 +96,7 @@ class Checking(Case):
         def redo(cutter, spared=(), heard=(5.0, 5.45)):
             h = _Heard("strong", "banana", *heard, 0.9, [3], "w0", False, heard, False)
             return pipe._redo([h], [w], cutter, spared, last=False)
-        cutter = SimpleNamespace(settled=set(), known={}, strength={}, wide=None, everywhere=False)
+        cutter = SimpleNamespace(settled=set(), known={}, strength={}, narrow={}, wide=None, everywhere=False)
         spots = redo(cutter)
         self.assertAlmostEqual(w.cut_start, 4.9 - WIDER)
         self.assertAlmostEqual(w.cut_end, 5.5 + WIDER)
@@ -111,6 +122,48 @@ class Checking(Case):
         pipe = CleanPipeline(load_config(), WORDS, Ear([], "a"), Ear([], "b"), FixedJudge(), None)
         again = pipe._heard(r, said_at(("four", 21.0), ("half", 24.7)), [(15.0, 25.0)])
         self.assertEqual([t.text for t in again.tokens], ["one", "four", "two", "three"])
+
+
+class LongPauses(Case):
+    """A phrase of words that aren't listed on their own, said slowly."""
+    LIST = WordList.parse({"blasphemy": {"phrases": ["oh my garden"]}})
+    LINES = ["We look at the kitchen.", "Oh my", "garden here you are."]
+
+    def slow(self, pause, one_cue=False):
+        def spoken(lines, layout="stereo", **kw):
+            return script_audio(lines, layout, **kw | {"pause": pause})
+        with mock.patch("contract.media.script_audio", spoken):
+            clip = make_clip(self.tmp / "a.mkv", self.LINES, subtitles=False, extras=False)
+        first, (a, _, x), (_, b, y) = clip.lines
+        (self.tmp / "a.en.srt").write_text(srt([first, (a, b, f"{x}... {y}")] if one_cue else clip.lines))
+        return clip
+
+    def go(self, clip, **kw):
+        return self.run_clip(clip, vocabulary=" ".join(self.LINES).split(), words=self.LIST, judge=FixedJudge(), **kw)
+
+    def test_both_parts_go_and_the_pause_stays(self):
+        for one_cue in (True, False):
+            clip = self.slow(2.6, one_cue)
+            r = self.go(clip)
+            with self.subTest(one_cue=one_cue):
+                self.assertEqual((r.record.status, len(r.record.removed)), (PROCESSING, 2))
+                self.assertLess(max(w.cut_end - w.cut_start for w in r.record.removed), 1.2)
+                self.assert_clean(clip, r, clip.words[5:8])
+                self.assertNotRegex(r.clean_subtitles.read_text("utf-8").lower(), "oh|my|garden")
+
+    def test_the_checker_cuts_it_in_parts_too(self):
+        clip = self.slow(2.6)
+        (self.tmp / "a.en.srt").unlink()
+        r = self.go(clip, first=Ear("we look at the kitchen here you are".split(), "stand-in:first"))
+        self.assertEqual((r.record.status, [w.text for w in r.record.removed]), (PROCESSING, ["oh my", "garden"]))
+        self.assertLess(max(w.cut_end - w.cut_start for w in r.record.removed), 1.2)
+
+    def test_a_word_only_the_subtitles_would_lose_holds_the_title(self):
+        """Too far apart for a phrase, but the subtitles have them side by side."""
+        r = self.go(self.slow(12.0, one_cue=True))
+        self.assertEqual((r.record.status, r.clean_audio), (HELD, None))
+        self.assertIn("still in the sound", r.record.hold_reason)
+        self.assertEqual(self.go(self.slow(12.0)).record.status, NOTHING)
 
 
 class Kept(Case):

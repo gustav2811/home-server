@@ -31,7 +31,7 @@ an empty folder that only that user can open.
 | Judge | `judge.py` | `claude -p` with no tools; the text goes in on stdin, marked as data. A wrong answer is asked again once, then counts as no answer |
 | Time | `timing.py` | vosk aligns the words around each cut, then each edge moves to the quietest moment nearby in the voice |
 | Remove | `remove.py`, `cut.py` | Three methods. Works on windows of about 6 s; sound outside a cut stays identical up to the encoder |
-| Check | `run.py` | vosk listens to the finished track. A leftover is widened and separated twice, a misplaced cut is moved, and the last try is silence. Still heard: the title fails |
+| Check | `run.py` | vosk listens to the finished track. A leftover is widened and separated twice, a misplaced cut is moved, and the last try is silence, without the widening. Still heard: the title fails |
 | Encode | `audio.py` | AAC in .m4a, lined up so that no muxer has to correct anything |
 
 - **Claude away:** the title is held with the reason `judge unavailable since TIME`. A later run reads that time from
@@ -40,12 +40,20 @@ an empty folder that only that user can open.
   downmix, and everything but the centre. A cut removes the voice from every channel (`mix-separate`) if the centre's
   voice is also in another one, down to -30 dB. If a listed word is heard outside the centre, the whole title does.
   `centre-mute` only has the listening, because it never separates the voice.
+- **Opposite phase:** where two channels are clearly upside down to each other, their sum would lose the voice, so only
+  the louder one is listened to. This is judged four times a second and adds no listening.
+- **A phrase with a pause in it** is still a phrase, up to 10 seconds. Claude gets one question about it, and each part
+  is cut on its own.
+- **Subtitles never lose a listed word that the sound keeps.** What is still listed after the cuts, such as a phrase
+  that closes over a removed word, goes too. If the subtitles would lose anything else, the title is held.
 - **Anything the checker hears goes**, except the very word Claude kept, recognised by the words around it.
   `check.outvote_checker` leaves a word alone if the subtitles and the first recogniser agree on another one there.
+  It is off by default, and the price was measured: on 6.5 minutes of synthetic speech vosk made up 68 of 745 words in
+  the main mix. None was listed, but one that is would be cut.
   `details["checks"]` lists what was heard.
-- **Held as "only N words" or "heard only N":** fewer than 10 words a minute, or one recogniser found less than a fifth
-  of what the subtitles or the other one did. A silent film ends up here too and waits for the owner. The two numbers
-  are constants in `run.py`.
+- **Held as "only N words" or "heard only N":** fewer words than `hold.min_words_per_minute`, or one recogniser found less than a fifth
+  of what the subtitles or the other one did. A silent film ends up here too and waits for the owner. The fifth is
+  a constant in `run.py`.
 - **Nothing to remove** is only returned if the checked track is the one that plays by default, every other track is
   English too, and the subtitles hold no listed word but the kept ones. Words in brackets and name labels count.
 - **Second runs** reuse what was heard, but read the subtitles again and merge them in.
@@ -74,7 +82,9 @@ and it took 11 minutes, which says little about the server.
 - In 5.1 the second listen takes three times as long.
 - A new or better subtitle file only helps if something processes the title again: the video's fingerprint doesn't
   change. A saved transcript replayed elsewhere doesn't have words in brackets that only a newer word list contains.
-- A word that no recogniser hears and no subtitle has gets through. So does a word broken off halfway.
+- An upside-down voice under louder music that isn't upside down is still lost in the mix.
+- A word that no recogniser hears and no subtitle has gets through. So does a word broken off halfway. A line spoken only in
+  the surrounds at 0.15 of the usual level, or only on the left at 0.3, was not heard in a synthetic test.
 - The foreign-language test for untagged or wrongly tagged audio is rough. Burned-in subtitles are not detected at
   all: the caller has to say so (`burned_in`, `--burned-in`).
 - A foreign film with an English dub gets its clean track from the dub, and is not held.
