@@ -1,6 +1,7 @@
 """Readiness and the reconciler against a fake Jellyfin: every way to fail must hide, never show."""
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -12,7 +13,7 @@ from contract.config import load_config
 from contract.job import finish_conversions
 from contract.record import HELD, NOTHING, READY, RELEASED, Fingerprint, Store, TitleRecord, WordRecord
 
-from . import library
+from . import library, web
 from .__main__ import main
 from .api import Jellyfin, JellyfinError, key
 from .history import parse_time
@@ -42,6 +43,8 @@ class FakeJellyfin(Jellyfin):
         self.log: list[tuple] = []
         self.before_edit = lambda item_id: None
         self.scan: dict = {"Key": "RefreshLibrary", "State": "Idle"}
+        self.plugins: dict[str, dict] = {}
+        self.lines: dict[str, list] = {}   # item id -> its subtitle lines
 
     def scanned(self, began: float | None = None, status: str = "Completed") -> None:
         """A scan of the whole library that began now (or then) has ended."""
@@ -116,6 +119,15 @@ class FakeJellyfin(Jellyfin):
             return {"LibraryMonitorDelay": 60}
         if path == "Sessions":
             return self.sessions
+        if path == "Plugins":
+            return [{"Id": p, "Status": "Active"} for p in self.plugins]
+        if first == "Plugins":
+            if method == "POST":
+                self.plugins[rest.split("/")[0]] = body
+                return None
+            return json.loads(json.dumps(self.plugins[rest.split("/")[0]]))
+        if first == "Videos":
+            return {"TrackEvents": self.lines[rest.split("/")[0]]}
         if first == "UserItems":
             where = (key(params["userId"]), rest.split("/")[0])
             if method == "POST":
@@ -181,7 +193,7 @@ class Case(unittest.TestCase):
         self.ep = {}
         for n in sorted((*ready, *unready)):
             self.write(episode(n), READY if n in ready else None)
-            self.ep[n] = self.jf.add("Episode", episode(n), series=self.show)
+            self.ep[n] = self.jf.add("Episode", episode(n), series=self.show, SeasonId=self.season)
         return self.show
 
     def marker(self, folder: str, destination: str, age: float = 0) -> Path:
@@ -286,6 +298,24 @@ class ReconcileTest(Case):
         self.assertEqual([self.jf.shows(self.ep[n]) for n in (1, 2, 3)], [True, True, False])
         self.reconcile()
         self.assertEqual(self.changes, [])                  # settled
+
+    def test_a_season_without_a_ready_episode_is_hidden(self) -> None:
+        self.series(ready=(1,))
+        title = f"{SHOW}/Season 02/Garden Tales - S02E01.mkv"
+        self.write(title, None)
+        second = self.jf.add("Season", f"{SHOW}/Season 02", series=self.show)
+        self.jf.add("Episode", title, series=self.show, SeasonId=second)
+        self.reconcile()
+        self.assertEqual([self.jf.shows(s) for s in (self.show, self.season, second)], [True, True, False])
+        self.reconcile()
+        self.assertEqual(self.changes, [])
+        self.write(title)                                   # now it's finished
+        self.reconcile()
+        self.assertTrue(self.jf.shows(second))
+        self.assertEqual(self.jf.rows[second]["Tags"], [])
+        self.write(title, None)                             # replaced by another file
+        self.reconcile()
+        self.assertFalse(self.jf.shows(second))
 
     def test_uninstall(self) -> None:
         """Everything is as it was, and a lock that the owner made is still there."""
@@ -962,6 +992,48 @@ class ReconcileTest(Case):
         self.write(FILM, None)
         with self.assertRaises(ValueError):
             releaser.release(FILM)
+
+    def test_subtitles_are_asked_for_before_the_first_play(self) -> None:
+        def streams(n: int) -> list:
+            source = {"Id": f"s{n}", "Path": f"/media/{episode(n)}", "MediaStreams": [
+                {"Type": "Audio", "Index": 1, "Language": "mis"}, {"Type": "Subtitle", "Index": 2, "Language": "eng"},
+                {"Type": "Subtitle", "Index": 4, "Language": "mis"}]}
+            return [source]
+        self.series(ready=(1, 2, 3), unready=(4,))
+        for n in (1, 2, 3, 4):
+            self.jf.rows[self.ep[n]]["MediaSources"] = streams(n)
+        self.jf.lines = {self.ep[1]: [{"Text": "Hello"}], self.ep[2]: []}
+        self.reconcile()
+        self.jf.fail = [("GET", self.ep[3], 500)]
+        releaser = self.releaser()
+        self.jf.log.clear()
+        self.assertEqual(len(releaser.prepare_subtitles()[0]), 3)
+        self.assertEqual([p for _, p, _ in self.jf.log if p.startswith("Videos")], [])
+        done, problems = releaser.prepare_subtitles(dry_run=False)
+        self.assertEqual([p for _, p, _ in self.jf.log if p.startswith("Videos")],
+                         [f"Videos/{self.ep[n]}/s{n}/Subtitles/4/0/Stream.js" for n in (1, 2, 3)])
+        self.assertEqual(([d.split(",")[0] for d in done], len(problems)), ([f"{episode(1)}: 1 lines"], 2))
+
+    def test_web_pages(self) -> None:
+        theirs = {"Name": "Theirs", "Script": "x", "Src": "", "Enabled": True, "RequiresAuthentication": False, "Module": False}
+        before = {web.INJECTOR: {"CustomJavaScripts": [theirs], "Other": 1},
+                  web.ENHANCED: {web.PATTERNS: "^JE Arr Tag", "ApiKey": "secret"}}
+        self.jf.plugins = json.loads(json.dumps(before))
+        self.assertEqual(len(web.install(self.jf, R, B)), 2)
+        self.assertEqual(self.jf.plugins, before)                       # a dry run
+        self.assertNotIn("secret", str(web.install(self.jf, R, B, dry_run=False)))
+        [first, ours] = self.jf.plugins[web.INJECTOR]["CustomJavaScripts"]
+        self.assertEqual((first, ours["Name"], ours["RequiresAuthentication"]), (theirs, web.NAME, True))
+        self.assertIn(json.dumps([R, B]), ours["Script"])
+        self.assertNotIn("__TAGS__", ours["Script"])
+        patterns = self.jf.plugins[web.ENHANCED][web.PATTERNS].splitlines()
+        self.assertEqual(patterns[0], "^JE Arr Tag")
+        self.assertTrue(re.search(patterns[1], R) and not re.search(patterns[1], B) and not re.search(patterns[1], "x" + R))
+        self.assertEqual(web.install(self.jf, R, B, dry_run=False), [])  # settled
+        web.remove(self.jf, R, dry_run=False)
+        self.assertEqual(self.jf.plugins, before)
+        del self.jf.plugins[web.ENHANCED]
+        self.assertIn("isn't active", web.install(self.jf, R, B, dry_run=False)[1])
 
     def test_command_line(self) -> None:
         self.write(FILM)

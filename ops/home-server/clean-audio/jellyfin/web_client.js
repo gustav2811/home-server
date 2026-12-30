@@ -1,5 +1,5 @@
 // Drives the web client that the Jellyfin container serves, as a viewer would. Used by test_container_web.py.
-// Reads a job from argv: {url, user, password, play: [id], thenNext: id, settings: bool}. Prints one JSON line.
+// Reads a job from argv: {url, user, password, play: [id], thenNext: id, tidy: {ids, script}, settings: bool}. Prints one JSON line.
 const { chromium } = require('playwright');
 
 const job = JSON.parse(process.argv[2]);
@@ -74,6 +74,27 @@ async function playThenNext(page, id) {
     return { next, opened, stillPlaying: await page.evaluate(() => { const v = document.querySelector('video'); return !!v && !v.ended && !v.paused; }) };
 }
 
+// The tags and the subtitle names on the pages of these titles, before and after web_page.js is there.
+async function tidied(page, { ids, script }) {
+    const read = async id => {
+        await page.evaluate(i => { location.hash = `#/details?id=${i}`; }, id);
+        await page.waitForFunction(i => location.hash.includes(i) && document.querySelector('.itemDetailPage:not(.hide) .selectSubtitles option')
+            && document.querySelector('.itemDetailPage:not(.hide) .btnPlay:not(.hide)'), id);
+        await page.waitForTimeout(1500);
+        return page.evaluate(() => {
+            const at = document.querySelector('.itemDetailPage:not(.hide)');
+            return { tags: at.querySelector('.itemTags').textContent.trim(),
+                subtitles: [...at.querySelectorAll('.selectSubtitles option')].map(o => o.textContent.trim()) };
+        });
+    };
+    const out = { before: [], after: [] };
+    for (const id of ids) out.before.push(await read(id));
+    await page.goto(`${job.url}/web/#/home`);
+    await page.evaluate(script);
+    for (const id of [...ids, ids[0]]) out.after.push(await read(id));
+    return out;
+}
+
 // Open each settings page and press Save without touching anything.
 async function saveSettings(page) {
     const seen = {};
@@ -106,6 +127,7 @@ async function saveSettings(page) {
         try {
             for (const id of job.play || []) out.played.push(await play(page, id));
             if (job.thenNext) out.next = await playThenNext(page, job.thenNext);
+            if (job.tidy) out.tidied = await tidied(page, job.tidy);
             if (job.settings) out.settings = await saveSettings(page);
         } catch (e) {
             out.failed = String(e);

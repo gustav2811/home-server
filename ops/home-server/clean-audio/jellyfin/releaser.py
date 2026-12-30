@@ -6,7 +6,7 @@ A film or episode is shown when its file is ready (library.Readiness). In Jellyf
   ready episode     the ready tag, and its Tags field locked
   unready episode   the blocking tag, and its Tags field locked
   series            the ready tag, only while every episode and every file in its folder is accounted for
-  season            neither tag, and its Tags field locked
+  season            the blocking tag while it has no ready episode, else neither; its Tags field locked
 
 Episodes inherit the series tag, so the blocking tag is what hides an unready one. The lock matters because
 Jellyfin copies a tag that is added to or removed from a series onto each of its seasons and episodes, unless
@@ -17,6 +17,7 @@ Jellyfin does answer, or a pass stops half-way, the ready tag itself is blocked 
 """
 from __future__ import annotations
 
+import copy
 import fcntl
 import json
 import os
@@ -103,6 +104,37 @@ class Releaser:
             if any(p and p.endswith(name) and self.paths.title(p) == title for p in _paths(row)):
                 return row
         return None
+
+    def prepare_subtitles(self, dry_run: bool = True) -> tuple[list[str], list[str]]:
+        """Ask for the clean subtitles of every ready title, one after the other. (What was done, problems.)
+
+        Jellyfin takes subtitles out of a file when someone first asks for them, which means reading all of it: two
+        minutes for a film of 6 GB, in which the viewer has none. It keeps the result, so asking again costs nothing.
+        This doesn't hold the lock, because the passes have to go on meanwhile."""
+        done, problems, codes = [], [], self.viewers.codes()
+        patient = copy.copy(self.jf)
+        patient.timeout = 1800
+        for row in self.jf.items(IncludeItemTypes="Movie,Episode", Fields="Path,MediaSources", Tags=self.ready_tag):
+            for source in row.get("MediaSources") or []:
+                title = self.paths.title(source.get("Path"))
+                for stream in source.get("MediaStreams") or []:
+                    if title is None or stream.get("Type") != "Subtitle" or stream.get("Language") not in codes \
+                            or stream.get("IsExternal"):
+                        continue
+                    if dry_run:
+                        done.append(f"{title}: would ask for its clean subtitles")
+                        continue
+                    began = time.monotonic()
+                    try:
+                        answer = patient.get(f"Videos/{row['Id']}/{source['Id']}/Subtitles/{stream['Index']}/0/Stream.js")
+                    except JellyfinError as exc:
+                        problems.append(f"{title}: {exc}")
+                        continue
+                    if not (answer or {}).get("TrackEvents"):
+                        problems.append(f"{title}: Jellyfin found no lines in its clean subtitles")
+                        continue
+                    done.append(f"{title}: {len(answer['TrackEvents'])} lines, {time.monotonic() - began:.0f} s")
+        return done, problems
 
     def release(self, title: str, dry_run: bool = True) -> TitleRecord:
         """The owner lets a held title through as it is."""
@@ -272,8 +304,12 @@ class _Pass:
                 show.append(row)
             elif not self._hide(row, "not ready"):
                 blocked_series[key(row.get("SeriesId") or "")] = "an episode couldn't be hidden"
-        for row in kinds["Season"]:
-            self._edit(row, self._lock(row, drop={self.ready_tag, self.blocking_tag}), "season")
+        with_ready = {key(e.get("SeasonId") or "") for e in show if e["Type"] == "Episode"}
+        for row in kinds["Season"]:            # an empty one would still be listed, because its series is shown
+            if key(row["Id"]) in with_ready:
+                self._edit(row, self._lock(row, drop={self.ready_tag, self.blocking_tag}), "season")
+            else:
+                self._edit(row, self._lock(row, {self.ready_tag}, self.blocking_tag), "season without a ready episode")
 
         good_series = []
         for row in kinds["Series"]:

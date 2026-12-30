@@ -1,5 +1,6 @@
 """Against the pinned Jellyfin: metadata refreshes, edits that must not lose anything, collections, versions,
 per-person settings, watch history and what someone is playing."""
+import shutil
 import time
 import unittest
 import urllib.error
@@ -285,6 +286,38 @@ class Metadata(unittest.TestCase):
         s.jf.edit(items[show]["Id"], Tags=["clean-ready"])
         self.assertEqual(s.by_path()[title]["Tags"], ["clean-pending"])
         s.reconcile()
+
+    def test_8b_a_season_shows_once_an_episode_in_it_is_ready(self) -> None:
+        s, season = self.server, f"{SHOW}/Season 02"
+        title = f"{season}/Garden Tales - S02E01.mkv"
+        video(s.library / title, None)
+        s.scan()
+        s.reconcile()
+        with s.watched() as sightings:
+            items = s.by_path()
+            self.assertIn("all items", s.seen(items[SHOW]))
+            self.assertEqual(s.seen(items[season]) | s.seen(items[title]), set())
+            self.assertIn("series seasons", s.seen(items[f"{SHOW}/Season 01"]))
+            s.finish(title)
+            s.scan()
+            s.reconcile()
+            items = s.by_path()
+            self.assertIn("series seasons", s.seen(items[season]))
+            self.assertIn("series episodes", s.seen(items[title]))
+            self.assertEqual(s.reconcile(), [])
+        self.assertEqual(sightings, [])
+        shutil.rmtree(s.library / season)
+        s.scan()
+        s.reconcile()
+
+    def test_8c_subtitles_are_there_before_the_first_play(self) -> None:
+        s = self.server
+        done, problems = s.releaser().prepare_subtitles(dry_run=False)
+        self.assertEqual(problems, [])
+        titles = {line.split(":")[0] for line in done}
+        self.assertLessEqual({FILM, episode(1), episode(2)}, titles)
+        self.assertNotIn(episode(3), titles)                                    # not ready
+        self.assertGreaterEqual(len(list((s.tmp / "config/data/subtitles").rglob("*.srt"))), 3)
 
     def test_9_known_limits(self) -> None:
         """What a tag stops and what it doesn't. If one of these fails, Jellyfin changed: update the README."""

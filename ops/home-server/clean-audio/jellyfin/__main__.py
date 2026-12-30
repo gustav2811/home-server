@@ -6,6 +6,8 @@
   python3 -m jellyfin --config FILE set USER LEVEL [--apply]
   python3 -m jellyfin --config FILE remove USER [--apply]
   python3 -m jellyfin --config FILE uninstall [--apply]
+  python3 -m jellyfin --config FILE web [--remove] [--apply]
+  python3 -m jellyfin --config FILE subtitles [--apply]
   python3 -m jellyfin --config FILE release TITLE [--apply]
   python3 -m jellyfin --config FILE copy-history OLD NEW [--apply]
   python3 -m jellyfin --config FILE ready TITLE
@@ -19,6 +21,7 @@ import sys
 from contract.config import load_config
 from contract.record import ContractError
 
+from . import web
 from .api import JellyfinError
 from .history import last_watched
 from .releaser import Releaser
@@ -47,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     command("remove", "Switch it off and put their old settings back.", "user")
     command("uninstall", "Take both tags, our locks and the warning line off every title. First stop whatever runs "
             "reconcile, empty the import script setting in Sonarr and Radarr, and use remove for everyone.")
+    command("web", "Keep our tags off the web pages, and let these viewers search and request in Seerr.").add_argument(
+        "--remove", action="store_true", help="take both out again")
+    command("subtitles", "Let Jellyfin take the subtitles out of every ready file now. Otherwise it does that at the "
+            "first play, and they appear minutes late. Reads each new file once, one at a time.")
     command("release", "Show a held title as it is.", "title")
     command("copy-history", "Copy everyone's watch history to a title's new file.", "old", "new")
     command("ready", "Is this title ready? Exit status 0 or 1.", "title", changes=False)
@@ -81,8 +88,14 @@ def main(argv: list[str] | None = None) -> int:
             lines = releaser.reconcile(dry_run)
             problems = releaser.last_problems
         elif args.command == "uninstall":
-            lines = releaser.uninstall(dry_run) or ["nothing to undo"]
+            lines = releaser.uninstall(dry_run)
             problems = releaser.last_problems
+            lines = lines + web.remove(releaser.jf, releaser.ready_tag, dry_run) or ["nothing to undo"]
+        elif args.command == "web":
+            tags = (releaser.ready_tag,) if args.remove else (releaser.ready_tag, releaser.blocking_tag)
+            lines = (web.remove if args.remove else web.install)(releaser.jf, *tags, dry_run) or ["nothing to change"]
+        elif args.command == "subtitles":
+            lines, problems = releaser.prepare_subtitles(dry_run)
         elif args.command in ("hide", "set", "remove"):
             with releaser.alone():
                 if args.command == "hide":

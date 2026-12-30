@@ -2,11 +2,13 @@
 serves, driven by Chromium. Also what saving the web client's settings pages does to the language codes."""
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
+from . import web
 from .releaser import Releaser
 from .testkit import PASSWORD, Server, need_docker, pinned_image, video
 
@@ -124,6 +126,20 @@ class Tracks(unittest.TestCase):
         self.assertEqual(self.preferences(), ("mis", "mis"))
         print(f"\nMEASURED: the web client plays the clean track, but not as direct play: {out['played'][0]['why']}; "
               f"the plain film: {plain['why'] or 'direct play'}", file=sys.stderr)
+
+    def test_5_our_tags_and_the_odd_name_stay_off_the_pages(self) -> None:
+        self.use("mis")
+        for title, tags in ((MIS_MKV, ["first", "clean-ready", "vegetable"]), (MIS_MP4, ["clean-ready"]),
+                            (PLAIN_MKV, ["vegetable", "clean-ready"])):
+            self.server.jf.edit(self.ids[title], Tags=tags)
+        script = web.SCRIPT.read_text(encoding="utf-8").replace("'__TAGS__'", '["clean-ready", "clean-pending"]')
+        out = self.browse(tidy={"ids": [self.ids[t] for t in (MIS_MKV, MIS_MP4, PLAIN_MKV)], "script": script})["tidied"]
+        self.assertEqual([p["tags"].count("clean-ready") for p in out["before"]], [1, 1, 1], out)
+        self.assertTrue(any("Uncoded languages" in name for name in out["before"][0]["subtitles"]), out)
+        self.assertEqual([re.sub(r"\s+", " ", p["tags"]) for p in out["after"]],
+                         ["Tags: first, vegetable", "", "Tags: vegetable", "Tags: first, vegetable"])
+        for before, after in zip(out["before"], out["after"]):
+            self.assertEqual(after["subtitles"], [n.replace(" - Uncoded languages", "") for n in before["subtitles"]])
 
     def test_4_web_client_with_qaa(self) -> None:
         self.use("qaa")

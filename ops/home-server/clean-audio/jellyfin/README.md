@@ -7,6 +7,8 @@ python3 -m jellyfin --config FILE reconcile [--wait 120] --apply   # tags, warni
 python3 -m jellyfin --config FILE set USER launch --apply          # switch on, or change the level
 python3 -m jellyfin --config FILE remove USER --apply              # switch off; the old settings come back
 python3 -m jellyfin --config FILE uninstall --apply                # take the tags, our locks and the warning line off again
+python3 -m jellyfin --config FILE web --apply                      # the web pages and Seerr; once, see below
+python3 -m jellyfin --config FILE subtitles --apply                # so that they're there at the first play
 python3 -m jellyfin --config FILE hide --apply                     # just before stopping Jellyfin; see below
 python3 -m jellyfin --config FILE release TITLE --apply            # show a held title as it is
 python3 -m jellyfin --config FILE last-watched USER --minutes 30   # what they played, and where they were
@@ -23,11 +25,27 @@ alert when `last_ok` is old.
   reconciler locks the Tags field of every episode and season. The lock also keeps both tags through "Replace all
   metadata", so an unready episode's blocking tag no longer disappears there. The price: Jellyfin doesn't update
   other tags on episodes any more. Films and series aren't locked.
+- **A season without a ready episode shows as an empty one,** because it inherits the series' tag. So it carries the
+  blocking tag until its first episode is ready.
+- **Jellyfin takes subtitles out of a file at the first play,** and reads the whole file for it. For a film of 6 GB that
+  took over two minutes, in which the viewer had none. `subtitles` does it beforehand, one file at a time. Run it after
+  the pass that shows new titles; what Jellyfin already has costs nothing.
 - **Sonarr and Radarr remove the old file before they call the script,** not after. The script copes with either.
 - **The import script can't do step 3,** because the file lands only after it has ended. It leaves a marker, and
   the reconciler finishes the job once Jellyfin has scanned the file.
 - **In Chromium the web client doesn't direct-play the clean track.** It can't switch to a second audio track there,
   so the server streams it (HLS) instead; other browsers weren't tried. Wholphin and the phones are for M0.
+
+## The web pages and Seerr
+
+`web --apply` sets two things in plugins, once. `web --remove --apply` and `uninstall` take them out again.
+
+- **JavaScript Injector** gets `web_page.js`. Without it, everyone reads "Tags: clean-pending" on the pages of films
+  and episodes, and the subtitles are called "Clean - Uncoded languages". The metadata editor still shows the tags.
+- **Jellyfin Enhanced** refuses everything from Seerr to someone who may only see titles with a certain tag. For a viewer
+  that means no search results or requests, no "Report issue", no Delete button, and a red "HTTP 403" on every title.
+  Its setting "Ignore matching allowed tags for Seerr" gets our ready tag. Blocked tags and rating limits still count
+  there.
 
 ## The import script
 
@@ -119,10 +137,10 @@ half an hour and one library scan to appear.
 | `test_container_outage.py` | Pinned Jellyfin stopped, hanging, or bypassed; prints the measured gaps |
 | `test_container_metadata.py` | Pinned Jellyfin: refresh, edits, collections, versions, settings, history, uninstall |
 | `test_container_viewers.py` | Pinned Jellyfin: failed passes, a second level, lost notifications |
-| `test_container_web.py` | Pinned Jellyfin with its own web client in Chromium: `mis` and `qaa` |
+| `test_container_web.py` | Pinned Jellyfin with its own web client in Chromium: `mis` and `qaa`, and `web_page.js` |
 | `test_container_arr.py` | Pinned Sonarr, Radarr and Jellyfin: real imports, titles written into the apps' databases |
 
 They skip, and say so, without Docker, Node or Playwright. Each file can run on its own, side by side with the others.
 
-**Not tested:** Wholphin, Android, iPhone, casting, downloads in the apps, other plugins (Jellyfin Enhanced, SSO),
+**Not tested:** Wholphin, Android, iPhone, casting, downloads in the apps, the plugins themselves (Jellyfin Enhanced, JavaScript Injector, SSO),
 real internet metadata, a library of real size, and a download client handing files to Sonarr or Radarr.
