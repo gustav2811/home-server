@@ -64,7 +64,7 @@ def _mkv(source: Probe, additions, prepared, temp: Path, dropped, work: Path) ->
     cmd: list[object] = ["mkvmerge", "-q", "-o", temp, "--track-order", ",".join(order)]
     if source.kind == MKV:
         if properties.get("segment_uid"):
-            cmd += ["--segment-uid", f"={source.path}"]
+            cmd += ["--segment-uid", properties["segment_uid"]]  # `=FILE` would split a name at its commas
         for key, option in (("previous_segment_uid", "--link-to-previous"), ("next_segment_uid", "--link-to-next")):
             if properties.get(key):
                 cmd += [option, properties[key]]

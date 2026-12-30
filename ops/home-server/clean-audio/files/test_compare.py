@@ -263,6 +263,19 @@ class WrittenByFfmpeg(Tmp):
             self.assertFalse(boxes.same_setting(0x55B0, one, bytes.fromhex(other)), other)
         self.assertFalse(boxes.same_setting(0x54B0, one, two))
 
+    def test_a_comma_in_the_name(self):
+        """One such episode also has zeros for its id."""
+        for name, uid in (("Cabbages, Beans, and Leeks.mkv", None), ("Beans, and =@Leeks (1).mkv", "00" * 16)):
+            source = self.tmp / name
+            shutil.copy(clip("stereo.mkv").path, source)
+            if uid:
+                media.run(["mkvpropedit", "-q", source, "--edit", "info", "--set", f"segment-uid={uid}"])
+            was, (out, differences) = module.identify(source), self.build(source, additions("stereo.mkv"))
+            self.assertEqual(differences, [])
+            uids = [i["container"]["properties"]["segment_uid"] for i in (was, module.identify(out))]
+            self.assertEqual(uids[0], uids[1])
+            self.assertEqual(uids[0], uid or uids[0])
+
     def test_a_shape_given_as_a_ratio(self):
         source = self.tmp / "ratio.mkv"
         shutil.copy(clip("stereo.mkv").path, source)
