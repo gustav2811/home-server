@@ -6,6 +6,7 @@ Decides what people with clean audio on may see, and sets up their playback. Spe
 python3 -m jellyfin --config FILE reconcile [--wait 120] --apply   # tags, warning line, viewer settings, watch history
 python3 -m jellyfin --config FILE set USER launch --apply          # switch on, or change the level
 python3 -m jellyfin --config FILE remove USER --apply              # switch off; the old settings come back
+python3 -m jellyfin --config FILE uninstall --apply                # take the tags, our locks and the warning line off again
 python3 -m jellyfin --config FILE hide --apply                     # just before stopping Jellyfin; see below
 python3 -m jellyfin --config FILE release TITLE --apply            # show a held title as it is
 python3 -m jellyfin --config FILE last-watched USER --minutes 30   # what they played, and where they were
@@ -79,6 +80,14 @@ it closed for `--minutes` (5 by default), so that one of them doesn't open it be
 pass after that opens it. If the stop comes later than that, run it again. After a crash or a power cut nobody ran
 it, and the gap in the table remains.
 
+### Taking it all back
+
+First stop whatever runs `reconcile`, empty "Import Using Script" in Sonarr and Radarr, and `remove` everyone who has clean audio
+on; `uninstall` refuses while someone still does. It takes both tags off every item, also off the shelves that Kino or the
+Top 10 job tagged, and the warning line off the descriptions. It unlocks the Tags field only where a pass locked it: that list is
+in `STATE/jellyfin/locks.json`, written before each lock. If the file is lost or damaged, those locks stay, because nothing
+tells them from the owner's. The clean tracks stay in the files; `python3 -m files strip` takes those out.
+
 ### Files that Jellyfin doesn't list yet
 
 They keep their film or series hidden, and Jellyfin is asked to look at them again every two minutes (twice its own delay).
@@ -89,7 +98,7 @@ half an hour and one library scan to appear.
 
 ## Known limits
 
-- `/Videos/{id}/stream` needs no sign-in at all in Jellyfin, for anyone who knows a title's id. Apps don't offer it.
+- The tags decide what the apps show. They don't protect direct stream links; that is Jellyfin's own behaviour.
 - Extras (making-of clips) don't get the tag, so viewers never see them, even under a ready title. The reconciler notes them.
 - A collection needs the ready tag to be seen. Kino and the Top 10 job have to add it; the reconciler only takes it
   off when nothing inside is ready.
@@ -108,7 +117,7 @@ half an hour and one library scan to appear.
 | `test_import_script.py` | The script in the pinned Sonarr and Radarr images, against a server that misbehaves |
 | `test_container_imports.py` | Pinned Jellyfin; imports under a constant watch on the viewer's lists |
 | `test_container_outage.py` | Pinned Jellyfin stopped, hanging, or bypassed; prints the measured gaps |
-| `test_container_metadata.py` | Pinned Jellyfin: refresh, edits, collections, versions, settings, history |
+| `test_container_metadata.py` | Pinned Jellyfin: refresh, edits, collections, versions, settings, history, uninstall |
 | `test_container_viewers.py` | Pinned Jellyfin: failed passes, a second level, lost notifications |
 | `test_container_web.py` | Pinned Jellyfin with its own web client in Chromium: `mis` and `qaa` |
 | `test_container_arr.py` | Pinned Sonarr, Radarr and Jellyfin: real imports, titles written into the apps' databases |

@@ -287,6 +287,66 @@ class ReconcileTest(Case):
         self.reconcile()
         self.assertEqual(self.changes, [])                  # settled
 
+    def test_uninstall(self) -> None:
+        """Everything is as it was, and a lock that the owner made is still there."""
+        self.series(ready=(1, 2), unready=(3,))
+        words = [WordRecord("w1", 1, 2, "strong", "both", "banana", "remove", "x", cut_start=1, cut_end=2)]
+        self.write(FILM, very_sweary=True, words=words)
+        film = self.jf.add("Movie", FILM, Tags=["vegetable"], Overview="A quiet film.")
+        shelf = self.jf.add("BoxSet", None, _children=[film])
+        music = self.jf.add("MusicAlbum", None, Path="/media/music/x", Tags=[R])
+        self.jf.rows[self.ep[1]].update(LockedFields=["Name", "Tags"], Tags=["mine"])
+        self.jf.rows[self.ep[2]]["LockedFields"] = ["Name"]
+        before = json.loads(json.dumps(self.jf.rows))
+        self.reconcile()
+        self.jf.rows[shelf]["Tags"] = [R]                   # as Kino does
+        self.reconcile()
+        with self.assertRaisesRegex(ValueError, "still on for viewer"):
+            self.releaser().uninstall(dry_run=False)
+        self.releaser().viewers.remove("viewer", dry_run=False)
+        during = json.loads(json.dumps(self.jf.rows))
+        self.assertGreater(len(self.releaser().uninstall()), 5)
+        self.assertEqual(self.jf.rows, during)              # a dry run
+        releaser = self.releaser()
+        lines = releaser.uninstall(dry_run=False)
+        self.assertEqual((self.jf.rows, releaser.last_problems), (before, []))
+        self.assertIn("/media/music/x keeps its tag", " ".join(lines))
+        self.assertIn("reconcile last ran", lines[-1])
+        self.assertEqual(json.loads((self.tmp / "state/jellyfin/locks.json").read_text()), [])
+        self.reconcile()                                    # and it can be switched on again
+        self.assertEqual(self.jf.rows[self.ep[3]]["Tags"], [B])
+
+    def test_uninstall_after_an_edit_failed(self) -> None:
+        self.series()
+        before = json.loads(json.dumps(self.jf.rows))
+        self.reconcile()
+        self.releaser().viewers.remove("viewer", dry_run=False)
+        self.jf.fail = [("POST", f"Items/{self.ep[1]}", 500)]
+        releaser = self.releaser()
+        releaser.uninstall(dry_run=False)
+        self.assertIn("Items/", releaser.last_problems[0])
+        self.assertEqual(json.loads((self.tmp / "state/jellyfin/locks.json").read_text()), [self.ep[1]])
+        self.jf.fail = []
+        self.releaser().uninstall(dry_run=False)
+        self.assertEqual(self.jf.rows, before)
+
+    def test_the_list_of_locks_is_damaged(self) -> None:
+        """That hides nothing. The locks made until then stay, because they could be the owner's."""
+        self.series(ready=(1,))
+        self.reconcile()
+        path = self.tmp / "state/jellyfin/locks.json"
+        path.write_text("[")
+        self.write(episode(2))
+        self.ep[2] = self.jf.add("Episode", episode(2), series=self.show)
+        releaser = self.reconcile(ok=False)
+        self.assertIn("can't be read", releaser.last_problems[0])
+        self.assertTrue(self.jf.shows(self.ep[1]))
+        self.reconcile()
+        self.releaser().viewers.remove("viewer", dry_run=False)
+        self.releaser().uninstall(dry_run=False)
+        self.assertEqual([(self.jf.rows[self.ep[n]]["Tags"], self.jf.rows[self.ep[n]]["LockedFields"]) for n in (1, 2)],
+                         [([], ["Tags"]), ([], [])])
+
     def test_dry_run_changes_nothing(self) -> None:
         self.series(unready=(3,))
         marker = self.marker(SHOW, episode(9), age=99999)

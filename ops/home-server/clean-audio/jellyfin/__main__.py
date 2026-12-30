@@ -5,6 +5,7 @@
   python3 -m jellyfin --config FILE viewers
   python3 -m jellyfin --config FILE set USER LEVEL [--apply]
   python3 -m jellyfin --config FILE remove USER [--apply]
+  python3 -m jellyfin --config FILE uninstall [--apply]
   python3 -m jellyfin --config FILE release TITLE [--apply]
   python3 -m jellyfin --config FILE copy-history OLD NEW [--apply]
   python3 -m jellyfin --config FILE ready TITLE
@@ -44,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     command("viewers", "Who has clean audio on.", changes=False)
     command("set", "Switch clean audio on for someone, or change their level.", "user", "level")
     command("remove", "Switch it off and put their old settings back.", "user")
+    command("uninstall", "Take both tags, our locks and the warning line off every title. First stop whatever runs "
+            "reconcile, empty the import script setting in Sonarr and Radarr, and use remove for everyone.")
     command("release", "Show a held title as it is.", "title")
     command("copy-history", "Copy everyone's watch history to a title's new file.", "old", "new")
     command("ready", "Is this title ready? Exit status 0 or 1.", "title", changes=False)
@@ -76,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "reconcile":
             releaser.jf.await_up(args.wait)
             lines = releaser.reconcile(dry_run)
+            problems = releaser.last_problems
+        elif args.command == "uninstall":
+            lines = releaser.uninstall(dry_run) or ["nothing to undo"]
             problems = releaser.last_problems
         elif args.command in ("hide", "set", "remove"):
             with releaser.alone():

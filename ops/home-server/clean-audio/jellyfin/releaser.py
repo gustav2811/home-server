@@ -49,6 +49,7 @@ class Releaser:
         self.ready = Readiness(config, self.viewers.codes(), **({"languages": languages} if languages else {}))
         self.root, self.state = Path(config["library_root"]), Path(config["state_dir"])
         self.imports = self.state / "imports"        # the arr containers mount this and write markers into it
+        self.locks = self.state / "jellyfin" / "locks.json"
         self.history = History(self.state, self.jf, self.find)
         self._stale_after = config["jellyfin"]["import_timeout_minutes"] * 60
 
@@ -86,6 +87,12 @@ class Releaser:
         """What was (or would be) changed. Problems are in `last_problems`, and in the heartbeat file."""
         with self.alone():
             return _Pass(self, dry_run).run()
+
+    def uninstall(self, dry_run: bool = True) -> list[str]:
+        """Takes back what the passes did to Jellyfin's items. Raises while someone still has clean audio on, because
+        without the tags they'd see nothing."""
+        with self.alone():
+            return _Pass(self, dry_run).undo()
 
     # ---------- for the owner ----------
 
@@ -140,6 +147,7 @@ class _Pass:
         self.problems: list[str] = []
         self.unhidden = 0                          # things that should be hidden and couldn't be
         self.started = time.time()
+        self.locked: set[str] | None = None        # as in locks.json
 
     def run(self) -> list[str]:
         try:
@@ -246,6 +254,7 @@ class _Pass:
         unscanned = self._unscanned(scanned)
 
         # 1. Hide, before anything is shown.
+        self._remember_locks([*kinds["Season"], *(e for rows_ in episodes.values() for e in rows_)])
         show: list[dict] = []
         self._stray_tags(rows)
         blocked_series: dict[str, str] = {}
@@ -408,6 +417,8 @@ class _Pass:
             f"{k} -> {json.dumps(v, ensure_ascii=False)}" for k, v in differ.items()) + f" ({why})")
         if self.dry_run:
             return True
+        if "Tags" in want.get("LockedFields", ()):
+            self._remember_locks([row])
         try:
             self.jf.edit(row["Id"], **want)
         except JellyfinError as exc:
@@ -419,6 +430,31 @@ class _Pass:
             return False
         row.update(want)
         return True
+
+    def _our_locks(self) -> set[str]:
+        """The items whose Tags field we locked. The owner's own locks aren't among them."""
+        if self.locked is None:
+            try:
+                self.locked = set(json.loads(self.r.locks.read_text(encoding="utf-8")))
+            except FileNotFoundError:
+                self.locked = set()
+            except (ValueError, TypeError) as exc:
+                self.locked = set()
+                self.problems.append(f"{self.r.locks} can't be read ({exc}), so uninstall will leave the locks made until "
+                                     "now. The file is kept as locks.damaged")
+                if not self.dry_run:
+                    os.replace(self.r.locks, self.r.locks.with_suffix(".damaged"))
+        return self.locked
+
+    def _remember_locks(self, rows: list[dict]) -> None:
+        """Written down before the lock is made, so that `uninstall` takes off ours and no other."""
+        if self.dry_run:
+            return
+        with self._housekeeping("the list of our locks"):
+            known = self._our_locks()
+            if new := {key(r["Id"]) for r in rows if "Tags" not in (r.get("LockedFields") or [])} - known:
+                known |= new
+                write_json(self.r.locks, sorted(known))
 
     def _hide(self, row: dict, why: str) -> bool:
         """True when it is hidden now."""
@@ -492,14 +528,59 @@ class _Pass:
                     with self._housekeeping("an old import marker"):
                         path.unlink(missing_ok=True)
 
+    # ---------- taking it all back ----------
+
+    def undo(self) -> list[str]:
+        if on := self.r.viewers.levels():
+            names = {key(u["Id"]): u["Name"] for u in self.jf.users()}
+            raise ValueError("clean audio is still on for " + ", ".join(names.get(u, u) for u in on)
+                             + ". Use remove for each of them first")
+        ours, tags = set(self._our_locks()), (self.ready_tag, self.blocking_tag)
+        rows = {key(r["Id"]): r for r in self.jf.items(IncludeItemTypes="Movie,Series,Season,Episode,BoxSet", Fields=FIELDS)}
+        for row in list(rows.values()):
+            if row["Type"] in ("Movie", "Episode"):
+                rows.update((key(s["Id"]), s) for s in self._other_versions(row) if key(s["Id"]) not in rows)
+        for row in [r for tag in tags for r in self.jf.items(Tags=tag, Fields=FIELDS)]:
+            if key(row["Id"]) not in rows and self.r.paths.title(row.get("Path")):
+                rows[key(row["Id"])] = row
+        # A series first: while its episodes are still locked, Jellyfin doesn't copy the change to them.
+        for row in sorted(rows.values(), key=lambda r: r["Type"] != "Series"):
+            want = {"Tags": [t for t in row.get("Tags") or [] if t not in tags]}
+            if key(row["Id"]) in ours:
+                want["LockedFields"] = [f for f in row.get("LockedFields") or [] if f != "Tags"]
+            if row["Type"] in ("Movie", "Episode") and (plain := self._plain(row)) != (row.get("Overview") or ""):
+                want["Overview"] = plain
+            if self._edit(row, want, "uninstall"):
+                ours.discard(key(row["Id"]))
+        for row in {key(r["Id"]): r for tag in tags for r in self.jf.items(Tags=tag, Fields=FIELDS)}.values():
+            if key(row["Id"]) not in rows:
+                self.changes.append(f"note: {row.get('Path') or row.get('Name')} keeps its tag. It's outside the film and "
+                                    "series folders, so someone put it there by hand")
+            elif not self.dry_run:
+                self.problems.append(f"{row.get('Path') or row.get('Name')} has a tag again: is a reconcile loop or timer "
+                                     "still running, or does another job add it?")
+        if not self.dry_run:
+            write_json(self.r.locks, sorted(ours & rows.keys()))
+        with self._housekeeping("the heartbeat"):
+            path = self.r.state / "jellyfin" / "heartbeat.json"
+            if path.exists() and (ago := self.started - path.stat().st_mtime) < 180:
+                self.changes.append(f"note: reconcile last ran {ago:.0f} s ago. If its loop or timer is still on, it puts "
+                                    "all of this back")
+        self.r.last_problems = list(dict.fromkeys(self.problems))
+        return self.changes
+
     # ---------- the warning line ----------
+
+    def _plain(self, row: dict) -> str:
+        """The description without our line."""
+        line = re.escape(self.r.config["warning"]["text"]).replace(re.escape("{rate}"), r"[\d.,]+")
+        return re.sub(r"\A(?:" + line + r"\s*)+", "", row.get("Overview") or "")
 
     def _description(self, row: dict) -> dict:
         """Put the very-sweary line on top of the description, once, or take an old one off."""
         text = row.get("Overview") or ""
         template = self.r.config["warning"]["text"]
-        old = re.compile(r"\A(?:" + re.escape(template).replace(re.escape("{rate}"), r"[\d.,]+") + r"\s*)+")
-        plain = old.sub("", text)
+        plain = self._plain(row)
         titles = self._titles(row)
         try:
             record = self.r.ready.store.load(titles[0]) if titles[0] else None

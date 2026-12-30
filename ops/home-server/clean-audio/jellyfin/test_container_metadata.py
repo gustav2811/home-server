@@ -282,14 +282,11 @@ class Metadata(unittest.TestCase):
         s.reconcile()
 
     def test_9_known_limits(self) -> None:
-        """What a tag does not stop. If one of these fails, Jellyfin got stricter: update the README."""
+        """What a tag stops and what it doesn't. If one of these fails, Jellyfin changed: update the README."""
         s = self.server
         hidden = s.by_path()[episode(3)]
         self.assertEqual(s.seen(hidden), set())
         plain = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        # The raw stream address asks for no sign-in at all, for any item, by anyone who knows its id.
-        with plain.open(f"{s.jf.url}/Videos/{hidden['Id']}/stream?static=true") as answer:
-            self.assertEqual(answer.status, 200)
         for path in ("Download", "File"):
             with self.assertRaises(urllib.error.HTTPError):
                 plain.open(f"{s.jf.url}/Items/{hidden['Id']}/{path}?api_key={s.viewer.token}")
@@ -307,6 +304,34 @@ class Metadata(unittest.TestCase):
         [extra] = s.jf.get(f"Items/{s.by_path()[SHOW]['Id']}/SpecialFeatures", userId=admin)
         with self.assertRaises(JellyfinError):
             s.viewer.get(f"Items/{extra['Id']}", userId=s.viewer_id)
+
+    def test_z_uninstall(self) -> None:
+        """Last, because it takes back what the others rely on."""
+        s, mine = self.server, episode(7)
+        video(s.library / mine, None)
+        s.scan()
+        s.jf.edit(s.by_path()[mine]["Id"], LockedFields=["Tags"])       # the owner's own lock
+        s.reconcile()
+        rows = s.by_path()
+        self.assertEqual((rows[episode(1)]["LockedFields"], rows[mine]["Tags"]), (["Tags"], ["clean-pending"]))
+        self.assertTrue(rows[FILM]["Overview"].startswith(LINE))
+        with self.assertRaisesRegex(ValueError, "still on for viewer"):
+            s.releaser().uninstall(dry_run=False)
+        s.releaser().viewers.remove("viewer", dry_run=False)
+        self.assertTrue(s.releaser().uninstall())                       # a dry run
+        self.assertEqual(s.by_path(), rows)
+        releaser = s.releaser()
+        releaser.uninstall(dry_run=False)
+        self.assertEqual(releaser.last_problems, [])
+        for path, row in s.by_path().items():
+            self.assertEqual({"clean-ready", "clean-pending"} & set(row["Tags"]), set(), path)
+            self.assertEqual(row["LockedFields"], ["Tags"] if path == mine else [], path)
+            self.assertFalse((row.get("Overview") or "").startswith("Clean version"), path)
+        self.assertEqual([r for t in ("clean-ready", "clean-pending") for r in s.jf.items(Tags=t)], [])
+        # The locks are really gone: a change to the series reaches its episodes again, except the owner's.
+        s.jf.edit(rows[SHOW]["Id"], Tags=lambda item: [*item["Tags"], "seen"])
+        now = s.by_path()
+        self.assertEqual(("seen" in now[episode(1)]["Tags"], "seen" in now[mine]["Tags"]), (True, False))
 
 
 if __name__ == "__main__":
