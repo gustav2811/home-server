@@ -10,6 +10,8 @@ Our home:
   modes:
     light:
       primary-color: "#42683e"
+      graph-color-1: "#42683e"
+      graph-color-2: "#e09a1f"
       accent-color: "#b34b3f"
       app-header-background-color: "#42683e"
       app-header-text-color: "#fff8ef"
@@ -20,6 +22,8 @@ Our home:
       secondary-text-color: "#6b5058"
     dark:
       primary-color: "#9cc48f"
+      graph-color-1: "#9cc48f"
+      graph-color-2: "#f0b95a"
       accent-color: "#f0a08c"
       app-header-background-color: "#2f4d2d"
       app-header-text-color: "#fff8ef"

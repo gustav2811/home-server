@@ -1,14 +1,13 @@
-// Run with: node --test ops/homeassistant/dashboard/
+// Run with: node --test ops/homeassistant/dashboard/our-home-card.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConfig, describe, duration, greeting, wallColour } from "./our-home-card.js";
+import { checkConfig, describe, duration, greeting, sky, wallColour } from "./our-home-card.js";
 
 const config = {
   living: { entity: "light.a", name: "Floor lamp" }, study: { entity: "light.b", name: "Study lamp" },
   kitchen: { entity: "switch.k", name: "Kitchen LEDs" },
   coffee: { entity: "switch.c", name: "The machine", power: "sensor.w", remind_after_hours: 3 },
   weather: "weather.home", alerts: [{ entity: "binary_sensor.hot", text: "The plug is too hot." }],
-  scenes: [{ name: "Evening", entity: "scene.evening" }, { name: "Gone", entity: "scene.gone" }],
 };
 const now = new Date(2026, 0, 5, 19, 0);
 const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
@@ -16,7 +15,7 @@ function house(changes = {}) {
   const states = {
     "light.a": ["on", { brightness: 153 }], "light.b": ["off", { brightness: null }],
     "switch.k": ["on"], "switch.c": ["on", {}, ago(14)], "sensor.w": ["1200"],
-    "weather.home": ["partlycloudy", { temperature: 18.6 }], "scene.evening": ["unknown"],
+    "weather.home": ["partlycloudy", { temperature: 18.6 }],
     "person.one": ["home", { friendly_name: "Ann Example", user_id: "u1" }],
     "person.two": ["home", { friendly_name: "Ben Example", user_id: "u2" }], ...changes,
   };
@@ -32,7 +31,6 @@ test("an ordinary evening", () => {
   assert.equal(v.notice, "");
   assert.deepEqual([v.rooms.living.level, v.rooms.study.level, v.rooms.kitchen.level], [60, 0, 100]);
   assert.equal(v.coffee.line, "On for 14 min, heating");
-  assert.deepEqual(v.scenes.map((s) => s.name), ["Evening"]);
 });
 test("someone out, and a person with no known place", () => {
   assert.match(see({ "person.two": ["Office", { friendly_name: "Ben E", user_id: "u2" }] }).line, /^Ben is out\./);
@@ -64,4 +62,16 @@ test("helpers", () => {
   assert.equal(wallColour(100), "rgb(255, 205, 112)");
   assert.throws(() => checkConfig({ ...config, study: {} }), /study/);
   assert.equal(checkConfig(config), config);
+});
+test("the sky follows the real weather and sun", () => {
+  const sun = (elevation, rising = false) => ({ state: elevation < 0 ? "below_horizon" : "above_horizon", attributes: { elevation, rising } });
+  const at = (weather, ...s) => sky({ state: weather }, sun(...s), false);
+  assert.deepEqual([at("sunny", 40).time, at("sunny", 3).time, at("sunny", -2).time, at("sunny", -20).time], ["day", "golden", "golden", "night"]);
+  assert.deepEqual([at("sunny", 3, true).rising, at("sunny", 3).rising], [true, false]);
+  const storm = at("lightning-rainy", 40);
+  assert.deepEqual([storm.clouds, storm.rain, storm.bolt, storm.grey, storm.stars], [3, 2, true, true, false]);
+  assert.equal(at("clear-night", -20).stars, true);
+  assert.equal(at("a new word", 40).clouds, 0);
+  // Without a sun or weather the phone's own light or dark mode decides.
+  assert.deepEqual([sky(undefined, undefined, true).time, sky(undefined, undefined, false).time], ["night", "day"]);
 });

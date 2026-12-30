@@ -7,11 +7,17 @@ const DEAD = ["unavailable", "unknown"];
 const REPLY_MS = 8000;
 const ROOMS = ["study", "living", "kitchen"];
 const ROOM_NAMES = { study: "Study", living: "Living", kitchen: "Kitchen" };
+// What each kind of weather is called, and what it puts in the sky.
 const WEATHER = {
-  "clear-night": "clear", cloudy: "cloudy", exceptional: "unusual weather", fog: "foggy",
-  hail: "hail", lightning: "thunder", "lightning-rainy": "thunderstorms",
-  partlycloudy: "partly cloudy", pouring: "pouring", rainy: "raining", snowy: "snowing",
-  "snowy-rainy": "sleet", sunny: "sunny", windy: "windy", "windy-variant": "windy",
+  "clear-night": ["clear"], sunny: ["sunny"], exceptional: ["unusual weather", { clouds: 2 }],
+  partlycloudy: ["partly cloudy", { clouds: 1 }], cloudy: ["cloudy", { clouds: 3 }],
+  fog: ["foggy", { clouds: 1, fog: true }], windy: ["windy", { wind: true }],
+  "windy-variant": ["windy", { clouds: 2, wind: true }],
+  rainy: ["raining", { clouds: 3, rain: 1 }], pouring: ["pouring", { clouds: 3, rain: 2 }],
+  lightning: ["thunder", { clouds: 3, bolt: true }],
+  "lightning-rainy": ["thunderstorms", { clouds: 3, rain: 2, bolt: true }],
+  hail: ["hail", { clouds: 3, snow: true }], snowy: ["snowing", { clouds: 3, snow: true }],
+  "snowy-rainy": ["sleet", { clouds: 3, rain: 1, snow: true }],
 };
 
 export function checkConfig(config) {
@@ -40,6 +46,14 @@ export function duration(ms) {
 
 const firstName = (name) => (name ?? "").trim().split(/\s+/)[0];
 const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** The air around the house. Follows the real sun, not the phone's dark mode. */
+export function sky(weather, sun, darkMode) {
+  const elevation = sun?.attributes?.elevation ?? (sun ? (sun.state === "below_horizon" ? -30 : 30) : darkMode ? -30 : 30);
+  const time = elevation < -4 ? "night" : elevation < 6 ? "golden" : "day";
+  const parts = { clouds: 0, rain: 0, snow: false, bolt: false, wind: false, fog: false, ...WEATHER[weather?.state]?.[1] };
+  return { time, rising: sun?.attributes?.rising ?? true, grey: parts.clouds === 3, stars: time === "night" && parts.clouds < 2, ...parts };
+}
 
 /** Everything the card shows, worked out from Home Assistant's states. */
 export function describe(hass, config, now = new Date()) {
@@ -78,10 +92,12 @@ export function describe(hass, config, now = new Date()) {
     if (names.length) parts.push(`${list(names)} ${names.length > 1 ? "are" : "is"} ${place}.`);
   }
   const weather = states[config.weather];
+  let outside = "";
   if (weather && !DEAD.includes(weather.state)) {
     const degrees = weather.attributes.temperature;
-    const word = WEATHER[weather.state] ?? weather.state;
+    const word = WEATHER[weather.state]?.[0] ?? weather.state;
     const text = degrees == null ? word : `${Math.round(degrees)}° and ${word}`;
+    outside = text;
     parts.push(`${text[0].toUpperCase()}${text.slice(1)}.`);
   }
 
@@ -94,11 +110,10 @@ export function describe(hass, config, now = new Date()) {
   return {
     title: name ? `${greeting(now)}, ${name}` : greeting(now),
     line: parts.join(" "),
+    weather: outside,
     notice: notices.join(" "),
     rooms, coffee,
-    scenes: (config.scenes ?? []).filter((s) => states[s.entity] && states[s.entity].state !== "unavailable"),
-    dark: Boolean(hass.themes?.darkMode),
-    night: states["sun.sun"]?.state === "below_horizon",
+    sky: sky(weather, states["sun.sun"], Boolean(hass.themes?.darkMode)),
   };
 }
 
@@ -108,6 +123,17 @@ export function wallColour(level) {
   const t = level ? 0.68 + level / 312 : 0;
   return `rgb(${dark.map((v, i) => Math.round(v + (lit[i] - v) * t)).join(", ")})`;
 }
+
+// Drops and flakes fall one row (60) and start again, so the loop has no seam.
+const falling = (mark, shift = 0) => {
+  let path = "";
+  for (let y = -320; y < 340; y += 60) {
+    for (let i = 0; i < 13; i++) path += `M${i * 32 + 6 + shift} ${y + ((i * 37 + shift) % 60)}${mark}`;
+  }
+  return path;
+};
+const cloud = (id, x, y, size) => `<g id="${id}" class="fade cloud"><g transform="translate(${x} ${y}) scale(${size})">
+<rect y="18" width="86" height="20" rx="10"/><circle cx="29" cy="19" r="15"/><circle cx="54" cy="15" r="19"/></g></g>`;
 
 const TEMPLATE = `
 <style>
@@ -120,18 +146,38 @@ const TEMPLATE = `
   background: var(--sky); color: var(--ink);
   font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
   line-height: 1.25; -webkit-user-select: none; user-select: none; }
-.card.dark { --ink: #ffeee2; --sky: #3b2233; --hill: #4c6340; }
+.card { --cloud: #fff3e4; --drop: #6f8295; transition: background 1s; }
+.card.golden { --sky: #f7b58d; --orb: #ffdf9b; --cloud: #ffe3cf; }
+.card.day { --orb: #ffd98a; }
+.card.grey { --sky: #d8c4c3; --cloud: #f0e4e0; }
+.card.golden.grey { --sky: #dbb3a6; --cloud: #ecd2c7; }
+.card.wet { --sky: #c4b5bc; --cloud: #a99aa5; --hill: #6f8a58; }
+.card.night { --ink: #ffeee2; --sky: #3b2233; --hill: #4c6340; --cloud: #5f4c60; --drop: #a9b4cc; }
+.card.night.grey { --sky: #423242; }
 button { font: inherit; color: inherit; border: 0; padding: 0; background: none; cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 button:disabled { cursor: default; }
 button:focus-visible, input:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
-header { padding: 16px 22px 0; }
+header { position: relative; z-index: 1; padding: 16px 22px 0; pointer-events: none;
+  text-shadow: 0 0 3px var(--sky), 0 0 3px var(--sky), 0 0 6px var(--sky), 0 0 6px var(--sky); }
 h1 { margin: 0; font-size: 29px; line-height: 1.1; font-weight: 700; }
 p { margin: 6px 0 0; font-size: 16px; line-height: 1.35; }
 #notice { font-weight: 700; }
 p:empty { display: none; }
 .house { position: relative; }
-svg { display: block; width: 100%; height: auto; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+.cloud { fill: var(--cloud); animation: drift 24s ease-in-out infinite alternate; }
+#cloud2 { animation-duration: 31s; animation-direction: alternate-reverse; }
+#rain, #rain2 { opacity: .6; stroke: var(--drop); stroke-width: 2.5; stroke-linecap: round; animation: fall .9s linear infinite; }
+#rain2 { animation-duration: .7s; }
+#snow { stroke: #fff; stroke-width: 6; stroke-linecap: round; animation: fall 5s linear infinite; }
+#wind { stroke: var(--ink); stroke-width: 3; stroke-linecap: round; fill: none; animation: drift 5s ease-in-out infinite alternate; }
+#fog { stroke: #fff3e4; stroke-width: 13; stroke-linecap: round; animation: drift 14s ease-in-out infinite alternate; }
+#bolt { animation: flash 6s linear infinite; }
+#sky { position: absolute; inset: 0 0 auto; width: 100%; height: 23%; }
+@keyframes drift { to { transform: translateX(14px); } }
+@keyframes fall { to { transform: translateY(60px); } }
+@keyframes flash { 0%, 88%, 94% { opacity: 1; } 91%, 97% { opacity: .25; } }
 svg .fade { transition: fill .35s, opacity .35s; }
 .room { position: absolute; border-radius: 4px; text-align: left; display: flex; align-items: flex-start;
   padding: 1.2% 2.4%; font-size: 14px; font-weight: 600; white-space: nowrap; color: #fff3e4; }
@@ -158,17 +204,20 @@ input::-moz-range-thumb { width: 36px; height: 36px; border: 0; border-radius: 5
 #switch { min-width: 112px; height: 48px; border-radius: 24px; background: #f3c3b1; color: #3a1f2b;
   font-size: 16px; font-weight: 700; }
 #switch:disabled { opacity: .5; }
-.scenes { display: flex; flex-wrap: wrap; gap: 8px; }
-.scenes button { flex: 1 1 28%; min-height: 48px; border-radius: 14px; background: #2f4d2d; font-size: 16px;
-  font-weight: 600; padding: 0 8px; }
-.scenes button:active, #switch:active { filter: brightness(1.15); }
-@media (prefers-reduced-motion: reduce) { svg .fade { transition: none; } .room.wait { animation: none; background: #ffffff3d; } }
+#switch:active { filter: brightness(1.15); }
+@media (prefers-reduced-motion: reduce) { .card, svg .fade { transition: none; } svg * { animation: none !important; } .room.wait { animation: none; background: #ffffff3d; } }
 </style>
 <div class="card">
 <header><h1 id="title"></h1><p id="line"></p><p id="notice" role="status"></p></header>
 <div class="house">
 <svg viewBox="0 6 390 394" aria-hidden="true">
-<circle id="orb" cx="58" cy="38" r="22" fill="var(--orb)"/>
+<path id="stars" d="M20 14 h.01 M96 -2 h.01 M118 28 h.01 M258 14 h.01 M344 8 h.01 M372 52 h.01 M16 72 h.01 M340 -62 h.01 M376 -30 h.01 M270 -74 h.01" stroke="#fff3e4" stroke-width="3.5" stroke-linecap="round"/>
+<circle id="orb" class="fade" r="22" fill="var(--orb)"/>
+${cloud("cloud3", 316, -66, 0.8)}${cloud("cloud1", 2, 38, 0.9)}${cloud("cloud2", 312, 26, 0.86)}
+<path id="fog" d="M10 -8 H120 M250 4 H380 M-6 62 H70 M330 74 H400 M-10 250 H30 M360 290 H400" opacity=".6"/>
+<path id="wind" d="M8 40 H60 a9 9 0 1 0 -9 -9 M2 56 H44 M330 30 H372 a8 8 0 1 0 -8 -8 M336 46 H386" opacity=".55"/>
+<path id="bolt" d="M368 46 L352 74 H364 L358 98 L384 66 H370 L379 46Z" fill="#ffcd70"/>
+<path id="rain" d="${falling("l-3 13")}"/><path id="rain2" d="${falling("l-4 16", 15)}"/><path id="snow" d="${falling("h.01", 8)}"/>
 <path d="M0 352 C60 318 90 340 130 336 L390 330 L390 400 L0 400Z" fill="var(--hill)"/>
 <rect x="292" y="20" width="28" height="60" fill="#8f3f3c"/>
 <path d="M8 100 L195 12 L382 100Z" fill="#4f7a4a"/><path d="M195 12 L382 100 L195 100Z" fill="#42683e"/>
@@ -204,6 +253,7 @@ input::-moz-range-thumb { width: 36px; height: 36px; border: 0; border-radius: 5
 <rect x="0" y="386" width="390" height="14" fill="#42683e"/>
 </svg>
 <div class="room" style="left:55.4%;top:26.4%;width:35.9%">Bedroom</div>
+<button id="sky"></button>
 <button id="study" class="room" style="left:8.7%;top:26.4%;width:44.1%;height:31.5%"></button>
 <button id="living" class="room" style="left:8.7%;top:60.4%;width:30.3%;height:33.5%"></button>
 <button id="coffee" class="room" style="left:39%;top:60.4%;width:20.5%;height:33.5%"></button>
@@ -212,7 +262,6 @@ input::-moz-range-thumb { width: 36px; height: 36px; border: 0; border-radius: 5
 <div class="panel">
 <div class="dimmers"></div>
 <div class="row"><div><b id="coffee-name"></b><span id="coffee-line"></span></div><button id="switch"></button></div>
-<div class="scenes"></div>
 </div>
 </div>`;
 
@@ -257,10 +306,9 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     root.innerHTML = TEMPLATE;
     this._el = Object.fromEntries([...root.querySelectorAll("[id]")].map((n) => [n.id, n]));
     this._card = root.querySelector(".card");
-    this._scenes = root.querySelector(".scenes");
     this._dimmers = {};
-    this._sceneKey = null;
     for (const room of ROOMS) this._el[room].addEventListener("click", () => this._toggle(this._config[room]));
+    this._el.sky.addEventListener("click", () => this._fire(this, "hass-more-info", { entityId: this._config.weather }));
     for (const id of ["coffee", "switch"]) this._el[id].addEventListener("click", () => this._toggle(this._config.coffee));
     for (const room of ["living", "study"]) {
       if (this._config[room].entity.startsWith("light.")) this._addDimmer(room, root.querySelector(".dimmers"));
@@ -345,18 +393,10 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     this._update();
   }
 
-  _runScene(scene) {
-    this._fire(window, "haptic", "light");
-    const domain = scene.entity.split(".")[0];
-    this._hass.callService(domain, "turn_on", {}, { entity_id: scene.entity })
-      .catch(() => this._say(`${scene.name} did not run. Try again.`));
-  }
-
   _update() {
     const el = this._el, view = describe(this._hass, this._config);
     const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
-    this._card.classList.toggle("dark", view.dark);
-    el.orb.setAttribute("fill", view.night || view.dark ? "#fff3e4" : "#ffd98a");
+    this._sky(view);
     text(el.title, view.title);
     text(el.line, view.line);
     text(el.notice, this._problem || view.notice);
@@ -388,18 +428,23 @@ class OurHomeCard extends (globalThis.HTMLElement ?? class {}) {
     text(el["coffee-line"], coffee.line);
     text(el.switch, coffee.on ? "Turn off" : "Turn on");
     el.switch.disabled = coffee.dead || this._pending.has(coffee.entity);
+  }
 
-    const key = JSON.stringify(view.scenes);
-    if (key !== this._sceneKey) {
-      this._sceneKey = key;
-      this._scenes.replaceChildren(...view.scenes.map((scene) => {
-        const button = document.createElement("button");
-        button.textContent = scene.name;
-        button.addEventListener("click", () => this._runScene(scene));
-        return button;
-      }));
-      this._scenes.hidden = !view.scenes.length;
-    }
+  _sky({ sky, weather }) {
+    const el = this._el, show = (id, on) => { el[id].style.display = on ? "" : "none"; };
+    this._card.className = ["card", sky.time, sky.grey && "grey", (sky.rain || sky.bolt) && "wet"].filter(Boolean).join(" ");
+    // Low sun sets behind the roof: left in the morning, right in the evening.
+    const low = sky.time === "golden";
+    el.orb.setAttribute("cx", low && !sky.rising ? 350 : 58);
+    el.orb.setAttribute("cy", low ? 66 : 38);
+    show("orb", !sky.grey);
+    for (const n of [1, 2, 3]) show(`cloud${n}`, sky.clouds >= n);
+    show("stars", sky.stars);
+    show("rain", sky.rain > 0);
+    show("rain2", sky.rain > 1);
+    for (const id of ["snow", "bolt", "wind", "fog"]) show(id, sky[id]);
+    el.sky.hidden = !weather;
+    el.sky.setAttribute("aria-label", `Weather: ${weather}. Show the forecast`);
   }
 
   _button(node, item, lit) {
