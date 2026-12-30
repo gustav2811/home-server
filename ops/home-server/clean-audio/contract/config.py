@@ -39,6 +39,10 @@ DEFAULTS: dict[str, Any] = {
     },
     "check": {"max_rounds": 2},
     "files": {"hold_hours": 24, "min_free_gb": 20, "drive_device": None, "drive_uuid": None},
+    "downloads": {                   # qBittorrent; url None means it isn't used
+        "url": None, "username": None, "password_file": None,
+        "path_map": {},              # qBittorrent's path prefix -> path on this machine
+    },
     "jellyfin": {
         "url": "http://127.0.0.1:8096",
         "api_key_file": "/etc/clean-audio/jellyfin-api-key",

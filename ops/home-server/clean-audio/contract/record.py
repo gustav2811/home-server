@@ -165,6 +165,7 @@ class TitleRecord:
     failures: int = 0               # the owner gets a card after the second
     error: str | None = None
     previous_title: str | None = None  # the old path when an AVI became an MKV
+    history_pending: bool = False   # watch history not yet copied from previous_title
     updated: str | None = None      # ISO 8601, UTC
     schema: int = SCHEMA
 
@@ -288,6 +289,13 @@ class Store:
 
     def load_transcript(self, title: str) -> Transcript | None:
         return self._load("transcripts", Transcript, title)
+
+    def save_heard(self, transcript: Transcript) -> None:
+        """What is still audible on the clean track; the weekly reviewer reads whole titles from it."""
+        write_json(self._path("heard", transcript.title), to_dict(transcript))
+
+    def load_heard(self, title: str) -> Transcript | None:
+        return self._load("heard", Transcript, title)
 
     def _load(self, folder: str, cls: type, title: str) -> Any:
         try:

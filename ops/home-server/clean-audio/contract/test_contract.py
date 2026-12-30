@@ -156,5 +156,35 @@ class Glue(Tmp):
             self.assertEqual((rec.status, rec.failures), ("failed", n))
 
 
+class Conversions(Tmp):
+    """An AVI that became an MKV, where the job died before the watch history was copied."""
+
+    def test_history_is_copied_once_and_retried(self):
+        cfg = config.load_config(library_root=str(self.tmp))
+        store, calls = Store(self.tmp / "state"), []
+        (self.tmp / "a.mkv").write_bytes(b"new")
+        mark = Fingerprint.of(self.tmp / "a.mkv")
+        store.save(TitleRecord("a.avi", "film", PROCESSING, "v", Fingerprint(1, "x")))
+        store.save(TitleRecord("a.mkv", "film", READY, "v", Fingerprint(1, "x"), mark, ["mis"],
+                               previous_title="a.avi", history_pending=True))
+
+        class Jellyfin:
+            down = True
+
+            def copy_history(self, old, new, dry_run=True):
+                if self.down:
+                    raise OSError("down")
+                calls.append((old, new, dry_run))
+
+        jellyfin = Jellyfin()
+        self.assertEqual(len(job.finish_conversions(cfg, store, jellyfin)), 1)
+        self.assertIsNotNone(store.load("a.avi"))
+        jellyfin.down = False
+        for _ in range(2):
+            self.assertEqual(job.finish_conversions(cfg, store, jellyfin), [])
+        self.assertEqual(calls, [("a.avi", "a.mkv", False)])
+        self.assertIsNone(store.load("a.avi"))
+
+
 if __name__ == "__main__":
     unittest.main()

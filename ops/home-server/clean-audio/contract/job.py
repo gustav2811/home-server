@@ -20,6 +20,25 @@ def _stamp(record: TitleRecord) -> TitleRecord:
     return record
 
 
+def finish_conversions(config: dict, store: Store, releaser: Releaser) -> list[str]:
+    """Copy watch history to titles that got a new file name (AVI to MKV) and drop the old records. Run it after
+    recover() too: a crash can come between the swap and this. A failure is left for the next run, because the
+    new file is already in place and safe."""
+    problems = []
+    for record in list(store.all()):
+        if not record.history_pending or not record.output.matches(Path(config["library_root"]) / record.title):
+            continue
+        try:
+            releaser.copy_history(record.previous_title, record.title, dry_run=False)
+        except Exception as exc:
+            problems.append(f"{record.title}: watch history not copied yet: {exc}")
+            continue
+        record.history_pending = False
+        store.save(record)
+        store.delete(record.previous_title)
+    return problems
+
+
 def run_title(title: str, kind: str, config: dict, store: Store, pipeline: Pipeline, replacer: Replacer,
               releaser: Releaser | None = None, level: str = "launch", dry_run: bool = True) -> TitleRecord:
     """Returns the title's record. A dry run does the listening and writes no record, transcript or library file."""
@@ -51,20 +70,20 @@ def run_title(title: str, kind: str, config: dict, store: Store, pipeline: Pipel
                 """Saved just before the rename. Until the new file is there it matches nothing: hidden."""
                 record.title = str(path.relative_to(root))
                 record.previous_title = title if record.title != title else None
+                record.history_pending = record.previous_title is not None
                 record.output, record.clean_codes, record.status = output, [code], READY
                 store.save(_stamp(record))
-                if record.previous_title:
-                    moved = copy.deepcopy(result.transcript)
-                    moved.title = record.title
-                    store.save_transcript(moved)
+                for save, made in ((store.save_transcript, result.transcript), (store.save_heard, result.heard)):
+                    if made is not None:
+                        made = copy.deepcopy(made)
+                        made.title = record.title
+                        save(made)
 
             replaced = replacer.replace(source, additions, record.source, ready, dry_run=dry_run)
             if replaced.differences:
                 raise RuntimeError("; ".join(replaced.differences))
-            if not dry_run and record.previous_title:
-                if releaser is not None:
-                    releaser.copy_history(title, record.title, dry_run=False)
-                store.delete(title)
+            if not dry_run and releaser is not None:
+                finish_conversions(config, store, releaser)
         elif not dry_run:
             if record.status == NOTHING:
                 record.output = record.source
