@@ -1,6 +1,7 @@
 """Command line. Everything that changes Jellyfin or a record is a dry run unless --apply is given.
 
   python3 -m jellyfin --config FILE reconcile [--wait SECONDS] [--apply]
+  python3 -m jellyfin --config FILE hide [--minutes N] [--apply]
   python3 -m jellyfin --config FILE viewers
   python3 -m jellyfin --config FILE set USER LEVEL [--apply]
   python3 -m jellyfin --config FILE remove USER [--apply]
@@ -37,6 +38,9 @@ def main(argv: list[str] | None = None) -> int:
 
     command("reconcile", "Make every tag and viewer setting match the files.").add_argument(
         "--wait", type=float, default=0, metavar="SECONDS", help="first wait up to this long for Jellyfin to come up")
+    command("hide", "Run this just before stopping Jellyfin: hides everything from the viewers. The first good "
+            "reconcile after --minutes shows it again.").add_argument(
+        "--minutes", type=float, default=5, help="how long the passes of the timer leave it closed (default 5)")
     command("viewers", "Who has clean audio on.", changes=False)
     command("set", "Switch clean audio on for someone, or change their level.", "user", "level")
     command("remove", "Switch it off and put their old settings back.", "user")
@@ -47,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         .add_argument("--minutes", type=float, default=30)
     args = parser.parse_args(argv)
     dry_run = not getattr(args, "apply", False)
+    problems: list[str] = []
     try:
         config = load_config(args.config)
         releaser = Releaser(config)
@@ -71,15 +76,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "reconcile":
             releaser.jf.await_up(args.wait)
             lines = releaser.reconcile(dry_run)
-        elif args.command == "set":
-            lines = releaser.viewers.set(args.user, args.level, dry_run)
-        elif args.command == "remove":
-            lines = releaser.viewers.remove(args.user, dry_run)
+            problems = releaser.last_problems
+        elif args.command in ("hide", "set", "remove"):
+            with releaser.alone():
+                if args.command == "hide":
+                    lines, problems = releaser.viewers.hide(args.minutes, dry_run)
+                elif args.command == "set":
+                    lines = releaser.viewers.set(args.user, args.level, dry_run)
+                else:
+                    lines = releaser.viewers.remove(args.user, dry_run)
         elif args.command == "release":
             releaser.release(args.title, dry_run)
             lines = [f"{args.title}: released as it is; it shows after the next reconcile"]
         else:
-            lines = releaser.history.copy(args.old, args.new, dry_run)
+            with releaser.alone():
+                lines = releaser.history.copy(args.old, args.new, dry_run)
     except (JellyfinError, ContractError, OSError, ValueError) as exc:
         print(f"failed: {exc}", file=sys.stderr)
         return 1
@@ -87,7 +98,6 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if dry_run:
         print("Dry run. Nothing was changed; add --apply to do it.")
-    problems = releaser.last_problems if args.command == "reconcile" else []
     for line in problems:
         print(f"problem: {line}", file=sys.stderr)
     return 1 if problems else 0

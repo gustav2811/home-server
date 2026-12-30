@@ -77,6 +77,28 @@ class Outage(unittest.TestCase):
         self.assertEqual([x for x in sightings if episode(3) in x], [])
         self.assertEqual(list((s.tmp / "state/imports").glob("*.json")), [])
 
+    def test_a_planned_stop(self) -> None:
+        """With `hide` before the stop, the upgrades are never on show, not even before the first pass."""
+        s = self.server
+        done, problems = s.releaser().viewers.hide(5, dry_run=False)
+        self.assertTrue(done and not problems)
+        s.reconcile()                                  # the timer's pass, just before the stop
+        self.assertEqual(s.seen(s.by_path()[FILM]), set())
+        s.container.stop()
+        for title in (FILM, episode(2), episode(3)):
+            video(s.library / title, None)
+        with s.watched() as sightings:
+            s.restart()
+            time.sleep(5)                              # the first pass is late
+            self.assertGreater(s.rounds, 0)
+            s.releaser().viewers.hide(0, dry_run=False)     # the five minutes are over
+            s.scan()
+            s.reconcile()
+            for title in (FILM, episode(2), episode(3)):
+                self.assert_hidden(title)
+            self.assertIn("all items", s.seen(s.by_path()[episode(1)]))
+        self.assertEqual(sightings, [])
+
     def test_jellyfin_hangs_during_an_import(self) -> None:
         s = self.server
         docker("pause", s.container.name)

@@ -13,7 +13,7 @@ Jellyfin copies a tag that is added to or removed from a series onto each of its
 their Tags field is locked. It also makes both tags survive "Replace all metadata".
 
 Every pass hides first and shows last, and checks again after showing. If something can't be hidden while
-Jellyfin does answer, the ready tag itself is blocked for every viewer until a pass succeeds.
+Jellyfin does answer, or a pass stops half-way, the ready tag itself is blocked for every viewer until a pass succeeds.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterator
 from contract.record import HELD, READY, RELEASED, Fingerprint, TitleRecord, write_json
 
 from .api import Jellyfin, JellyfinError, key
-from .history import History
+from .history import History, parse_time
 from .library import PathMap, Readiness, videos
 from .viewers import Viewers
 
@@ -74,12 +74,17 @@ class Releaser:
         return False
 
     def copy_history(self, old_title: str, new_title: str, dry_run: bool = True) -> None:
-        """Never raises for Jellyfin's sake: what can't be copied now is kept and retried by each pass."""
-        self.history.copy(old_title, new_title, dry_run)
+        """Raises while some of it still has to be copied. It's kept meanwhile and retried by each pass, so asking
+        again is safe, and stops raising once everything is copied or (after 14 days) given up."""
+        with self.alone():
+            lines = self.history.copy(old_title, new_title, dry_run)
+            if not dry_run and self.history.waiting(new_title):
+                raise JellyfinError("; ".join(lines) or f"history of {new_title}: waiting for Jellyfin's new item")
 
     def reconcile(self, dry_run: bool = True) -> list[str]:
         """What was (or would be) changed. Problems are in `last_problems`, and in the heartbeat file."""
-        with self._alone():
+        with self.alone():
+            self.ready.codes = sorted(self.viewers.codes())  # someone's level may have changed while we waited
             return _Pass(self, dry_run).run()
 
     # ---------- for the owner ----------
@@ -107,7 +112,8 @@ class Releaser:
         return record
 
     @contextmanager
-    def _alone(self) -> Iterator[None]:
+    def alone(self) -> Iterator[None]:
+        """One at a time: a pass under way must not undo what a command just did."""
         folder = self.state / "jellyfin"
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "lock", "w") as fh:
@@ -130,21 +136,31 @@ class _Pass:
         try:
             self._import_folders()                 # what an import is about to replace: before anything slow
             self._everything()
-        except (JellyfinError, OSError, ValueError, KeyError, TypeError) as exc:
+        except Exception as exc:                   # whatever it was: we don't know what is still on show
             self.problems.append(f"stopped: {type(exc).__name__}: {exc}")
-            self.unhidden += not isinstance(exc, JellyfinError) or exc.status is not None
+            self.unhidden += 1
         if self.unhidden and not self.dry_run:
             try:
-                self.r.viewers.hide_everything()
-                self.problems.append("something couldn't be hidden, so everything is hidden from these viewers")
-            except JellyfinError as exc:
-                self.problems.append(f"couldn't hide everything: {exc}")
-        self.r.ready.save()
+                problems = self.r.viewers.hide_everything()[1]
+                self.problems += problems or ["something couldn't be hidden, so everything is hidden from these viewers"]
+            except Exception as exc:
+                self.problems.append(f"couldn't hide everything: {type(exc).__name__}: {exc}")
+        with self._housekeeping("the cache"):
+            self.r.ready.save()
         self._heartbeat()
         return list(dict.fromkeys(self.changes))
 
+    @contextmanager
+    def _housekeeping(self, what: str) -> Iterator[None]:
+        """Work that doesn't decide what is on show. When it fails, that's reported and nothing is hidden for it."""
+        try:
+            yield
+        except Exception as exc:
+            self.problems.append(f"{what}: {type(exc).__name__}: {exc}")
+
     def _heartbeat(self) -> None:
         """Monitoring alerts when `last_ok` is old: the pass stopped running, or keeps failing."""
+        self.problems = list(dict.fromkeys(self.problems))
         self.r.last_problems = self.problems
         if self.dry_run:
             return
@@ -159,13 +175,15 @@ class _Pass:
     # ---------- imports under way ----------
 
     def _markers(self) -> dict[Path, dict]:
-        """Written by the import script. An unreadable one still counts, for no particular folder."""
+        """Written by the import script. An unreadable one could be about any series."""
         out = {}
         try:
             names = sorted(self.r.imports.glob("*.json"))
         except OSError:
             names = []
         for path in names:
+            folder = destination = None
+            unreadable = False
             try:
                 age = time.time() - path.stat().st_mtime
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -173,30 +191,34 @@ class _Pass:
                 destination = self.r.paths.title(str(data["destination"]))
             except FileNotFoundError:
                 continue
-            except (OSError, ValueError, KeyError, TypeError):
-                age, folder, destination = time.time() - path.stat().st_mtime, None, None
-            out[path] = {"folder": folder, "destination": destination,
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                unreadable = True
+                self.problems.append(f"unreadable import marker {path}: {exc}")
+            out[path] = {"folder": folder, "destination": destination, "unreadable": unreadable,
                          "stale": not -120 < age < self.r._stale_after}
         return out
 
     def _import_folders(self) -> None:
         """The script does this itself, unless Jellyfin was down. Then this is the first thing that happens."""
-        markers = [m for m in self._markers().values() if m["folder"]]
+        markers = [m for m in self._markers().values() if m["folder"] or m["unreadable"] and not m["stale"]]
         if not markers:
             return
+        any_series = any(m["unreadable"] for m in markers)
+        markers = [m for m in markers if m["folder"]]
         for row in self.jf.items(IncludeItemTypes="Series,Season,Movie,Episode", Fields=FIELDS, Tags=self.ready_tag):
             titles = [t for t in self._titles(row) if t]
             if row["Type"] == "Episode":
                 hit = any(m["destination"] in titles for m in markers) and not self._ready(row)
             else:
                 hit = any(t == m["folder"] or t.startswith(m["folder"] + "/") for t in titles for m in markers) \
-                    and not (row["Type"] == "Movie" and self._ready(row))
+                    and not (row["Type"] == "Movie" and self._ready(row)) or any_series and row["Type"] == "Series"
             if hit:
                 self._hide(row, "its import is under way")
 
     # ---------- the pass ----------
 
     def _everything(self) -> None:
+        scanned = self._last_scan()                # before the list, so that a scan ending now can't be missed
         rows = {key(r["Id"]): r for r in self.jf.items(IncludeItemTypes="Movie,Series,Season,Episode,BoxSet",
                                                        Fields=FIELDS)}
         kinds = defaultdict(list)
@@ -211,7 +233,7 @@ class _Pass:
 
         markers = self._markers()
         self.known = {t for row in rows.values() for p in _paths(row) if (t := self.r.paths.title(p))}
-        unscanned = self._unscanned()
+        unscanned = self._unscanned(scanned)
 
         # 1. Hide, before anything is shown.
         show: list[dict] = []
@@ -237,11 +259,9 @@ class _Pass:
         good_series = []
         for row in kinds["Series"]:
             sid, title = key(row["Id"]), self.r.paths.title(row.get("Path"))
-            mine = [m for m in markers.values() if not m["stale"] and m["folder"] == title
-                    and not self._landed(m)]
             why = (blocked_series.get(sid) or blocked_series.get("")
                    or (title is None and "its folder isn't in path_map")
-                   or (mine and "its import is under way")
+                   or (any(self._holds(m, title) for m in markers.values()) and "its import is under way")
                    or (any(u.startswith(f"{title}/") for u in unscanned) and "it has a file Jellyfin hasn't scanned")
                    or (not any(self._ready(e) for e in episodes[sid]) and "it has no ready episode"))
             if why:
@@ -264,7 +284,10 @@ class _Pass:
             done, problems = self.r.viewers.reapply(self.dry_run)
             self.changes += done
             self.problems += problems
-        self.changes += self.r.history.pending(self.dry_run)
+        with self._housekeeping("watch history"):
+            done, problems = self.r.history.pending(self.dry_run)
+            self.changes += done
+            self.problems += problems
         self._clear_markers(markers)
 
     def _titles(self, row: dict) -> list[str | None]:
@@ -275,26 +298,61 @@ class _Pass:
         titles = self._titles(row)
         return (row.get("PartCount") or 1) == 1 and all(t is not None and self.r.ready(t) for t in titles)
 
-    def _unscanned(self) -> set[str]:
-        """Files on disk that Jellyfin has no item for, such as one copied in by hand a moment ago. Their folder
-        stays hidden until Jellyfin has scanned them and they carry a tag of their own. Jellyfin never
-        lists some files (samples and extras), so after the import timeout they no longer count."""
+    def _scan_task(self) -> dict:
+        return next((t for t in self.jf.get("ScheduledTasks") if t.get("Key") == "RefreshLibrary"), {})
+
+    def _last_scan(self) -> float:
+        """When Jellyfin's last completed scan of the whole library began; 0 if we can't tell."""
+        last = self._scan_task().get("LastExecutionResult") or {}
+        began = parse_time(last.get("StartTimeUtc")) if last.get("Status") == "Completed" else None
+        return began.timestamp() if began else 0
+
+    def _unscanned(self, scanned: float) -> set[str]:
+        """Unready files on disk that Jellyfin has no item for, such as one copied in by hand a moment ago. Their
+        folder stays hidden until Jellyfin has scanned them and they carry a tag of their own, however long that takes.
+        Jellyfin never lists some files (samples and extras): those are the ones that a complete scan, begun after we
+        first saw them, has passed over."""
         found = {t for t in videos(self.r.root, self.r.paths.folders) if t not in self.known}
         path = self.r.state / "jellyfin" / "unscanned.json"
         try:
             before = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            before = {}
-        seen = {t: min(before.get(t, self.started), self.started) for t in found}
-        if not self.dry_run and seen != before:
-            write_json(path, seen)
-            if new := sorted(found - before.keys()):
-                self.jf.call("POST", "Library/Media/Updated", body={
-                    "Updates": [{"Path": self.r.paths.path(t), "UpdateType": "Created"} for t in new]})
-        waiting = {t for t, since in seen.items() if self.started - since < self.r._stale_after}
-        for title in sorted(found - waiting):
+            since = {str(t): float(when) for t, when in before["since"].items()}
+            told, full = float(before["told"]), float(before["full"])
+            scanned = max(scanned, float(before["scanned"]))   # a later scan that was cut short changes nothing
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            since, told, full = {}, 0.0, 0.0
+        seen = {t: min(since.get(t, self.started), self.started) for t in found}
+        passed_over = {t for t, when in seen.items() if when < scanned}
+        waiting = found - passed_over
+        for title in sorted(passed_over):
             self.changes.append(f"note: Jellyfin doesn't list {title}; if it's an extra, viewers don't see it")
-        return waiting
+        if not self.dry_run:
+            with self._housekeeping("asking Jellyfin to scan"):
+                if waiting:
+                    told, full = self._ask_to_scan(waiting, waiting - since.keys(), seen, told, full)
+            with self._housekeeping("the list of unscanned files"):
+                now = {"since": seen, "told": told, "full": full, "scanned": scanned}
+                if found or since:
+                    write_json(path, now)
+        return {t for t in waiting if not self.r.ready(t)}
+
+    def _ask_to_scan(self, waiting: set[str], new: set[str], seen: dict, told: float, full: float) -> tuple[float, float]:
+        """Ask again while a file is waiting, because the first time can get lost. But not on every pass: each time
+        restarts Jellyfin's own delay (60 s by default), so asking every minute could put the scan off for ever.
+        After the import timeout, ask for a scan of the whole library: that settles it for any file."""
+        delay = float(self.jf.get("System/Configuration").get("LibraryMonitorDelay") or 60)
+        if new or self.started - told >= 2 * delay:
+            self.jf.call("POST", "Library/Media/Updated", body={
+                "Updates": [{"Path": self.r.paths.path(t), "UpdateType": "Created"} for t in sorted(waiting)]})
+            told = self.started
+        limit = self.r._stale_after
+        if self.started - min(seen[t] for t in waiting) >= limit and self.started - full >= limit \
+                and self._scan_task().get("State") == "Idle":
+            self.jf.call("POST", "Library/Refresh")
+            self.changes.append("asked Jellyfin to scan the whole library: it still doesn't list "
+                                + ", ".join(sorted(waiting)[:5]))
+            full = self.started
+        return told, full
 
     def _stray_tags(self, rows: dict[str, dict]) -> None:
         """The ready tag on a library or a plain folder would show everything below it. Libraries outside
@@ -389,8 +447,11 @@ class _Pass:
             self._hide(row, "something arrived meanwhile")
 
     def _busy(self, title: str | None) -> bool:
-        return any(m["folder"] == title and not m["stale"] and not self._landed(m)
-                   for m in self._markers().values())
+        return any(self._holds(m, title) for m in self._markers().values())
+
+    def _holds(self, marker: dict, title: str | None) -> bool:
+        """This import keeps this series hidden."""
+        return not marker["stale"] and (marker["unreadable"] or marker["folder"] == title and not self._landed(marker))
 
     def _new_episode(self, series: dict) -> bool:
         rows = self.jf.items(ParentId=series["Id"], IncludeItemTypes="Episode", Fields="Path,Tags")
@@ -409,7 +470,8 @@ class _Pass:
                 name = marker["destination"] or path.name
                 self.changes.append(f"import of {name}: " + ("finished" if landed else "gave up waiting for it"))
                 if not self.dry_run:
-                    path.unlink(missing_ok=True)
+                    with self._housekeeping("an old import marker"):
+                        path.unlink(missing_ok=True)
 
     # ---------- the warning line ----------
 

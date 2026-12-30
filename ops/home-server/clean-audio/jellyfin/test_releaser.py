@@ -4,10 +4,12 @@ import os
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from contract.config import load_config
+from contract.job import finish_conversions
 from contract.record import HELD, NOTHING, READY, RELEASED, Fingerprint, Store, TitleRecord, WordRecord
 
 from . import library
@@ -39,6 +41,12 @@ class FakeJellyfin(Jellyfin):
         self.fail: list[tuple] = []        # (method, part of the path, status)
         self.log: list[tuple] = []
         self.before_edit = lambda item_id: None
+        self.scan: dict = {"Key": "RefreshLibrary", "State": "Idle"}
+
+    def scanned(self, began: float | None = None, status: str = "Completed") -> None:
+        """A scan of the whole library that began now (or then) has ended."""
+        when = datetime.fromtimestamp(began or time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f0Z")
+        self.scan["LastExecutionResult"] = {"StartTimeUtc": when, "Status": status}
 
     @staticmethod
     def _person(name: str) -> dict:
@@ -100,8 +108,12 @@ class FakeJellyfin(Jellyfin):
             return None
         if path == "Library/MediaFolders":
             return {"Items": []}
-        if path == "Library/Media/Updated":
+        if path in ("Library/Media/Updated", "Library/Refresh"):
             return None
+        if path == "ScheduledTasks":
+            return [{"Key": "Other"}, self.scan]
+        if path == "System/Configuration":
+            return {"LibraryMonitorDelay": 60}
         if path == "Sessions":
             return self.sessions
         if first == "UserItems":
@@ -111,12 +123,15 @@ class FakeJellyfin(Jellyfin):
             return self.data.get(where, {"PlayCount": 0, "Played": False, "PlaybackPositionTicks": 0, "IsFavorite": False})
         raise AssertionError((method, path))
 
-    def shows(self, item_id: str) -> bool:
+    def asked(self, path: str) -> int:
+        return sum(p == path for _, p, _ in self.log)
+
+    def shows(self, item_id: str, person: str = "a") -> bool:
         """What the real server's tag rules make of it."""
         row = self.rows[item_id]
         tags = set(row["Tags"]) | set(self.rows.get(row.get("SeriesId") or "", {}).get("Tags", []))
-        policy = self.people["a" * 32]["Policy"]
-        return bool(tags & set(policy["AllowedTags"])) and not tags & set(policy["BlockedTags"])
+        policy = self.people[person * 32]["Policy"]
+        return (not policy["AllowedTags"] or bool(tags & set(policy["AllowedTags"]))) and not tags & set(policy["BlockedTags"])
 
 
 class Case(unittest.TestCase):
@@ -156,6 +171,9 @@ class Case(unittest.TestCase):
         self.changes = releaser.reconcile(dry_run=False)
         self.assertEqual(not releaser.last_problems, ok, releaser.last_problems)
         return releaser
+
+    def releaser_problems(self) -> list[str]:
+        return json.loads((self.tmp / "state/jellyfin/heartbeat.json").read_text())["problems"]
 
     def series(self, ready: tuple = (1, 2), unready: tuple = ()) -> str:
         self.show = self.jf.add("Series", SHOW)
@@ -316,20 +334,52 @@ class ReconcileTest(Case):
         asked = [b for m, p, b in self.jf.log if p == "Library/Media/Updated"]
         self.assertEqual(asked, [{"Updates": [{"Path": f"/media/{episode(3)}", "UpdateType": "Created"}]}])
         self.reconcile()
-        self.assertEqual(len([1 for _, p, _ in self.jf.log if p == "Library/Media/Updated"]), 1)  # asked once
+        self.assertEqual(self.jf.asked("Library/Media/Updated"), 1)     # not on every pass: that restarts its delay
         self.ep[3] = self.jf.add("Episode", episode(3), series=self.show)
         self.reconcile()
         self.assertEqual(self.jf.rows[self.show]["Tags"], [R])
         self.assertFalse(self.jf.shows(self.ep[3]))
 
-    def test_a_file_jellyfin_never_scans_stops_counting(self) -> None:
+    def later(self, minutes: float):
+        return mock.patch("jellyfin.releaser.time.time", return_value=time.time() + minutes * 60)
+
+    def test_a_lost_notification(self) -> None:
+        """The series stays hidden for as long as it takes, and Jellyfin is asked again."""
+        self.series()
+        self.write(episode(3), None)
+        for minutes, updates, scans in ((0, 1, 0), (1, 1, 0), (2, 2, 0), (3, 2, 0), (4.1, 3, 0), (31, 4, 1), (32, 4, 1),
+                                        (600, 5, 2)):
+            with self.subTest(minutes), self.later(minutes):
+                self.reconcile()
+                self.assertEqual(self.jf.rows[self.show]["Tags"], [])
+                self.assertEqual((self.jf.asked("Library/Media/Updated"), self.jf.asked("Library/Refresh")), (updates, scans))
+        self.ep[3] = self.jf.add("Episode", episode(3), series=self.show)   # a scan at last
+        self.assertFalse(self.jf.shows(self.ep[3]))
+        with self.later(601):
+            self.reconcile()
+        self.assertEqual((self.jf.rows[self.show]["Tags"], self.jf.shows(self.ep[3])), ([R], False))
+
+    def test_a_file_jellyfin_never_lists(self) -> None:
+        """A sample or an extra counts until a complete scan, begun after we first saw it, has passed over it."""
         self.series()
         self.write(f"{SHOW}/Season 01/sample.mkv", None)
+        self.jf.scanned(time.time() - 60)
+        self.reconcile()
+        self.jf.scanned(status="Cancelled")
         self.reconcile()
         self.assertEqual(self.jf.rows[self.show]["Tags"], [])
-        with mock.patch("jellyfin.releaser.time.time", return_value=time.time() + 31 * 60):
-            self.reconcile()
+        self.jf.scanned()
+        self.reconcile()
         self.assertEqual(self.jf.rows[self.show]["Tags"], [R])
+        self.jf.scanned(status="Aborted")                   # doesn't undo that
+        self.reconcile()
+        self.assertEqual(self.jf.rows[self.show]["Tags"], [R])
+
+    def test_an_unscanned_file_that_is_ready_holds_nothing_back(self) -> None:
+        self.series()
+        self.write(episode(3))
+        self.reconcile()
+        self.assertEqual((self.jf.rows[self.show]["Tags"], self.jf.asked("Library/Media/Updated")), ([R], 1))
 
     def test_second_version_of_a_film(self) -> None:
         self.write(FILM)
@@ -407,9 +457,22 @@ class ReconcileTest(Case):
         os.utime(bad, (time.time() - 31 * 60,) * 2)
         fresh_bad = self.marker(SHOW, episode(5))
         fresh_bad.write_text('["x"]')
-        self.reconcile()
+        self.reconcile(ok=False)
         self.assertEqual([p.exists() for p in (stale, future, bad, fresh_bad)], [False, False, False, True])
+        self.assertEqual(self.jf.rows[self.show]["Tags"], [])       # it could be about any series
+        self.assertTrue(self.jf.shows(self.ep[1]))
+        os.utime(fresh_bad, (time.time() - 31 * 60,) * 2)
+        self.reconcile(ok=False)
+        self.assertFalse(fresh_bad.exists())
         self.assertEqual(self.jf.rows[self.show]["Tags"], [R])
+
+    def test_an_unreadable_marker_hides_a_series_that_is_on_show(self) -> None:
+        self.series()
+        self.reconcile()
+        self.marker(SHOW, episode(3)).write_text("{")
+        self.reconcile(ok=False)
+        self.assertEqual((self.jf.rows[self.show]["Tags"], self.jf.shows(self.ep[1])), ([], True))
+        self.assertEqual(len(self.releaser_problems()), 1)
 
     def test_an_import_that_starts_while_the_series_gets_its_tag(self) -> None:
         self.series()
@@ -431,6 +494,115 @@ class ReconcileTest(Case):
         self.reconcile()
         self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [True, False])
         self.assertEqual(self.jf.people["a" * 32]["Policy"]["BlockedTags"], ["spiders", B])
+
+    def test_hiding_everything_also_closes_an_open_account(self) -> None:
+        """An empty AllowedTags shows everything that isn't blocked, so blocking the ready tag alone isn't enough."""
+        self.series(unready=(3,))
+        film = self.jf.add("Movie", FILM)                   # unready, and without any tag
+        self.jf.people["a" * 32]["Policy"]["AllowedTags"] = ["pets"]
+        self.jf.fail = [("POST", f"Items/{self.ep[3]}", 500)]
+        for _ in range(2):                                  # a viewer from the config, who never had a good pass
+            self.reconcile(ok=False)
+            self.assertEqual([self.jf.shows(i) for i in self.jf.rows], [False] * len(self.jf.rows))
+        self.jf.people["a" * 32]["Policy"]["AllowedTags"] = []      # cleared in the dashboard
+        self.assertTrue(self.jf.shows(film))
+        self.reconcile(ok=False)
+        self.assertFalse(self.jf.shows(film))
+        self.releaser().viewers.remove("viewer", dry_run=False)     # and what they had was saved first
+        policy = self.jf.people["a" * 32]["Policy"]
+        self.assertEqual((policy["AllowedTags"], policy["BlockedTags"]), (["pets"], ["spiders"]))
+
+    def test_our_tags_are_never_given_back(self) -> None:
+        """Neither saved while everything is hidden, nor restored from a file that already has them."""
+        person = self.jf.people["b" * 32]["Policy"]
+        person.update(AllowedTags=[R, "pets"], BlockedTags=[R, B, "spiders"])
+        viewers = self.releaser().viewers
+        viewers.set("other", "launch", dry_run=False)
+        path = self.tmp / "state/jellyfin/viewers" / f"{'b' * 32}.json"
+        saved = json.loads(path.read_text())
+        self.assertEqual((saved["before"]["AllowedTags"], saved["before"]["BlockedTags"]), (["pets"], ["spiders"]))
+        saved["before"].update(AllowedTags=[R], BlockedTags=[R, "spiders"])
+        path.write_text(json.dumps(saved))
+        viewers.remove("other", dry_run=False)
+        policy = self.jf.people["b" * 32]["Policy"]
+        self.assertEqual((policy["AllowedTags"], policy["BlockedTags"]), ([], ["spiders"]))
+
+    def test_one_person_who_cannot_be_changed_does_not_spare_the_rest(self) -> None:
+        self.config["jellyfin"]["viewers"]["b" * 32] = "launch"
+        self.series()
+        self.reconcile()
+        self.write(episode(2), None)
+        self.jf.fail = [("POST", f"Items/{self.ep[2]}", 500), ("POST", "a" * 32 + "/Policy", 500)]
+        self.reconcile(ok=False)
+        self.assertEqual([self.jf.shows(self.ep[2], p) for p in "ab"], [True, False])
+        self.assertTrue(any("viewer" in p for p in self.releaser_problems()))
+
+    def test_any_stopped_pass_hides_everything(self) -> None:
+        self.series()
+        self.reconcile()
+        real = self.jf.call
+        for error in (JellyfinError("GET Items: timed out"), JellyfinError("GET Items: HTTP 500", 500), AttributeError("x")):
+            with self.subTest(repr(error)):
+                self.write(episode(2), None)
+
+                def call(method, path, params=None, body=None):
+                    if path == "Items" and "BoxSet" in (params or {}).get("IncludeItemTypes", ""):
+                        raise error
+                    return real(method, path, params, body)
+                with mock.patch.object(self.jf, "call", call):
+                    self.reconcile(ok=False)
+                self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [False, False])
+                self.write(episode(2))
+                self.reconcile()
+                self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [True, True])
+
+    def test_housekeeping_troubles_hide_nothing(self) -> None:
+        self.series()
+        self.reconcile()
+        history = self.tmp / "state/jellyfin/history"
+        history.mkdir()
+        (history / "x.json").write_text("{")
+        for _ in range(2):
+            self.reconcile(ok=False)                        # reported every time, until someone looks
+            self.assertTrue(self.jf.shows(self.ep[1]))
+        (history / "x.json").write_text('{"old": 1}')
+        self.reconcile(ok=False)
+        self.assertTrue(self.jf.shows(self.ep[1]))
+        (history / "x.json").unlink()
+        marker = self.marker(SHOW, episode(3), age=31 * 60)
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")):
+            self.reconcile(ok=False)
+        self.assertTrue(marker.exists() and self.jf.shows(self.ep[1]))
+        self.reconcile()
+        self.write(episode(4), None)                        # Jellyfin can't be told about this one
+        self.jf.fail = [("POST", "Library/Media/Updated", 500)]
+        self.reconcile(ok=False)
+        self.assertEqual((self.jf.rows[self.show]["Tags"], self.jf.shows(self.ep[1])), ([], True))
+
+    # ---------- a planned stop ----------
+
+    def test_hide(self) -> None:
+        self.series()
+        self.reconcile()
+        viewers = self.releaser().viewers
+        viewers.hide(5)                                     # a dry run
+        self.assertTrue(self.jf.shows(self.ep[1]))
+        self.assertEqual(viewers.hide(5, dry_run=False)[1], [])
+        self.assertFalse(self.jf.shows(self.ep[1]))
+        self.write(episode(2), None)
+        self.reconcile()                                    # the timer's pass before the stop leaves it closed
+        self.assertFalse(self.jf.shows(self.ep[1]))
+        with mock.patch("jellyfin.viewers.time.time", return_value=time.time() + 301):
+            self.jf.fail = [("POST", f"Items/{self.ep[1]}", 500), ("GET", "Items", None)]
+            self.reconcile(ok=False)
+            self.assertFalse(self.jf.shows(self.ep[1]))     # only a good pass opens it
+            self.jf.fail = []
+            self.reconcile()
+        self.assertEqual([self.jf.shows(i) for i in self.ep.values()], [True, False])
+
+    def test_hide_says_so_when_it_fails(self) -> None:
+        self.jf.fail = [("POST", "Policy", 500)]
+        self.assertTrue(self.releaser().viewers.hide(5, dry_run=False)[1])
 
     def test_an_unreadable_library_hides_everything(self) -> None:
         self.series()
@@ -491,6 +663,7 @@ class ReconcileTest(Case):
         viewers = self.releaser().viewers
         viewers.set("other", "launch", dry_run=False)
         viewers.set("other", "more", dry_run=False)
+        viewers.set("other", "more", dry_run=False)
         self.assertEqual(self.jf.people["b" * 32]["Configuration"]["AudioLanguagePreference"], "qaa")
         self.assertEqual(self.releaser().ready.codes, ["mis", "qaa"])
         viewers.remove("other", dry_run=False)
@@ -499,6 +672,33 @@ class ReconcileTest(Case):
             viewers.set("other", "nonsense")
         with self.assertRaises(JellyfinError):
             viewers.set("nobody", "launch")
+
+    def test_a_new_level_hides_everything_until_a_pass(self) -> None:
+        self.config["levels"]["more"] = {"code": "qaa", "groups": ["strong"]}
+        self.write(FILM)
+        film = self.jf.add("Movie", FILM)
+        releaser = self.reconcile()                         # the film has only the first level's track
+        waited = self.releaser()                            # a pass that was about to start
+        releaser.viewers.set("other", "more", dry_run=False)
+        self.assertEqual([self.jf.shows(film, p) for p in "ab"], [True, False])
+        waited.reconcile(dry_run=False)
+        self.assertEqual([self.jf.shows(film, p) for p in "ab"], [False, False])
+        self.write(FILM, languages=("eng", "mis", "qaa"))
+        store = Store(self.config["state_dir"])
+        record = store.load(FILM)
+        record.clean_codes = ["mis", "qaa"]
+        store.save(record)
+        self.reconcile()
+        self.assertEqual([self.jf.shows(film, p) for p in "ab"], [True, True])
+        releaser.viewers.set("other", "more", dry_run=False)        # nothing new: stays open
+        self.assertTrue(self.jf.shows(film, "b"))
+
+    def test_the_config_can_still_change_a_level(self) -> None:
+        self.config["levels"]["more"] = {"code": "qaa", "groups": ["strong"]}
+        self.reconcile()
+        self.config["jellyfin"]["viewers"]["a" * 32] = "more"
+        self.reconcile()
+        self.assertEqual(self.jf.people["a" * 32]["Configuration"]["AudioLanguagePreference"], "qaa")
 
     # ---------- for the job and the owner ----------
 
@@ -525,18 +725,56 @@ class ReconcileTest(Case):
         releaser = self.releaser()
         releaser.copy_history(episode(5, "avi"), episode(5))        # a dry run leaves nothing behind
         self.assertFalse((self.tmp / "state/jellyfin/history").exists())
-        releaser.copy_history(episode(5, "avi"), episode(5), dry_run=False)
+        with self.assertRaises(JellyfinError):                      # not copied yet
+            releaser.copy_history(episode(5, "avi"), episode(5), dry_run=False)
         del self.jf.rows[old]                                       # Jellyfin's next scan
+        with self.assertRaises(JellyfinError):                      # asking again doesn't forget what was read
+            releaser.copy_history(episode(5, "avi"), episode(5), dry_run=False)
         self.write(episode(5))
         new = self.jf.add("Episode", episode(5), series=self.show)
         self.reconcile()
         self.assertEqual(self.jf.data[("b" * 32, new)], {"Played": True, "PlayCount": 2, "PlaybackPositionTicks": 7,
                                                         "LastPlayedDate": "2026-01-01T00:00:00.0000000Z", "IsFavorite": True})
         self.assertEqual(list((self.tmp / "state/jellyfin/history").iterdir()), [])
+        self.releaser().copy_history(episode(5, "avi"), episode(5), dry_run=False)      # done: no longer raises
+        self.assertEqual(self.jf.data[("b" * 32, new)]["PlayCount"], 2)
+
+    def test_history_with_the_job(self) -> None:
+        """The job keeps asking until the copy happened, or was given up; then it lets go of the old record."""
+        self.series()
+        old = self.jf.add("Episode", episode(5, "avi"), series=self.show)
+        self.jf.data[("b" * 32, old)] = {"Played": True, "PlayCount": 2}
+        store = Store(self.config["state_dir"])
+        self.write(episode(5, "avi"))
+        self.write(episode(5), previous_title=episode(5, "avi"), history_pending=True)
+        finish = lambda: len(finish_conversions(self.config, store, self.releaser()))
+        self.assertEqual(finish(), 1)
+        del self.jf.rows[old]
+        with mock.patch("jellyfin.history.time.time", return_value=time.time() + 15 * 86400):
+            self.reconcile(ok=False)                                # 14 days without the new item: said once
+            self.assertIn("given up", self.releaser_problems()[0])
+            self.reconcile()
+            self.assertTrue(store.load(episode(5)).history_pending)
+            self.assertEqual(finish(), 0)
+        self.assertFalse(store.load(episode(5)).history_pending)
+        self.assertEqual(finish(), 0)
+        [kept] = (self.tmp / "state/jellyfin/history").iterdir()    # what was read isn't thrown away
+        self.assertEqual(json.loads(kept.read_text())["left"], {"b" * 32: {"Played": True, "PlayCount": 2}})
+
+    def test_damaged_history_is_set_aside_when_the_job_asks_again(self) -> None:
+        with self.assertRaises(JellyfinError):
+            self.releaser().copy_history(episode(5, "avi"), episode(5), dry_run=False)
+        [path] = (self.tmp / "state/jellyfin/history").iterdir()
+        path.write_text("{")
+        self.write(episode(5))
+        self.jf.add("Episode", episode(5))
+        self.releaser().copy_history(episode(5, "avi"), episode(5), dry_run=False)
+        self.assertEqual([p.suffix for p in path.parent.iterdir()], [".damaged"])
 
     def test_history_survives_jellyfin_being_down(self) -> None:
         self.jf.fail = [("GET", "", None)]
-        self.releaser().copy_history(episode(5, "avi"), episode(5), dry_run=False)
+        with self.assertRaises(JellyfinError):
+            self.releaser().copy_history(episode(5, "avi"), episode(5), dry_run=False)
         self.assertEqual(len(list((self.tmp / "state/jellyfin/history").iterdir())), 1)
 
     def test_release(self) -> None:
@@ -570,6 +808,10 @@ class ReconcileTest(Case):
             self.assertEqual(main(["--config", str(path), "ready", FILM]), 0)
             self.assertEqual(main(["--config", str(path), "ready", episode(1)]), 1)
             self.assertEqual(main(["--config", str(path), "set", "nobody", "launch"]), 1)
+            self.assertEqual(main(["--config", str(path), "hide"]), 0)
+            self.assertTrue(self.jf.shows(film))
+            self.assertEqual(main(["--config", str(path), "hide", "--minutes", "1", "--apply"]), 0)
+            self.assertFalse(self.jf.shows(film))
 
     def test_times(self) -> None:
         self.assertEqual(parse_time("2026-12-30T08:03:10.1322561Z").microsecond, 132256)

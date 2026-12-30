@@ -19,24 +19,63 @@ GIVE_UP_DAYS = 14
 class History:
     """An AVI that became an MKV is a new title to Jellyfin. The old item goes at the next scan and the new one
     doesn't exist until then, so what each person watched is read at once, kept in the state folder, and written
-    to the new item as soon as that person can see it. The reconciler retries what is left."""
+    to the new item as soon as that person can see it. The reconciler retries what is left, for GIVE_UP_DAYS.
+
+    The job asks again until `copy` no longer leaves anything `waiting`. Asking again continues the same work: by
+    then the old item may be gone, and what was read from it is only here."""
 
     def __init__(self, state_dir: str | Path, jf: Jellyfin, find: Callable[[str], dict | None]):
         self.jf, self._find = jf, find
         self._folder = Path(state_dir) / "jellyfin" / "history"
 
     def copy(self, old_title: str, new_title: str, dry_run: bool = True) -> list[str]:
-        job = {"old": relative_title(old_title), "new": relative_title(new_title), "since": time.time(),
-               "read": [], "left": {}}
+        old, new = relative_title(old_title), relative_title(new_title)
+        job = {"old": old, "new": new, "since": time.time(), "read": [], "left": {}}
+        path, notes = self._path(job), []
+        try:
+            before = self._load(path)
+            if before["old"] == old:
+                job = before
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            notes.append(f"history of {new}: {exc}; starting again")
+            if not dry_run:
+                path.replace(path.with_suffix(".damaged"))
+        if job.get("given_up"):  # said so when it happened; asked again, so the asker can now let go too
+            if not dry_run:
+                path.replace(path.with_suffix(".given-up"))
+            return [*notes, f"history of {new}: given up earlier; what was read is kept in {path.with_suffix('.given-up')}"]
         if not dry_run:  # on disk first, so nothing is lost if Jellyfin is down right now
             self._save(job)
-        return self._work(job, dry_run)
+        return notes + self._work(job, dry_run)
 
-    def pending(self, dry_run: bool = True) -> list[str]:
-        out = []
+    def waiting(self, new_title: str) -> bool:
+        return self._path({"new": relative_title(new_title)}).exists()
+
+    def pending(self, dry_run: bool = True) -> tuple[list[str], list[str]]:
+        """(changes, problems). A damaged file is a problem on every pass until someone looks; the others go on."""
+        done, problems = [], []
         for path in sorted(self._folder.glob("*.json")):
-            out += self._work(json.loads(path.read_text(encoding="utf-8")), dry_run)
-        return out
+            try:
+                job = self._load(path)
+                if job.get("given_up"):
+                    continue
+                done += self._work(job, dry_run)
+                if job.get("given_up"):
+                    problems.append(done.pop())
+            except (OSError, ValueError) as exc:
+                problems.append(f"watch history in {path}: {exc}")
+        return done, problems
+
+    @staticmethod
+    def _load(path: Path) -> dict:
+        job = json.loads(path.read_text(encoding="utf-8"))
+        if not (isinstance(job, dict) and isinstance(job.get("old"), str) and isinstance(job.get("new"), str)
+                and isinstance(job.get("since"), (int, float)) and isinstance(job.get("read"), list)
+                and isinstance(job.get("left"), dict)):
+            raise ValueError("damaged")
+        return job
 
     def _path(self, job: dict) -> Path:
         return self._folder / f"{Store.key(job['new'])}.json"
@@ -75,8 +114,9 @@ class History:
             done.append(f"history of {job['new']}: waiting ({exc})")
             finished = False
         if not finished and time.time() - job["since"] > GIVE_UP_DAYS * 86400:
-            done.append(f"history of {job['new']}: given up; not copied for {len(job['left'])} people")
-            finished = True
+            done.append(f"history of {job['new']}: given up after {GIVE_UP_DAYS} days; not copied for "
+                        f"{len(job['left'])} people. What was read stays in {self._path(job)}")
+            job["given_up"] = True
         if not dry_run:
             if finished:
                 self._path(job).unlink(missing_ok=True)

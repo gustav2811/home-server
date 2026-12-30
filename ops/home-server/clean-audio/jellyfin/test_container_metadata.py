@@ -4,7 +4,6 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest import mock
 
 from contract import media
 from contract.record import WordRecord
@@ -172,6 +171,9 @@ class Metadata(unittest.TestCase):
         self.assertEqual(self.settings(releaser), self.only(before))
         releaser.viewers.set("someone", "launch", dry_run=False)
         now = releaser.viewers.find("someone")
+        self.assertIn("clean-ready", now["Policy"]["BlockedTags"])     # closed until the first good pass
+        s.reconcile()
+        now = releaser.viewers.find("someone")
         self.assertEqual((now["Policy"]["AllowedTags"], sorted(now["Policy"]["BlockedTags"])),
                          (["clean-ready"], ["clean-pending", "spiders"]))
         self.assertEqual(now["Policy"]["MaxActiveSessions"], 3)
@@ -247,7 +249,8 @@ class Metadata(unittest.TestCase):
         # The swap: the job copies the history before Jellyfin has seen the new file.
         s.finish(mkv)
         (s.library / avi).unlink()
-        s.releaser().copy_history(avi, mkv, dry_run=False)
+        with self.assertRaises(JellyfinError):                   # the job asks again until it's done
+            s.releaser().copy_history(avi, mkv, dry_run=False)
         s.scan()
         new = s.by_path()[mkv]["Id"]
         self.assertNotEqual(old, new)
@@ -258,6 +261,7 @@ class Metadata(unittest.TestCase):
             self.assertEqual({k: now[k] for k in ("Played", "PlayCount", "IsFavorite")},
                              {"Played": True, "PlayCount": 3, "IsFavorite": True}, uid)
             self.assertTrue(now["LastPlayedDate"].startswith("2026-01-02T03:04:05"))
+        s.releaser().copy_history(avi, mkv, dry_run=False)
         self.assertEqual(list((s.tmp / "state/jellyfin/history").glob("*")), [])
 
     def test_8_tags_are_copied_to_unlocked_episodes(self) -> None:
@@ -293,10 +297,10 @@ class Metadata(unittest.TestCase):
         video(s.library / SHOW / "extras" / "Making of.mkv", None)
         s.scan()
         s.reconcile()
-        with self.assertRaises(JellyfinError):                  # the series is hidden until the import timeout is over
+        with self.assertRaises(JellyfinError):                  # the series is hidden until we know what it is
             s.viewer.get(f"Items/{s.by_path()[SHOW]['Id']}/SpecialFeatures", userId=s.viewer_id)
-        with mock.patch("jellyfin.releaser.time.time", return_value=time.time() + 3600):
-            s.reconcile()
+        s.scan()                                                # a scan that began after we first saw it settles it
+        s.reconcile()
         extras = s.viewer.get(f"Items/{s.by_path()[SHOW]['Id']}/SpecialFeatures", userId=s.viewer_id)
         self.assertEqual(extras, [])
         admin = next(u["Id"] for u in s.jf.users() if key(u["Id"]) != key(s.viewer_id))
