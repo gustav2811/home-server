@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Sequence
@@ -225,10 +226,16 @@ class Flag:
     confidence: float
 
 
-def flag(tokens: Sequence[Token], cues: Sequence[Cue], matcher: Matcher, songs: bool = True) -> list[Flag]:
-    """Every listed word, in the subtitles or in what was heard."""
-    sung = set() if songs else {c.i for c in cues if re.search("[\u266a\u266b\u266c]", c.text)}
-    texts = [None if t.cue in sung and t.cue is not None else t.text for t in tokens]
+def sung(cues: Sequence[Cue]) -> set[int]:
+    return {c.i for c in cues if re.search("[\u266a\u266b\u266c]", c.text)}
+
+
+def flag(tokens: Sequence[Token], cues: Sequence[Cue], matcher: Matcher, songs: bool = True,
+         gone: Collection[int] = ()) -> list[Flag]:
+    """Every listed word, in the subtitles or in what was heard. `gone` are words already removed: what is on either
+    side of one can make a phrase."""
+    skip = set() if songs else sung(cues)
+    texts = [None if t.cue in skip or i in gone else t.text for i, t in enumerate(tokens)]
     heard = [None if text is None else t.heard or (t.text if t.source in (ASR, BOTH) else None)
              for t, text in zip(tokens, texts)]
     times = [(t.start, t.end) for t in tokens]

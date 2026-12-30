@@ -89,10 +89,10 @@ class Case(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def run_clip(self, clip, *, judge=None, first=None, checker=None, separator=None, config=None, store=None,
-                 clock=None, vocabulary=VOCABULARY, kind="film", **kw):
+                 clock=None, vocabulary=VOCABULARY, kind="film", words=WORDS, **kw):
         self.first = first or Ear(vocabulary, "stand-in:first", early=0.15)
         self.checker = checker or Ear(vocabulary, "stand-in:checker", aligns=True)
-        pipe = CleanPipeline(config or load_config(), WORDS, self.first, self.checker, judge or FixedJudge(cuts),
+        pipe = CleanPipeline(config or load_config(), words, self.first, self.checker, judge or FixedJudge(cuts),
                              separator or TrueBackground(clip), store,
                              **({"clock": clock} if clock else {}))
         return pipe.process(clip.path, clip.path.name, kind, self.tmp / "work", **kw)

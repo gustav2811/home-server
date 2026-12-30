@@ -1,6 +1,5 @@
 """Decoding, encoding, lining up, and the removal methods, on generated sound."""
 import os
-import re
 import subprocess
 import tempfile
 import unittest
@@ -123,10 +122,45 @@ class Streams(Temp):
         self.assertEqual(set(audio.listening_mixes(self.stream(0, layout="stereo"))), {"main"})
         mixes = audio.listening_mixes(self.stream(0, layout="5.1", channels=6))
         self.assertEqual(set(mixes), {"main", "downmix", "outside"})
-        self.assertNotIn("FC", mixes["outside"])
+        self.assertEqual(mixes["outside"][2], 0)
         for mix in mixes.values():
-            weights = [float(x) for x in re.findall(r"([\d.]+)\*", mix)]
-            self.assertTrue(0.98 < sum(weights) < 1.25 and "LFE" not in mix, mix)
+            self.assertTrue(0.98 < sum(mix) < 1.25 and mix[3] == 0, mix)
+
+    def test_a_voice_in_opposite_phase_doesnt_vanish(self):
+        voice, music, words, _ = script_audio(["We look at the garden.", "What the banana are you doing?"])
+        a, b = (int(x * RATE) for x in (words[5].start - 0.1, words[-1].end + 0.1))
+
+        def level(layout, mix, voices, part=slice(a, b)):
+            names = audio.speakers(layout, 6 if layout == "5.1" else 2)
+            sound = np.stack([voice[0] * voices.get(n, 0) + 0.3 * music[i % 2] for i, n in enumerate(names)])
+            media.write_wav(self.tmp / "a.wav", sound.astype(np.float32), layout)
+            wav = audio.Wav(audio.listening_wav(self.tmp / "a.wav", audio.probe(self.tmp / "a.wav").audio[0],
+                                                self.tmp / "b.wav", mix))
+            heard = wav.read(0, wav.samples)
+            mono = resample(voice[:1], wav.samples)[0]
+            at = slice(part.start // 3, part.stop // 3)
+            return float((heard[at] * mono[at]).sum() / (mono[at] ** 2).sum())
+        self.assertGreater(abs(level("stereo", "main", {"FL": 1, "FR": -1})), 0.9)
+        self.assertGreater(abs(level("stereo", "main", {"FL": -0.8, "FR": 0.7})), 0.7)
+        self.assertGreater(abs(level("5.1", "outside", {"BL": 0.6, "BR": -0.6})), 0.18)
+        for part in (slice(0, a), slice(a, b)):
+            self.assertAlmostEqual(level("stereo", "main", {"FL": 1, "FR": 1}, part), 1, delta=0.02)
+            self.assertAlmostEqual(level("stereo", "main", {"FL": 1}, part), 0.5, delta=0.02)
+
+    def test_only_the_stretch_in_opposite_phase_is_mixed_differently(self):
+        rng = np.random.default_rng(0)
+        left = rng.normal(0, 0.1, 10 * audio.LISTEN_RATE).astype(np.float32)
+        other = rng.normal(0, 0.1, len(left)).astype(np.float32)
+        a, b = 4 * audio.LISTEN_RATE, 6 * audio.LISTEN_RATE
+        right = 0.7 * left + 0.7 * other
+        right[a:b] = -left[a:b]
+        sound, weights = np.stack([left, right]), np.array([0.5, 0.5], np.float32)
+        for size in (1000, 70000):  # however the blocks fall
+            out = np.concatenate(list(audio._mixed((sound[:, i:i + size] for i in range(0, len(left), size)), weights)))
+            self.assertEqual(len(out), len(left))
+            self.assertLess(np.abs(out[a:b] - left[a:b]).max(), 1e-6)
+            plain = np.r_[0:a - 2 * audio.HOP, b + 2 * audio.HOP:len(left)]
+            self.assertLess(np.abs(out - sound.mean(0))[plain].max(), 1e-6)
 
     @staticmethod
     def stream(index, default=False, layout="stereo", channels=2):

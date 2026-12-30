@@ -66,7 +66,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "warning": {"very_sweary_per_minute": 1.0,
                 "text": "Clean version: heavily edited, about {rate} gaps a minute."},
-    "hold": {"foreign_dialogue": True, "burned_in_subtitles": True},
+    "hold": {"foreign_dialogue": True, "burned_in_subtitles": True,
+             "min_words_per_minute": 10},  # fewer means the listening went wrong, or a nearly silent film
     "songs_as_speech": True,
     "messages": {"switched_on": (
         "Clean audio is on for your profile, on the TV and your phone. Strong swearing and blasphemy are taken "
@@ -99,6 +100,7 @@ OWNER: list[tuple[str, str, str]] = [
     ("schedule.drive_quiet_days_before_backlog", "5", "Days without a drive drop before the backlog starts"),
     ("hold.foreign_dialogue", "7", "Titles mainly in another language wait for the owner"),
     ("hold.burned_in_subtitles", "7", "Titles with burned-in subtitles wait for the owner"),
+    ("hold.min_words_per_minute", "5", "Titles with hardly any dialogue found wait for the owner"),
     ("check.outvote_checker", "5", "A word only the second recogniser hears also goes, even if two sources disagree"),
     ("songs_as_speech", "7", "Swearing in songs is treated as speech"),
     ("targets", "9", "The definition of good, and how often the reviewer must agree with the owner"),

@@ -1,5 +1,6 @@
 """5.1 where the centre isn't the only place with a voice."""
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -29,6 +30,31 @@ class OutsideTheCentre(Case):
                 for w in clip.find("banana"):
                     for channel in (0, 1, 2):
                         self.assertLess(abs(voice_left(clip, r, w, channel)), 0.1)
+
+    def test_a_late_echo_in_the_surrounds_goes_too(self):
+        clip = self.clip()
+        late = int(0.08 * RATE)
+        clip.voice[4:] = 0.2 * np.roll(clip.voice[2], late)
+        clip.mix = clip.voice + clip.background
+        rewritten(clip, self.tmp / "b.mkv")
+        r = self.run_clip(clip)
+        self.assertEqual({e["method"] for e in r.details["edits"]}, {"mix-separate"})
+        for e in r.details["edits"]:  # found by measuring: a real checker doesn't hear an echo this quiet
+            self.assertAlmostEqual(e["outside"], 0.2, delta=0.02)
+        for w in clip.find("banana"):
+            for channel in (4, 5):
+                echo = SimpleNamespace(start=w.start + 0.08, end=w.end + 0.08)
+                self.assertLess(abs(voice_left(clip, r, echo, channel)), 0.1)
+
+    def test_a_line_in_opposite_phase(self):
+        clip = make_clip(self.tmp / "a.mkv", LINES[:2], subtitles=False, extras=False)
+        clip.voice[1] *= -1
+        clip.mix = clip.voice + clip.background
+        rewritten(clip, self.tmp / "b.mkv")
+        r = self.run_clip(clip)
+        self.assertEqual((r.record.status, [w.text for w in r.record.words]), (PROCESSING, ["banana"]))
+        for channel in (0, 1):
+            self.assertLess(abs(voice_left(clip, r, clip.find("banana")[0], channel)), 0.1)
 
     def test_a_word_only_heard_outside_the_centre(self):
         """Somebody on the left while the centre is loud: lost in the main mix. After that no cut trusts the centre alone."""

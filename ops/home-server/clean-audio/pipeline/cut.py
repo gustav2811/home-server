@@ -23,6 +23,7 @@ TARGET = 5.7                        # window length: what the separation model t
 CONTEXT = 1.0                       # at least this much sound on each side of a cut
 LONGEST = 20.0                      # seconds handled together, to bound memory
 OUTSIDE = 0.03                      # the centre's voice in another channel is cut too if louder than this (-30 dB)
+ECHO = 0.15                         # how much later or earlier that voice may be, in seconds
 JOIN = 0.05                         # cuts closer than this become one
 
 
@@ -72,6 +73,7 @@ class Cutter:
         self.everywhere = False              # speech was heard outside the centre: never cut only the centre again
         self.strength: dict[str, int] = {}   # 1: separate twice, every channel; 2: silence
         self.known: dict[str, tuple[float, float]] = {}  # better times than the transcript's, from the checker
+        self.narrow: dict[str, tuple[float, float]] = {}  # the cut as it was before it was widened
         self.guessed: set[str] = set()       # words no aligner could place: their edges are the least certain
         self._done: list[_Group] = []
         self._numbers = itertools.count()
@@ -191,13 +193,14 @@ class Cutter:
         return (self.everywhere, *((w.id, w.cut_start, w.cut_end, self.strength.get(w.id, 0)) for w in words))
 
     def _outside(self, voice: np.ndarray, sound: np.ndarray, centre: list[int]) -> float:
-        """How loud the centre's voice is in the loudest other channel, 1 being as loud. It may be up to 50 ms away."""
+        """How loud the centre's voice is in the loudest other channel, 1 being as loud. It may be up to 150 ms away:
+        an echo in the surrounds comes later."""
         rate, size = self.stream.rate, 1 << (2 * sound.shape[1] - 1).bit_length()
         power = float((voice[centre].astype(np.float64) ** 2).sum())
         others = {c for g in channel_groups(self.stream.layout, len(sound)) for c in g} - set(centre)
         if power < 1e-6 * sound.shape[1]:
             return 0.0
-        spec, reach = np.conj(np.fft.rfft(voice[centre[0]], size)), int(0.05 * rate)
+        spec, reach = np.conj(np.fft.rfft(voice[centre[0]], size)), int(ECHO * rate)
         loudest = 0.0
         for c in others:
             fits = np.abs(np.fft.irfft(np.fft.rfft(sound[c], size) * spec, size))

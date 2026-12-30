@@ -19,6 +19,8 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Collection
+from dataclasses import replace
 from typing import Any, Sequence
 
 from contract.config import WordList, digest
@@ -27,7 +29,7 @@ from contract.record import (ASR, EPISODE, INNOCENT, INNOCENT_GROUPS, KEEP, REMO
                              STORY_GROUPS, Token, Transcript, WordRecord)
 
 from .find import Flag, flag
-from .words import Matcher
+from .words import Matcher, apart
 
 BATCH = 100                         # flagged words per question: a very sweary film would overrun the answer
 MAX_REASON = 300
@@ -298,9 +300,57 @@ def set_times(words: Sequence[WordRecord], tokens: Sequence[Token], config: dict
         w.cut_end = round(max(end, min(end + after, high)), 3)
 
 
-def _flags(transcript: Transcript, words: WordList, config: dict, level: str) -> list[Flag]:
+def _split(words: Sequence[WordRecord], tokens: Sequence[Token]) -> list[WordRecord]:
+    """A removed phrase with a pause in it becomes one record for each part, so that the pause isn't cut."""
+    out: list[WordRecord] = []
+    for w in words:
+        runs = apart([(tokens[i].start, tokens[i].end) for i in w.cut_tokens], REACH) if w.decision == REMOVE else []
+        if len(runs) < 2:
+            out.append(w)
+            continue
+        for a, b in runs:
+            cut = w.cut_tokens[a:b + 1]
+            mine = [i for i in w.tokens if cut[0] <= i <= cut[-1]] or cut
+            out.append(replace(w, tokens=mine, cut_tokens=cut, start=tokens[mine[0]].start,
+                               end=max(tokens[i].end for i in mine), text=" ".join(tokens[i].text for i in mine)))
+    for n, w in enumerate(out):
+        w.id = f"w{n}"
+    return out
+
+
+def match_subtitles(transcript: Transcript, records: list[WordRecord], words: WordList, config: dict,
+                    level: str = "launch") -> list[WordRecord]:
+    """Adds a record for every listed word that is still there once the removed ones are gone, such as a phrase that
+    closes over a removed word, and returns those. The subtitles must never lose a word that the sound keeps."""
+    tokens, added = transcript.tokens, []
+    while True:
+        gone = {i for w in records if w.decision == REMOVE for i in w.cut_tokens}
+        kept = {i for w in records if w.decision == KEEP for i in w.tokens} - gone
+        found = [(f, left) for f in _flags(transcript, words, config, level, gone)
+                 if not set(left := [i for i in f.tokens if i not in gone]) <= kept]
+        if not found:
+            return added
+        f, left = found[0]
+        runs: list[list[int]] = []
+        for i in left:
+            if runs and i == runs[-1][-1] + 1 and tokens[i].start - tokens[i - 1].end <= REACH:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        for run in runs:
+            w = WordRecord(id=f"w{len(records)}", start=tokens[run[0]].start, end=max(tokens[i].end for i in run),
+                           category=f.category, source=f.source, text=" ".join(tokens[i].text for i in run),
+                           decision=REMOVE, reason="Makes a listed phrase with the words around it", tokens=run,
+                           cut_tokens=list(run), confidence=f.confidence, decided_by="limit")
+            set_times([w], tokens, config)
+            records.append(w)
+            added.append(w)
+
+
+def _flags(transcript: Transcript, words: WordList, config: dict, level: str, gone: Collection[int] = ()
+           ) -> list[Flag]:
     matcher = Matcher(words, config["levels"][level]["groups"])
-    return flag(transcript.tokens, transcript.cues, matcher, config["songs_as_speech"])
+    return flag(transcript.tokens, transcript.cues, matcher, config["songs_as_speech"], gone)
 
 
 def decide(transcript: Transcript, words: WordList, judge: Judge, config: dict, level: str = "launch"
@@ -332,6 +382,7 @@ def decide(transcript: Transcript, words: WordList, judge: Judge, config: dict, 
             w = _record(n, f, REMOVE, a["reason"], "judge", tokens, cut=a["cut"] or [f.tokens[0], f.tokens[-1]])
         out.append(w)
     _tidy_cuts(out, tokens)
+    out = _split(out, tokens)
     set_times(out, tokens, config)
     return out
 
@@ -341,5 +392,6 @@ def remove_all(transcript: Transcript, words: WordList, config: dict, level: str
     out = [_record(n, f, REMOVE, "Claude couldn't be reached, so every flagged word is removed", "fallback",
                    transcript.tokens, cut=[f.tokens[0], f.tokens[-1]])
            for n, f in enumerate(_flags(transcript, words, config, level))]
+    out = _split(out, transcript.tokens)
     set_times(out, transcript.tokens, config)
     return out

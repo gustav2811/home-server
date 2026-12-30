@@ -39,9 +39,10 @@ class Matching(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(M.find([text]), [])
 
-    def test_a_phrase_ends_at_a_long_pause(self):
+    def test_a_phrase_ends_at_a_very_long_pause(self):
         words, close = ["oh", "my", "pumpkin"], [(1.0, 1.3), (1.4, 1.7), (3.0, 3.5)]
         self.assertEqual([(h.first, h.last) for h in M.find(words, times=close)], [(0, 2)])
+        self.assertEqual([(h.first, h.last) for h in M.find(words, times=[*close[:2], (8.0, 8.5)])], [(0, 2)])
         far = [*close[:2], (42.0, 42.5)]
         self.assertEqual([(h.first, h.last) for h in M.find(words, times=far)], [(2, 2)])
         tokens = [Token(i, w, a, b, "asr", 0.9) for i, (w, (a, b)) in enumerate(zip(words, far))]
