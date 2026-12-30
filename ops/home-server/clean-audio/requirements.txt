@@ -1,0 +1,2 @@
+# Everything the tests need besides ffmpeg, ffprobe and mkvtoolnix (system packages).
+numpy==2.3.5

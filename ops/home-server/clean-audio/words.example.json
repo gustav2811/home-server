@@ -1,0 +1,7 @@
+{
+  "strong": {"words": ["banana", "bananas"], "compounds": ["banana"], "phrases": ["banana you"],
+             "misheard": {"bandana": "banana"}},
+  "slur": {"words": ["turnip", "turnips"]},
+  "crude": {"words": ["cucumber"]},
+  "blasphemy": {"words": ["pumpkin"], "phrases": ["great pumpkin", "oh my pumpkin"]}
+}
