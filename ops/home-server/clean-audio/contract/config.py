@@ -37,7 +37,19 @@ DEFAULTS: dict[str, Any] = {
         "fallback_after_hours": 24,
         "max_extra_cut_words": 3,    # how far a "best cut" may reach beyond the flagged words
     },
-    "check": {"max_rounds": 2},
+    "check": {
+        "max_rounds": 2,
+        # True leaves a word alone that only the checker hears, when subtitles and first recogniser agree on another
+        # word there. The spec says anything the checker hears goes, so it's off until M1 shows what that costs.
+        "outvote_checker": False,
+    },
+    "models": {                      # starting points; M1 measures and picks. Paths are inside "folder"
+        "folder": "/var/lib/clean-audio/models",
+        "recogniser": {"engine": "faster-whisper", "model": "whisper-base.en"},
+        "checker": {"engine": "vosk", "model": "vosk/vosk-model-small-en-us-0.15"},
+        "separator": {"model": "voc_ft.onnx", "sha256": None},  # None: the hash pinned in pipeline/
+        "threads": 4,
+    },
     "files": {"hold_hours": 24, "min_free_gb": 20, "drive_device": None, "drive_uuid": None},
     "downloads": {                   # qBittorrent; url None means it isn't used
         "url": None, "username": None, "password_file": None,
@@ -87,6 +99,7 @@ OWNER: list[tuple[str, str, str]] = [
     ("schedule.drive_quiet_days_before_backlog", "5", "Days without a drive drop before the backlog starts"),
     ("hold.foreign_dialogue", "7", "Titles mainly in another language wait for the owner"),
     ("hold.burned_in_subtitles", "7", "Titles with burned-in subtitles wait for the owner"),
+    ("check.outvote_checker", "5", "A word only the second recogniser hears also goes, even if two sources disagree"),
     ("songs_as_speech", "7", "Swearing in songs is treated as speech"),
     ("targets", "9", "The definition of good, and how often the reviewer must agree with the owner"),
     ("review", "8", "How much the weekly reviewer samples"),
