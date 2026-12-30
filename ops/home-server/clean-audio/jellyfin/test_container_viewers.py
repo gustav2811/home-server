@@ -101,7 +101,9 @@ class Viewers(unittest.TestCase):
         s.finish(FILM)
         s.reconcile()
         config = s.config()
-        config["jellyfin"]["viewers"] = {s.viewer_id: "gone"}
+        config["levels"]["gone"] = config["levels"]["launch"]
+        Releaser(config).viewers.set("viewer", "gone", dry_run=False)
+        del config["levels"]["gone"]
         video(s.library / FILM, None)
         releaser = Releaser(config)
         releaser.reconcile(dry_run=False)
@@ -109,6 +111,7 @@ class Viewers(unittest.TestCase):
         self.assertEqual(self.visible(FILM, episode(1)), [False, False])
         self.assertNotIn("clean-ready", s.by_path()[FILM]["Tags"])
         s.finish(FILM)
+        s.releaser().viewers.set("viewer", "launch", dry_run=False)
         s.reconcile()
         self.assertEqual(self.visible(FILM, episode(1)), [True, True])
 
