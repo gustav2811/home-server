@@ -84,6 +84,30 @@ class Streams(Temp):
         self.assertEqual(float(np.abs(wav.read(0, 11000)).max()), 0.0)
         self.assertGreater(float(np.abs(wav.read(0, wav.samples)).max()), 0.1)
 
+    def test_a_track_that_changes_its_channels(self):
+        """A stereo ident before a 5.1 film: six channels from the start, and nothing moves."""
+        tone = "sine=440:r=48000:d={}"
+        for ident in (0.032, 3.008):  # whole AC-3 frames
+            with self.subTest(ident=ident):
+                ffmpeg("-f", "lavfi", "-i", tone.format(ident), "-ac", "2", "-c:a", "ac3", self.tmp / "a.ac3")
+                ffmpeg("-f", "lavfi", "-i", tone.format(2), "-af", "adelay=1000,pan=5.1(side)|FC=c0", "-c:a", "ac3",
+                       self.tmp / "b.ac3")
+                both = self.tmp / "both.ac3"
+                both.write_bytes((self.tmp / "a.ac3").read_bytes() + (self.tmp / "b.ac3").read_bytes())
+                ffmpeg("-i", both, "-c", "copy", self.tmp / "both.mkv")
+                stream = self.stream(0, layout="5.1(side)", channels=6)  # what a real file of this kind says
+                sound = np.concatenate(list(audio.blocks(self.tmp / "both.mkv", stream)), axis=1)
+                self.assertLess(abs(sound.shape[1] / RATE - ident - 3), 0.05)
+                skip = round((ident + 0.1) * RATE)  # the decoder itself clicks for 3 ms at the change
+                starts = (np.flatnonzero(np.abs(sound[2][skip:]) > 0.02)[0] + skip) / RATE
+                self.assertLess(abs(starts - ident - 1), 0.02)
+
+    def test_a_failed_read_is_an_error(self):
+        clip = make_clip(self.tmp / "a.mkv", LINES, extras=False)
+        stream = audio.choose_audio(audio.probe(clip.path).audio)
+        with self.assertRaises(audio.SoundError):
+            list(audio.blocks(self.tmp / "gone.mkv", stream))
+
     def test_channels_keep_their_places(self):
         for source_layout, channels, says in (("5.1(side)", 6, "5.1"), ("5.1", 6, "5.1"), ("7.1", 8, "7.1"),
                                               ("mono", 1, "mono")):

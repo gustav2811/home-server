@@ -1,8 +1,11 @@
 """Reading and writing sound, always as a stream: a film's PCM is several GB and the server has under 3 GB free.
 
-Sample 0 is time 0 of the file. Two things would break that if ignored:
+Sample 0 is time 0 of the file. Three things would break that if ignored:
 - An encoder's priming samples sit before time 0 in an MKV, so everything is decoded with -copyts and
   aresample=async=1:first_pts=0, which also pads a track that starts late.
+- Some tracks change on the way, such as a stereo ident before a 5.1 film. ffmpeg then starts its filters again, which
+  would pad from 0 once more, and it keeps the first number of channels. So one ffmpeg makes the sound even, and a
+  second one, which never sees a change, lines it up.
 - Our own AAC gets priming samples too, and not every muxer passes on the note that says so. So the first 1024
   samples are left out and the priming takes their place. Any tool then lines the track up without knowing anything.
   (The idea is moviefilter's, MIT.) The price is the first 21 ms of the film.
@@ -152,28 +155,35 @@ def speakers(layout: str, channels: int) -> tuple[str, ...]:
 
 # ---------- decoding ----------
 
-def _decode_cmd(path: str | Path, stream: int, rate: int) -> list[str]:
-    return ["ffmpeg", "-v", "error", "-nostdin", "-copyts", "-i", url(path), "-map", f"0:a:{stream}", "-af",
-            "aresample=async=1:first_pts=0", "-ar", str(rate), "-f", "f32le", "-"]
+def _decode_cmds(path: str | Path, stream: AudioStream) -> tuple[list[str], list[str]]:
+    """The second reads what the first writes. NUT keeps the times exactly, but none before 0."""
+    even = f"aformat=sample_rates={stream.rate}" + (f":channel_layouts={stream.layout}" if stream.layout else "")
+    return (["ffmpeg", "-v", "error", "-nostdin", "-copyts", "-i", url(path), "-map", f"0:a:{stream.index}", "-af",
+             f"{even},atrim=start=0", "-c:a", "pcm_f32le", "-f", "nut", "-"],
+            ["ffmpeg", "-v", "error", "-copyts", "-f", "nut", "-i", "-", "-af", "aresample=async=1:first_pts=0",
+             "-ar", str(stream.rate), "-f", "f32le", "-"])
 
 
 def blocks(path: str | Path, stream: AudioStream, seconds: float = 10.0) -> Iterator[np.ndarray]:
     """The whole track as float32 [channels, samples] blocks, at its own rate. Decoding twice gives equal samples."""
     size = int(seconds * stream.rate) * stream.channels * 4
+    first, second = _decode_cmds(path, stream)
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(_decode_cmd(path, stream.index, stream.rate), stdout=subprocess.PIPE,
-                                stdin=subprocess.DEVNULL, stderr=err)
+        even = subprocess.Popen(first, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=err)
+        proc = subprocess.Popen(second, stdout=subprocess.PIPE, stdin=even.stdout, stderr=err)
+        even.stdout.close()         # so that the first one stops when the second does
         try:
             while data := proc.stdout.read(size):
                 yield np.frombuffer(data, "<f4").reshape(-1, stream.channels).T
-            if proc.wait():
+            if any([proc.wait(), even.wait()]):
                 err.seek(0)
                 raise SoundError(f"decoding failed: {err.read().decode(errors='replace')[-600:]}")
         finally:
             proc.stdout.close()
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
+            for p in (proc, even):
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
 
 
 def windows(path: str | Path, stream: AudioStream, wanted: Sequence[tuple[int, int]]) -> Iterator[np.ndarray]:
