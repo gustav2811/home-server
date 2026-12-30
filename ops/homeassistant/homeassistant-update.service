@@ -1,0 +1,13 @@
+[Unit]
+Description=Update Home Assistant to the newest stable release
+After=docker.service network-online.target homeassistant-backup.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/homeassistant/auto_update.py
+TimeoutStartSec=45min
+NoNewPrivileges=true
+PrivateTmp=true
