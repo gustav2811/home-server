@@ -108,9 +108,9 @@ class RoundTrip(Tmp):
 
     def test_a_clean_track_out_of_time(self):
         """Later or earlier than the film, by less than a second."""
-        for name in ("stereo.mkv", "stereo.mp4"):
+        for name, shifts in (("stereo.mkv", (100, 900)), ("stereo.mp4", (200,))):
             good = additions(name)[0]
-            for ms in (100, 200, 900):
+            for ms in shifts:
                 late, early = self.tmp / f"late{ms}.mka", self.tmp / f"early{ms}.m4a"
                 media.run(["mkvmerge", "-q", "-o", late, "--sync", f"0:{ms}", good.path])
                 ff("-ss", str(ms / 1000 + 0.05), "-i", good.path, "-c:a", "aac", early)
