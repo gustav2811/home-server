@@ -19,9 +19,11 @@ from contract.record import GROUPS, INNOCENT, KEEP, REMOVE, SINCERE, STORY, Stor
 
 from . import dialogue
 from .replay import Run
-from .scoring import outcome, ratio_interval
+from .scoring import M1_TITLES, outcome, ratio_interval
 from .testset import DESIGN, OWNER, PEOPLE, REVIEWER, SLACK, TestSet
 
+MIN_QUALIFY = 60      # with fewer, even a perfect score doesn't show 95% (0.95 ** 59 is just under 5%)
+MIN_EACH_WAY = 5      # of these, at least so many the owner removed, and so many the owner kept
 KEPT_SAMPLE = 20      # "a sample of sincere uses"; the spec gives no number
 NOTE = 300
 RANDOM, UNCERTAIN, KEPT, PLANTED = "random", "least-certain", "kept", "planted"
@@ -89,7 +91,9 @@ def _bank(testset: TestSet | None, taken: set[str], kept_kinds: set[str], remova
     to kinds the real items also have, or a planted one would stand out."""
     kinds = {"strong": STORY, "slur": STORY, "crude": INNOCENT, "blasphemy": SINCERE}
     for title in testset.all() if testset else ():
-        script = testset.store.load_transcript(title.title) if title.role == DESIGN else None
+        if title.role != DESIGN or testset.is_held_back(title.title, title.source):
+            continue  # a held-back title's answers never leave the test set
+        script = testset.store.load_transcript(title.title)
         if script is None or title.title in taken:
             continue
         for m in title.marks:
@@ -124,6 +128,16 @@ def _invented(scripts: dict[str, Transcript], records: list[TitleRecord], avoid:
                                       KEEP), [t.i]
 
 
+def _one_way(keys: Iterable[Key], config: dict) -> str | None:
+    """Why the planted mistakes can't catch a reviewer that always says the same, or None if they can."""
+    least = config["review"]["planted_missed_max"] + 1
+    found = [k.expected for k in keys if k.why == PLANTED]
+    if min(found.count(KEEP), found.count(REMOVE)) >= least:
+        return None
+    return f"the planted mistakes need at least {least} words that should go and {least} that should stay, and have " \
+           f"{found.count(REMOVE)} and {found.count(KEEP)}; this week's review can't be checked, so it won't count"
+
+
 def plan_week(records: Iterable[TitleRecord], store: Store, config: dict, seed: int, testset: TestSet | None = None,
               still_heard: Callable[[str], list[Token] | None] = lambda title: None) -> Batch:
     """`records` are the week's new titles. `still_heard` gives what a recogniser heard on the clean track; titles
@@ -131,7 +145,7 @@ def plan_week(records: Iterable[TitleRecord], store: Store, config: dict, seed: 
     rng, review, notes = random.Random(seed), config["review"], []
     week, scripts = [], {}
     for r in sorted(records, key=lambda r: r.title):
-        if testset and testset.is_held_back(r.title):
+        if testset and testset.is_held_back_record(r):
             continue  # judged only by people, and the reviewer also suggests changes
         script = store.load_transcript(r.title)
         if script is None:
@@ -166,10 +180,15 @@ def plan_week(records: Iterable[TitleRecord], store: Store, config: dict, seed: 
         lines = {i["line"] for i, _ in items}
         bank = list(_bank(testset, set(whole), {k.keep_kind for _, k in items if k.state == KEEP}, bool(removed)))
         rng.shuffle(bank)
+        # Both kinds of mistake, or a reviewer that always gives the same answer would pass.
+        least = review["planted_missed_max"] + 1
+        gone_wrong = [x for x in bank if x[1].expected == REMOVE]
+        should_go = min(len(gone_wrong), rng.randint(least, max(least, review["planted"] - least)))
         planted = 0
-        for source in (bank, _invented(scripts, week, set(whole), groups, rng)):
+        for source, room in ((gone_wrong, should_go), ([x for x in bank if x[1].expected == KEEP], review["planted"]),
+                             (_invented(scripts, week, set(whole), groups, rng), review["planted"])):
             for script, key, tokens in source:
-                if planted == review["planted"]:
+                if planted == min(room, review["planted"]):
                     break
                 item = _item(script, key.state, key.category, key.text, tokens, key.keep_kind)
                 if (key.title, round(key.start, 1)) in shown or item["line"] in lines:
@@ -181,6 +200,8 @@ def plan_week(records: Iterable[TitleRecord], store: Store, config: dict, seed: 
         if planted < review["planted"]:
             raise ReviewError(f"only {planted} of {review['planted']} mistakes could be planted, so this week's "
                               "review couldn't be checked")
+        if one_way := _one_way((k for _, k in items), config):
+            notes.append(one_way)
     rng.shuffle(items)
     ids = [f"r{n:03}" for n in range(len(items))]
     read = {f"t{n}": dialogue.lines(Transcript(t, "film", scripts[t].source, 0, None, None, heard[t]))
@@ -230,7 +251,7 @@ def check_answer(batch: Batch, raw: Any) -> dict:
 
 @dataclass
 class Week:
-    void: bool                      # too many planted mistakes missed: nothing from this week counts
+    void: str | None                # why nothing from this week counts, or None if it does
     planted_missed: int
     wrong_random: tuple[int, int]   # wrong decisions among the random edits, the only fair sample
     broken_random: tuple[int, int]  # sentences that no longer work, among the same
@@ -243,7 +264,10 @@ def assess(batch: Batch, answer: dict, config: dict) -> Week:
     by_id = {v["id"]: v for v in answer["items"]}
     missed = sum(by_id[i]["decision"] != k.expected for i, k in batch.key.items() if k.why == PLANTED)
     fair = [by_id[i] for i, k in batch.key.items() if k.why == RANDOM]
-    return Week(missed > config["review"]["planted_missed_max"], missed,
+    void = _one_way(batch.key.values(), config)
+    if missed > config["review"]["planted_missed_max"]:
+        void = f"{missed} planted mistakes were missed"
+    return Week(void, missed,
                 (sum(v["decision"] == KEEP for v in fair), len(fair)),
                 (sum(v["sense"] is False for v in fair), len(fair)),
                 sum(by_id[i]["decision"] == REMOVE for i, k in batch.key.items() if k.why == KEPT),
@@ -253,13 +277,16 @@ def assess(batch: Batch, answer: dict, config: dict) -> Week:
 # ---------- does the reviewer qualify? ----------
 
 def qualification_batch(testset: TestSet, run: Run, seed: int) -> Batch:
-    """The owner's own M1 verdicts, asked again of the reviewer in the usual form. Held-back titles stay out."""
-    items = []
-    for title in testset.all():
-        script = testset.store.load_transcript(title.title)
-        if not title.m1 or title.role != DESIGN or script is None or title.title not in run.titles:
-            continue
-        pairs = outcome(title, run.titles[title.title].words).pairs
+    """The owner's own M1 verdicts, asked again of the reviewer in the usual form. Held-back titles stay out. All
+    five titles must be finished: a part of them could be the easy part."""
+    titles, items = [t for t in testset.all() if t.m1 and t.role == DESIGN], []
+    if len(titles) < M1_TITLES:
+        raise ReviewError(f"only {len(titles)} of the {M1_TITLES} M1 titles are in the test set")
+    for title in titles:
+        script, done = testset.store.load_transcript(title.title), testset.in_run(title, run)
+        if problems := title.problems() + ([] if script and done else ["missing from the run"]):
+            raise ReviewError(f"{title.title}: {'; '.join(problems)}")
+        pairs = outcome(title, done.words).pairs
         for m in title.marks:
             w = pairs.get(m.id)
             if m.judged_by == OWNER and w is not None:
@@ -278,16 +305,29 @@ class Qualification:
     agreed: int
     asked: int
     interval: tuple[float, float] | None
+    why: str = ""                   # why not
 
 
 def qualify(batch: Batch, answer: dict, config: dict) -> Qualification:
     answer = check_answer(batch, answer)
     asked = len(batch.key)
     if not asked or any(k.why != "qualify" for k in batch.key.values()):
-        return Qualification(False, 0, 0, None)
-    agreed = sum(v["decision"] == batch.key[v["id"]].expected for v in answer["items"])
-    return Qualification(agreed / asked >= config["targets"]["reviewer_agreement_min"], agreed, asked,
-                         ratio_interval(agreed, asked))
+        return Qualification(False, 0, 0, None, "no owner's verdicts to compare with")
+    right = {REMOVE: [], KEEP: []}
+    for v in answer["items"]:
+        wanted = batch.key[v["id"]].expected
+        right[wanted].append(v["decision"] == wanted)
+    agreed, need = sum(map(sum, right.values())), config["targets"]["reviewer_agreement_min"]
+    why = ""
+    if asked < MIN_QUALIFY:
+        why = f"only {asked} verdicts to compare with; {MIN_QUALIFY} are needed"
+    elif min(map(len, right.values())) < MIN_EACH_WAY:
+        why = f"needs at least {MIN_EACH_WAY} words the owner removed and {MIN_EACH_WAY} the owner kept"
+    elif agreed / asked < need:
+        why = f"agrees on {agreed} of {asked}, and {need:.0%} is needed"
+    elif any(sum(x) * 2 <= len(x) for x in right.values()):
+        why = "gives nearly always the same answer"  # which can reach 95% if nearly all words were removed
+    return Qualification(not why, agreed, asked, ratio_interval(agreed, asked), why)
 
 
 def to_cases(batch: Batch, answer: dict, config: dict, qualification: Qualification, store: Store, testset: TestSet,
@@ -301,7 +341,7 @@ def to_cases(batch: Batch, answer: dict, config: dict, qualification: Qualificat
     for v in answer["items"]:
         k = batch.key[v["id"]]
         script = store.load_transcript(k.title)
-        if k.why == PLANTED or testset.is_held_back(k.title) or script is None:
+        if k.why == PLANTED or script is None or testset.is_held_back(k.title, script.source):
             continue
         kind = None
         if v["decision"] == KEEP:
@@ -311,7 +351,7 @@ def to_cases(batch: Batch, answer: dict, config: dict, qualification: Qualificat
     for v in answer["titles"]:  # listed words that are still on the clean track
         name = batch.whole[v["id"]]
         script = store.load_transcript(name)
-        if testset.is_held_back(name) or script is None:
+        if script is None or testset.is_held_back(name, script.source):
             continue
         for h in v["heard"]:
             wanted = set(normalise(h["text"]).split())

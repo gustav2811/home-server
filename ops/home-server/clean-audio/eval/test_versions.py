@@ -164,6 +164,91 @@ class Comparing(Library):
             self.set.save(t)
         self.assertEqual(self.codes(old, new), ["more-innocent-lost"])
 
+    def cut(self, run, reach, *texts, name=None):
+        """The same run with wider cuts around some words."""
+        run = copy.deepcopy(run)
+        run.version = run.label = "wide"
+        for title in [name] if name else ["h1.mkv", "h2.mkv", "d.mkv"]:
+            tokens = self.scripts[title].tokens
+            for w in run.titles[title].words:
+                if w.text in texts:
+                    line = tokens[max(0, w.tokens[0] - reach):w.tokens[0] + reach + 1]
+                    w.cut_tokens, w.cut_start, w.cut_end = [t.i for t in line], line[0].start, line[-1].end
+                    run.titles[title].after[w.id] = " ".join(
+                        t.text for t in tokens if t.cue == tokens[w.tokens[0]].cue and t.i not in w.cut_tokens)
+        return run
+
+    def test_wider_cuts_dont_win(self):
+        self.mark()
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        wide = self.cut(new, 1, "banana")
+        self.assertEqual(self.codes(old, wide), ["wider-cuts"])
+        self.assertEqual(compare(self.set, old, wide, self.config).counts[HELD_BACK]["extra"], [0, 4])
+        self.assertEqual(self.codes(wide, new), ["not-better"])
+        self.assertEqual(self.codes(old, self.cut(new, 1, "savanna")), [])  # a new catch may have a best cut
+        self.assertEqual(self.codes(old, self.cut(new, 3, "savanna")), ["cut-too-wide"])  # but not a whole line
+
+    def test_a_person_can_approve_a_wider_cut(self):
+        self.mark()
+        old, new = self.run_version("7"), self.cut(self.run_version("8", savanna="banana"), 1, "banana")
+        self.assertEqual(import_run(self.set, new), (0, 3))  # one a title: the cuts that aren't wider need no answer
+        for name in ("h1.mkv", "h2.mkv", "d.mkv"):
+            t = self.set.load(name)
+            t.edits[0].sense, t.edits[0].sense_by = name != "d.mkv", OWNER
+            self.set.save(t)
+        result = compare(self.set, old, new, self.config)
+        self.assertEqual([(r.code, r.text[:6]) for r in result.reasons], [("wider-cuts", "design")])
+        t = self.set.load("d.mkv")
+        t.edits[0].sense = True
+        self.set.save(t)
+        self.assertEqual(self.codes(old, new), [])
+        self.assertEqual(self.codes(old, self.cut(new, 2, "banana")), ["cut-too-wide", "wider-cuts"])  # another cut
+
+    def test_cuts_in_the_wrong_place(self):
+        self.mark()
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        nowhere = copy.deepcopy(new)
+        for t in nowhere.titles.values():
+            for w in t.words:
+                if w.decision == REMOVE:
+                    w.cut_start = w.cut_end = 0.0
+        self.assertEqual(self.codes(old, nowhere), ["invalid-cut"])
+        late = Store(self.tmp / "late")
+        for s in self.scripts.values():
+            s = copy.deepcopy(s)
+            s.recogniser, s.duration = "late", s.duration + 1
+            for t in s.tokens:
+                t.start, t.end = t.start + 0.9, t.end + 0.9
+            late.save_transcript(s)
+        shifted = self.run_version("9", store=late, savanna="banana")
+        self.assertIn("strong-word-lost", self.codes(old, shifted, new_recogniser=True))
+
+    def test_repeated_words_can_pass(self):
+        self.scripts["h3.mkv"] = script = transcript("h3.mkv", ["banana banana banana", "hi there savanna"])
+        save(self.store, script)
+        search_title(self.set, script, words(savanna="banana"), HELD_BACK)
+        self.mark("h1.mkv", "h2.mkv", "d.mkv", "h3.mkv")
+        self.assertEqual(self.codes(self.run_version("7"), self.run_version("8", savanna="banana")), [])
+
+    def test_unmarked_removals_on_design_titles_block(self):
+        self.mark()
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        mate = self.run_version("9", savanna="banana", mate="banana").titles["d.mkv"]
+        new.titles["d.mkv"] = mate
+        self.assertEqual(self.codes(old, new), ["design-unmarked"])
+        old.titles["d.mkv"].words += [w for w in mate.words if w.text == "mate"]  # the current one did the same
+        self.assertEqual(self.codes(old, new), [])
+
+    def test_a_renamed_title_is_found_and_one_file_in_both_roles_is_refused(self):
+        self.mark()
+        old, new = self.run_version("7"), self.run_version("8", savanna="banana")
+        for run in (old, new):
+            run.titles["renamed.mkv"] = run.titles.pop("h1.mkv")
+        self.assertEqual(self.codes(old, new), [])
+        source, d = self.scripts["h1.mkv"].source, self.scripts["d.mkv"].source
+        self.store.save(TitleRecord("d.mkv", "film", READY, "v", source, d, ["mis"]))
+        self.assertIn("held-back-exposed", self.codes(old, new))
+
     def test_the_designer_learns_nothing_about_held_back_titles(self):
         self.mark()
         old, better = self.run_version("7"), self.run_version("8", savanna="banana")
@@ -202,8 +287,26 @@ class Replaying(Library):
         self.mark()
         self.assertIn("title-missing", self.codes(self.run_version("8"), run))
 
+    def test_a_cut_that_doesnt_fit_its_words_fails_the_title(self):
+        def broken(change):
+            def careless(script, words, judge, config):
+                found = decide(script, words, judge, config)
+                for w in found:
+                    change(w)
+                return found
+            return replay(self.store, ["h1.mkv"], careless, WORDS, StandInJudge(), self.config, version("7"), self.tmp / "c")
+        for change in (lambda w: setattr(w, "cut_end", 0.0), lambda w: setattr(w, "cut_end", w.end + 3),
+                       lambda w: setattr(w, "cut_tokens", [w.tokens[0], 999])):
+            self.assertEqual(list(broken(change).failed), ["h1.mkv"])
+        self.assertEqual(broken(lambda w: None).failed, {})
+
     def test_run_file(self):
         run = self.run_version("7")
+        bad = copy.deepcopy(run)
+        bad.titles["h1.mkv"].words[0].cut_end = 0.0
+        bad.save(self.tmp / "bad.json")
+        with self.assertRaisesRegex(ReplayError, "cover"):
+            Run.load(self.tmp / "bad.json")
         run.save(self.tmp / "run.json")
         self.assertEqual(Run.load(self.tmp / "run.json"), run)
         data = json.loads((self.tmp / "run.json").read_text())
@@ -294,6 +397,17 @@ class CommandLine(Library):
         self.assertIn("only 0 of the 5 hand-counted titles", text)
         self.assertIn("4 of 6", self.call("score", self.tmp / "7.json", "--scope", "held-back")[1])
         self.assertIn("complete", self.call("status")[1])
+
+        heard = Store(self.tmp / "new-model")  # a better speech model: other transcripts, the same settings
+        for script in self.scripts.values():
+            script = copy.deepcopy(script)
+            script.recogniser = "better"
+            for t in script.tokens:
+                t.text = t.text.replace("savanna", "banana")
+            heard.save_transcript(script)
+        self.assertEqual(self.call("replay", *wired, "--label", "9", "--transcripts", heard.root, "--out", self.tmp / "9.json")[0], 0)
+        self.assertEqual(self.call("compare", self.tmp / "7.json", self.tmp / "9.json")[0], 1)
+        self.assertEqual(self.call("compare", self.tmp / "7.json", self.tmp / "9.json", "--new-recogniser")[0], 0)
 
         (self.tmp / "lib").mkdir()
         (self.tmp / "lib" / "new.mkv").write_bytes(b"video")

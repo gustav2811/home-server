@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from contract.config import load_config
-from contract.record import KEEP, REMOVE, SINCERE, STORY, WordRecord, to_dict
+from contract.record import KEEP, READY, REMOVE, SINCERE, STORY, Fingerprint, Store, TitleRecord, WordRecord, to_dict
 
 from . import dialogue
 from .replay import REPLAY, Run, RunTitle
@@ -34,7 +34,7 @@ def mark(n, start, text="banana", verdict=REMOVE, category="strong", by=OWNER, e
 
 def rec(n, start, text="banana", decision=REMOVE, category="strong", end=None, cut=None, **kw):
     end = start + 0.4 if end is None else end
-    a, b = cut or (start - 0.05, end + 0.05)
+    a, b = cut or (max(0, start - 0.05), end + 0.05)
     return WordRecord(f"w{n}", start, end, category, "both", text, decision, "why",
                       keep_kind=None if decision == REMOVE else kw.pop("keep_kind", SINCERE),
                       cut_start=a if decision == REMOVE else None, cut_end=b if decision == REMOVE else None, **kw)
@@ -339,6 +339,119 @@ class Search(Tmp):
         self.assertEqual([t.text for t in script.tokens], ["What", "the", "banana", "<script>x</script>", "pumpkin"])
         self.assertAlmostEqual(script.tokens[2].start, 2.333, 2)
         self.assertEqual((script.cues[1].start, script.duration), (3600.5, 3601.5))
+
+
+class Cuts(Tmp):
+    """What a cut really covers, and what else it takes."""
+
+    def setUp(self):
+        super().setUp()
+        self.script = transcript("a.mkv", ["one two banana four five six seven"])  # banana is at 1.0 to 1.4
+
+    def out(self, word, *marks, **kw):
+        t = TestTitle("a.mkv", "film", DESIGN, self.script.source, self.script.duration, marks=list(marks) or [mark(0, 1)])
+        return outcome(t, [word], self.script, **kw)
+
+    def test_a_removal_counts_only_where_it_covers_the_word(self):
+        for start, end, caught in ((0.95, 1.45, 1), (1.1, 1.6, 1), (1.9, 2.4, 0), (1.35, 1.8, 0)):
+            with self.subTest(start):
+                o = self.out(rec(0, start + .05, end=end - .05))
+                self.assertEqual((len(o.caught), len(o.missed)), (caught, 1 - caught))
+        moved = rec(0, 1.35, end=1.75)
+        self.assertEqual(len(self.out(moved, tolerance=0.5).caught), 1)  # finished titles: times moved to the sound
+
+    def test_impossible_cuts_are_refused(self):
+        for cut in ((0.0, 0.0), (1.1, 1.45), (0.9, 1.2), (float("nan"), 2), (0.9, 99), (-1, 2), (None, None), ("0", 2)):
+            with self.subTest(cut), self.assertRaises(TestSetError):
+                self.out(rec(0, 1, cut=cut))
+        with self.assertRaises(TestSetError):
+            self.out(rec(0, 1, tokens=[2], cut_tokens=[2, 4]))
+        with self.assertRaises(TestSetError):
+            self.out(rec(0, 1, tokens=[2], cut_tokens=[3]))
+
+    def test_other_words_in_a_cut_are_counted(self):
+        extra = lambda *a, **kw: sum(x.count for x in self.out(*a, **kw).extras)
+        self.assertEqual(extra(rec(0, 1)), 0)
+        self.assertEqual(extra(rec(0, 1, cut=(0.45, 1.45))), 1)
+        self.assertEqual(extra(rec(0, 1, cut=(0, 3.45))), 6)
+        self.assertEqual(extra(rec(0, 1, cut=(0, 3.45)), mark(0, 1), mark(1, 1.5, "four", KEEP)), 5)  # that one is lost
+        # Rough times can't say which words went, so there the cut's own list counts.
+        self.assertEqual(extra(rec(0, 1, tokens=[2], cut_tokens=[1, 2, 3], cut=(0.45, 1.95)), mark(0, 1, slack=2.5)), 2)
+
+    def test_a_cut_beyond_the_limit_loses_innocent_words(self):
+        for title, cut in (("a.mkv", (0, 3.45)), ("b.mkv", (0.45, 1.45))):
+            t = self.set.add_title(transcript(title, ["one two banana four five six seven"]), DESIGN)
+            t.marks = [mark(0, 1)]
+            self.set.save(t)
+            run = Run("v", "v", {}, REPLAY, {title: RunTitle(t.source, "film", t.duration, "x", "", "", [rec(0, 1, cut=cut)])})
+            self.assertEqual(score(self.set, run, self.config, "all").row("innocent").count, 3 if title == "a.mkv" else 0)
+            self.set._path(title).unlink()
+
+
+class Repeats(Tmp):
+    def test_every_spoken_word_gets_its_own_mark(self):
+        script = transcript("a.mkv", ["banana banana banana"])
+        for added in (3, 0):  # and searching again adds nothing
+            title, n = search_title(self.set, script, WORDS, DESIGN)
+            self.assertEqual((n, [m.start for m in title.marks]), (added, [0, 0.5, 1.0]))
+        self.set.add_case(script, 0.5, 0.9, "banana", "strong", REMOVE, OWNER, "report")
+        self.assertEqual([m.verdict for m in self.set.load("a.mkv").marks], [None, REMOVE, None])
+
+    def test_two_words_never_share_one_mark(self):
+        script = transcript("a.mkv", ["banana"])
+        self.set.add_title(script, DESIGN)
+        self.set.add_unmarked("a.mkv", [dict(start=0, end=0.4, text="banana", category="strong")], "system")
+        both = [dict(start=0, end=0.4, text="banana", category="strong"), dict(start=0.1, end=0.4, text="banana", category="strong")]
+        self.assertEqual(self.set.add_unmarked("a.mkv", both, "system"), 1)
+
+
+class Identity(Tmp):
+    """A title is its file, whatever it is called."""
+
+    def finished(self, name, source, output, previous=None):
+        Store(self.tmp).save(TitleRecord(name, "film", READY, "v", source, output, ["mis"], previous_title=previous))
+
+    def setUp(self):
+        super().setUp()
+        self.old = transcript("old.avi", ["what the banana"])
+        self.set.add_title(self.old, HELD_BACK)
+
+    def refused(self, script):
+        self.assertTrue(self.set.is_held_back(script.title, script.source))
+        with self.assertRaises(TestSetError):
+            self.set.add_case(script, 1, 1.4, "banana", "strong", KEEP, REVIEWER, "weekly-review", SINCERE)
+        with self.assertRaisesRegex(TestSetError, "already held-back"):
+            self.set.add_title(script, DESIGN)
+        self.assertEqual(self.set.design_material(), [])
+
+    def test_renamed(self):
+        script = copy.deepcopy(self.old)
+        script.title = "new name.avi"
+        self.refused(script)
+        # A person's report still lands on the title itself.
+        self.assertTrue(self.set.add_case(script, 1, 1.4, "banana", "strong", REMOVE, PERSON, "report"))
+        self.assertEqual([(t.title, len(t.marks)) for t in self.set.all()], [("old.avi", 1)])
+
+    def test_finished_converted_and_renamed_again(self):
+        done, again = Fingerprint(8, "done"), Fingerprint(9, "again")
+        self.finished("old.mkv", self.old.source, done, "old.avi")
+        self.finished("renamed.mkv", done, again)
+        for name, source in (("old.mkv", done), ("renamed.mkv", again), ("third name.mkv", again)):
+            with self.subTest(name):
+                script = transcript(name, ["what the banana"])
+                script.source = source
+                self.refused(script)
+        self.assertFalse(self.set.is_held_back("other.mkv", Fingerprint(7, "x")))
+
+    def test_a_link_found_out_later_still_closes_design_material(self):
+        done = Fingerprint(8, "done")
+        script = transcript("other.mkv", ["secret banana here"])
+        script.source = done
+        self.set.add_case(script, 1, 1.4, "banana", "strong", REMOVE, OWNER, "report")
+        self.assertEqual(len(self.set.design_material()), 1)
+        self.finished("other.mkv", self.old.source, done, "old.avi")
+        self.assertEqual(self.set.design_material(), [])
+        self.assertEqual(self.set.conflicts(), ["other.mkv and old.avi"])
 
 
 if __name__ == "__main__":

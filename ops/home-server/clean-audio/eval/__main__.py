@@ -134,7 +134,7 @@ def run(args: argparse.Namespace) -> int:
         if args.sample:
             titles = replay.choose_sample(titles, args.sample, args.seed)
         done = replay.replay(source, titles, attribute(args.decide), words, judge, config,
-                             replay.version_for(config, words, judge), state / "eval" / "judge-cache", args.label,
+                             replay.version_for(config, words, judge, replay.recogniser_of(source)), state / "eval" / "judge-cache", args.label,
                              len(every) if args.sample else None)
         done.save(args.out)
         print(f"Version {done.label} ({done.version}): {len(done.titles)} titles replayed, {len(done.failed)} failed")

@@ -74,7 +74,7 @@ def decide(script: Transcript, words: WordList, judge, config: dict) -> list[Wor
         keep = f"w{n}" in kept
         out.append(WordRecord(f"w{n}", t.start, t.end, group, "both", t.text, KEEP if keep else REMOVE, "why",
                               [t.i], (SINCERE if group == BLASPHEMY else INNOCENT) if keep else None,
-                              [] if keep else [t.i], None if keep else t.start - .05, None if keep else t.end + .05,
+                              [] if keep else [t.i], None if keep else max(0.0, t.start - .05), None if keep else t.end + .05,
                               0.9, by))
     return out
 

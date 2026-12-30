@@ -165,12 +165,13 @@ def search_title(testset: TestSet, transcript: Transcript, words: WordList, role
     """Adds the title if needed, and queues every hit for marking. Safe to repeat: existing marks stay."""
     if not any(normalise(t.text) for t in transcript.tokens):
         raise TestSetError(f"{transcript.title}: no dialogue to search")
-    title = testset.add_title(transcript, role, m1)
-    script = testset.store.load_transcript(title.title) or transcript
-    added = testset.add_unmarked(title.title, [{**h, "slack": slack} for h in WideSearch(words).hits(script)],
-                                 "wide-search")
-    title = testset.load(title.title)
-    title.searched = digest([to_dict(script)["tokens"], words.groups])
-    testset.save(title)
-    return title, added
+    with testset.locked():
+        title = testset.add_title(transcript, role, m1)
+        script = testset.store.load_transcript(title.title) or transcript
+        added = testset.add_unmarked(title.title, [{**h, "slack": slack} for h in WideSearch(words).hits(script)],
+                                     "wide-search")
+        title = testset.load(title.title)
+        title.searched = digest([to_dict(script)["tokens"], words.groups])
+        testset.save(title)
+        return title, added
 

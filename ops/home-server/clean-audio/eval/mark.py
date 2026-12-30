@@ -7,23 +7,26 @@ Each answer is on disk before the next question appears.
 """
 from __future__ import annotations
 
+import contextlib
 import hmac
 import re
 import secrets
 import threading
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, Iterator
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from contract.config import normalise
 from contract.record import GROUPS, INNOCENT, KEEP, REMOVE, SINCERE, STORY, STORY_GROUPS, Store
 
 from . import dialogue
-from .testset import OWNER, PEOPLE, ROUGH_SLACK, Mark, TestSet, TestSetError, TestTitle
+from .testset import OWNER, PEOPLE, RANK, ROUGH_SLACK, Mark, TestSet, TestSetError, TestTitle
 
 HERE = Path(__file__).parent
 FILES = {"/page.css": ("text/css; charset=utf-8", "page.css"), "/page.js": ("text/javascript; charset=utf-8", "page.js")}
@@ -55,6 +58,16 @@ def read_clock(text: str) -> float:
     return float(total)
 
 
+@dataclass
+class Step:
+    """One answer, for undo: only the items it touched, as they were and as it left them."""
+    title: str
+    where: str                      # the page to go back to
+    before: dict[tuple[str, str], Any] = field(default_factory=dict)  # (marks or edits, id) -> item; None if added
+    after: dict[tuple[str, str], Any] = field(default_factory=dict)
+    count_done: tuple[bool, bool] | None = None
+
+
 class Desk:
     """The state behind the page: reading, answering and undoing. Knows nothing about HTTP."""
 
@@ -63,7 +76,13 @@ class Desk:
             raise ValueError(who)
         self.testset, self.who = testset, who
         self.lock = threading.RLock()
-        self.past: list[tuple[str, str, list, bool]] = []  # title, where to go back to, items before, count_done
+        self.past: list[Step] = []
+
+    @contextlib.contextmanager
+    def hold(self) -> Iterator[None]:
+        """From reading a title until it is saved: against our own threads, other servers and the commands."""
+        with self.lock, self.testset.locked():
+            yield
 
     def title(self, key: str) -> TestTitle:
         found = self.testset.by_key(key) if re.fullmatch(r"[0-9a-f]{32}", key) else None
@@ -71,94 +90,113 @@ class Desk:
             raise Refused(404, "No such title.")
         return found
 
-    def _remember(self, title: TestTitle, where: str) -> None:
-        self.past.append((title.title, where, deepcopy([title.marks, title.edits]), title.count_done))
+    def _change(self, title: TestTitle, where: str, change) -> None:
+        """Applies a change, saves it, and remembers just what it touched."""
+        def items() -> dict:
+            return {(kind, x.id): x for kind in ("marks", "edits") for x in getattr(title, kind)}
+        before, counted = deepcopy(items()), title.count_done
+        change()
+        after = items()
+        self.testset.save(title)  # if this fails there is nothing to undo
+        touched = [k for k in after if before.get(k) != after[k]]
+        self.past.append(Step(title.title, where, {k: before.get(k) for k in touched},
+                              deepcopy({k: after[k] for k in touched}),
+                              (counted, title.count_done) if counted != title.count_done else None))
         del self.past[:-UNDO]
 
-    def _save(self, title: TestTitle) -> None:
-        try:
-            self.testset.save(title)
-        except Exception:
-            self.past.pop()  # nothing was saved, so there is nothing to undo
-            raise
+    def _may(self, judged_by: str | None) -> None:
+        if RANK[judged_by] > RANK[self.who]:
+            raise Refused(409, "The owner has already answered this one, and that answer stays.")
 
     def answer(self, key: str, mark_id: str, answer: str, ambiguous: bool, same: bool = False) -> None:
-        with self.lock:
+        with self.hold():
             title = self.title(key)
             mark = title.mark(mark_id)
             if answer not in (REMOVE, KEEP, STORY) or (answer == STORY and mark.category not in STORY_GROUPS):
                 raise Refused(400, "That answer isn't possible for this word.")
-            self._remember(title, f"/word?{urlencode({'t': key, 'm': mark_id})}")
-            for m in [mark, *(alike(title, mark) if same else [])]:
-                m.verdict, m.judged_by = (KEEP if answer == STORY else answer), self.who
-                m.keep_kind = None if answer == REMOVE else STORY if answer == STORY else \
-                    SINCERE if m.category == "blasphemy" else INNOCENT
-                m.ambiguous = ambiguous
-                m.judged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            self._save(title)
+            self._may(mark.judged_by)
+
+            def change() -> None:
+                for m in [mark, *(alike(title, mark) if same else [])]:
+                    m.verdict, m.judged_by = (KEEP if answer == STORY else answer), self.who
+                    m.keep_kind = None if answer == REMOVE else STORY if answer == STORY else \
+                        SINCERE if m.category == "blasphemy" else INNOCENT
+                    m.ambiguous = ambiguous
+                    m.judged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self._change(title, f"/word?{urlencode({'t': key, 'm': mark_id})}", change)
 
     def add(self, key: str, when: str, text: str, category: str) -> None:
         """A listed word that a person heard and the page doesn't show."""
-        with self.lock:
+        with self.hold():
             title = self.title(key)
             start, text = read_clock(when), text.strip()
             if not normalise(text) or len(text) > 100 or category not in GROUPS:
                 raise Refused(400, "Fill in the word and its group.")
             if title.duration and start > title.duration:
                 raise Refused(400, "That is after the end.")
-            self._remember(title, f"/title?t={key}")
-            title.marks.append(Mark(self.testset.new_id(title.marks, "m"), start, start + 1, text, category,
-                                    "hand-count", "added", ROUGH_SLACK, REMOVE, None, False, self.who,
-                                    datetime.now(timezone.utc).isoformat(timespec="seconds")))
-            self._save(title)
+            heard = Mark(self.testset.new_id(title.marks, "m"), start, start + 1, text, category, "hand-count", "added",
+                         ROUGH_SLACK, REMOVE, None, False, self.who,
+                         datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            self._change(title, f"/title?t={key}", lambda: title.marks.append(heard))
 
     def count_done(self, key: str, done: bool) -> None:
-        with self.lock:
+        with self.hold():
             title = self.title(key)
             if not title.m1:
                 raise Refused(400, "Only the M1 titles are counted by hand.")
-            self._remember(title, f"/title?t={key}")
-            title.count_done = done
-            self._save(title)
+            self._change(title, f"/title?t={key}", lambda: setattr(title, "count_done", done))
 
     def _edit(self, key: str, edit_id: str):
         title = self.title(key)
         if title.unmarked:
             raise Refused(409, "Mark every word of this title first.")
+        if title.m1 and not title.count_done:  # the cuts would show which words the system found
+            raise Refused(409, "Finish counting this title by hand first.")
         for e in title.edits:
             if e.id == edit_id:
                 return title, e
         raise Refused(404, "No such cut.")
 
     def sense(self, key: str, edit_id: str, ok: bool) -> None:
-        with self.lock:
+        with self.hold():
             title, edit = self._edit(key, edit_id)
-            self._remember(title, f"/sentence?{urlencode({'t': key, 'e': edit_id})}")
-            for e in title.edits:  # the same words left over at the same place: one answer
-                if (e.before, e.after) == (edit.before, edit.after) and abs(e.start - edit.start) < 1:
-                    e.sense, e.sense_by = ok, self.who
-            self._save(title)
+            self._may(edit.sense_by)
+
+            def change() -> None:
+                for e in title.edits:  # the same words left over at the same place: one answer
+                    if (e.before, e.after) == (edit.before, edit.after) and abs(e.start - edit.start) < 1 \
+                            and RANK[e.sense_by] <= RANK[self.who]:
+                        e.sense, e.sense_by = ok, self.who
+            self._change(title, f"/sentence?{urlencode({'t': key, 'e': edit_id})}", change)
 
     def rate(self, key: str, edit_id: str, score: int) -> None:
-        with self.lock:
+        with self.hold():
             title, edit = self._edit(key, edit_id)
             if score not in RATINGS:
                 raise Refused(400, "Choose 1 to 5.")
-            self._remember(title, f"/listen?{urlencode({'t': key, 'e': edit_id})}")
-            edit.ratings[self.who] = score
-            self._save(title)
+            self._change(title, f"/listen?{urlencode({'t': key, 'e': edit_id})}",
+                         lambda: edit.ratings.update({self.who: score}))
 
     def undo(self) -> str:
-        with self.lock:
+        with self.hold():
             if not self.past:
                 return "/"
-            name, where, items, done = self.past[-1]
-            title = self.testset.load(name)
-            title.marks, title.edits = items
-            title.count_done = done
+            step = self.past[-1]
+            title = self.testset.load(step.title)
+            now = {(kind, x.id): x for kind in ("marks", "edits") for x in getattr(title, kind)}
+            if any(now.get(k) != x for k, x in step.after.items()) \
+                    or (step.count_done and title.count_done != step.count_done[1]):
+                self.past.pop()
+                raise Refused(409, "Somebody has changed this since, so it can't be undone here.")
+            for (kind, item_id), old in step.before.items():
+                items = getattr(title, kind)
+                n = next(n for n, x in enumerate(items) if x.id == item_id)
+                items[n:n + 1] = [] if old is None else [deepcopy(old)]
+            if step.count_done:
+                title.count_done = step.count_done[0]
             self.testset.save(title)
             self.past.pop()
-            return where
+            return step.where
 
 
 def alike(title: TestTitle, mark: Mark) -> list[Mark]:
@@ -239,8 +277,9 @@ class Pages:
                     '<kbd>Enter</kbd></a></div>'
         if title.edits:
             body += "<h2>The cuts</h2>"
-            if words:
-                body += "<p class=dim>These open once every word is marked, so they can't influence you.</p>"
+            if words or (title.m1 and not title.count_done):
+                body += "<p class=dim>These open once every word is marked" \
+                        f"{' and the hand count is finished' if title.m1 else ''}, so they can't influence you.</p>"
             else:
                 for path, left, what in (("sentence", sentences, "Does the sentence still work?"),
                                          ("listen", ratings, "How does it sound?")):
@@ -304,7 +343,8 @@ class Pages:
             return f'<button name=answer value={value} data-key={shortcut} class="{css}{picked}"' \
                    f'{" aria-pressed=true" if picked else ""}>{label} <kbd>{shortcut.upper()}</kbd></button>'
 
-        same = len(alike(title, mark))
+        fixed = RANK[mark.judged_by] > RANK[self.desk.who]  # the owner's answer, seen by someone else
+        same = 0 if fixed else len(alike(title, mark))
         body = f'<a class=dim href="/title?t={key}">{escape(name(title))}</a>'
         body += self.progress(len(title.marks) - len(title.unmarked), len(title.marks), "words marked")
         body += f"<h1>&ldquo;{escape(mark.text)}&rdquo;</h1><div class=dim>{clock(mark.start)}, might be " \
@@ -317,7 +357,8 @@ class Pages:
         if same:
             inside += "<label class=check><input type=checkbox name=same value=1 data-key=a><span>Same answer for the " \
                       f"other {same} spelled like this <kbd>A</kbd></span></label>"
-        body += self.form("/word", inside, t=key, m=mark.id)
+        body += "<div class=card>The owner has already answered this one.</div>" if fixed else \
+            self.form("/word", inside, t=key, m=mark.id)
         links = [(ids[n - 1], "ArrowLeft", "&larr; Previous") if n else None,
                  (ids[n + 1], "ArrowRight", "Next &rarr;") if n + 1 < len(ids) else None]
         left, right = (f'<a data-key={k} href="/word?t={key}&amp;m={escape(i)}">{label}</a>' if link else "<span></span>"
@@ -407,12 +448,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Host", "").lower() not in self.server.hosts:
                 raise Refused(421, "Unknown host name.")
             work()
-        except (Refused, TestSetError, OSError) as exc:
+        except (Refused, ValueError, OSError) as exc:
             if isinstance(exc, (BrokenPipeError, ConnectionError, TimeoutError)):
                 self.close_connection = True
                 return
-            status = exc.status if isinstance(exc, Refused) else 400 if isinstance(exc, TestSetError) else 500
-            text = exc.message if isinstance(exc, Refused) else f"Nothing was saved: {exc}"
+            status = exc.status if isinstance(exc, Refused) else 400 if isinstance(exc, ValueError) else 500
+            text = exc.message if isinstance(exc, Refused) else f"Nothing was saved: {exc}" \
+                if isinstance(exc, (TestSetError, OSError)) else "That address or form couldn't be read."
             self.close_connection = True  # an unread body mustn't be taken for the next request
             self.reply(status, self.server.pages.shell("Not possible", f"<div class='card bad'>{escape(text)}</div>"
                                                        "<p><a href=/>All titles</a></p>"), Connection="close")

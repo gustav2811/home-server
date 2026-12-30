@@ -9,13 +9,17 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from contract.record import KEEP, REMOVE, STORY, WordRecord
+from contract.record import KEEP, REMOVE, STORY, Transcript, WordRecord
 
 from .dialogue import overlap
 from .testset import DESIGN, HELD_BACK, OWNER, PEOPLE, SLACK, Edit, Mark, TestSet, TestSetError, TestTitle, \
-    same_source, same_text
+    same_text
 
 M1_TITLES = 5  # section 9
+COVERED = 0.8        # how much of a word must be inside a cut before it counts as gone
+TOLERANCE = 0.2      # seconds two recognisers may differ about the same word
+MEASURED = 0.5       # the same for finished titles, where the pipeline moved the times to the actual sound
+MARGIN = 0.1         # the edge of a cut that is only margin: a word beyond it isn't lost
 PASS, FAIL, UNMEASURED, NOTHING_TO_CHECK, ELSEWHERE = \
     "pass", "fail", "not measured", "nothing to check", "measured elsewhere"
 
@@ -66,6 +70,34 @@ def match(marks: list[Mark], words: list[WordRecord]) -> dict[str, WordRecord]:
     return out
 
 
+def cut_problems(words: list[WordRecord], duration: float) -> list[str]:
+    """Removals whose cut can't be right. A version that writes these can't be scored at all."""
+    out = []
+    for w in words:
+        if w.decision != REMOVE:
+            continue
+        times = (w.start, w.end, w.cut_start, w.cut_end)
+        if not all(type(x) in (int, float) and math.isfinite(x) for x in times):
+            out.append(f"{w.id}: no usable cut times")
+        elif not (0 <= w.cut_start <= w.start <= w.end <= w.cut_end and w.cut_end > w.cut_start):
+            out.append(f"{w.id}: the cut doesn't cover its own word")
+        elif duration and w.cut_end > duration + 1:
+            out.append(f"{w.id}: the cut runs past the end")
+        elif w.cut_tokens and (w.cut_tokens != list(range(w.cut_tokens[0], w.cut_tokens[-1] + 1))
+                               or not set(w.tokens) <= set(w.cut_tokens)):
+            out.append(f"{w.id}: the cut words aren't one run around the flagged word")
+    return out
+
+
+@dataclass
+class Extra:
+    """The other words that one cut takes along. A better cut needs some of them ("what THE banana"), so they are
+    counted, not forbidden."""
+    word: WordRecord
+    mark: str | None                # the mark this cut was for
+    count: int
+
+
 @dataclass
 class Outcome:
     """What a version did to one test title."""
@@ -77,6 +109,7 @@ class Outcome:
     pending: list[Mark] = field(default_factory=list)       # nobody has marked these yet
     unjudged: list[WordRecord] = field(default_factory=list)  # flagged, with no mark at all
     pairs: dict[str, WordRecord] = field(default_factory=dict)
+    extras: list[Extra] = field(default_factory=list)
 
 
 def _covered(mark: Mark, cuts: list[tuple[float, float]]) -> float:
@@ -90,14 +123,44 @@ def _covered(mark: Mark, cuts: list[tuple[float, float]]) -> float:
     return total / (mark.end - mark.start)
 
 
-def outcome(title: TestTitle, words: list[WordRecord]) -> Outcome:
+def _extras(title: TestTitle, words: list[WordRecord], pairs: dict[str, WordRecord], script: Transcript) -> list[Extra]:
+    """Measured on the marked dialogue, so two versions are held against the same ruler whatever they claim."""
+    mark_of = {id(w): i for i, w in pairs.items()}
+    rough = {m.id for m in title.marks if m.slack > SLACK}
+    guessed = any(m.origin == "wide-search" and m.id in rough for m in title.marks)  # from a subtitle file alone
+    spoken = [t for t in script.tokens
+              if not any(overlap(t.start, t.end, m.start, m.end) > (t.end - t.start) / 2 for m in title.marks)]
+    seen: set[int] = set()
+    out = []
+    for w in sorted((w for w in words if w.decision == REMOVE), key=lambda w: (w.cut_start, w.cut_end, w.id)):
+        mark = mark_of.get(id(w))
+        if (mark in rough if mark else guessed):  # these times can't say which words a cut takes; the cut can
+            out.append(Extra(w, mark, max(0, len(w.cut_tokens) - len(w.tokens))))
+            continue
+        inside = {t.i for t in spoken if w.cut_start + MARGIN < (t.start + t.end) / 2 < w.cut_end - MARGIN
+                  and (mark or not w.start <= (t.start + t.end) / 2 <= w.end)}
+        out.append(Extra(w, mark, len(inside - seen)))
+        seen |= inside
+    return out
+
+
+def outcome(title: TestTitle, words: list[WordRecord], script: Transcript | None = None,
+            tolerance: float = TOLERANCE) -> Outcome:
+    """A word is caught only if a cut covers it. `script` is the marked dialogue, for counting what else a cut takes."""
+    if bad := cut_problems(words, title.duration):
+        raise TestSetError(f"{title.title}: {bad[0]}")
     out = Outcome(pairs=match(title.marks, words))
-    cuts = sorted((w.cut_start, w.cut_end) for w in words if w.decision == REMOVE and w.cut_start is not None)
+    cuts = sorted((w.cut_start, w.cut_end) for w in words if w.decision == REMOVE)
+    wider = [(a - tolerance, b + tolerance) for a, b in cuts]
     for m in title.marks:
         word = out.pairs.get(m.id)
-        gone = word is not None and word.decision == REMOVE
-        if not gone and m.slack <= SLACK:  # its sound may lie inside a neighbour's cut; needs exact times
-            gone = _covered(m, cuts) >= (0.8 if m.verdict == REMOVE else 0.5)
+        hit = word is not None and word.decision == REMOVE
+        if m.slack > SLACK:  # noted by ear or from a subtitle file: too rough to hold a cut against
+            gone = hit
+        elif m.verdict == REMOVE:
+            gone = _covered(m, wider) >= COVERED
+        else:
+            gone = hit or _covered(m, cuts) >= 0.5
         if m.verdict is None:
             out.pending.append(m)
         elif m.verdict == REMOVE:
@@ -120,6 +183,8 @@ def outcome(title: TestTitle, words: list[WordRecord]) -> Outcome:
             out.lost.append((None, w))  # the count is complete, so this wasn't a listed word
         else:
             out.unjudged.append(w)
+    if script is not None:
+        out.extras = _extras(title, words, out.pairs, script)
     return out
 
 
@@ -237,18 +302,25 @@ def score(testset: TestSet, run: Any, config: dict, scope: str = "m1") -> Score:
     agree = asked = story_yes = story_no = story_waiting = 0
     sense = {True: 0, False: 0, None: 0}
     ratings: list[int] = []
-    unrated = extra = 0
+    unrated = extra = along = 0
     scored = []
     for t in titles:
-        done = run.titles.get(t.title)
+        done = testset.in_run(t, run)
         if done is None:
             notes.append(f"{t.title} is missing from this run")
             continue
-        if not same_source(done.source, t.source):
+        if not testset.is_file(t, done.source):
             raise TestSetError(f"{t.title}: this run used another file than the one that was marked")
         notes += [f"{t.title}: {p}" for p in t.problems()]
         scored.append(t.title)
-        o = outcome(t, done.words)
+        o = outcome(t, done.words, testset.store.load_transcript(t.title),
+                    TOLERANCE if run.origin == "replay" else MEASURED)
+        most = config["judge"]["max_extra_cut_words"]
+        for x in o.extras:  # a best cut may take a few words along; whatever is beyond that is simply lost
+            along += min(x.count, most)
+            lost += [(None, x.word)] * max(0, x.count - most)
+            details["lost"] += [f"{t.title} {_clock(x.word.start)} the cut at {x.word.text!r} takes {x.count} other words"] \
+                * (x.count > most)
         caught, missed, lost = caught + o.caught, missed + o.missed, lost + o.lost
         hours += t.duration / 3600
         waiting += len(o.pending)
@@ -310,6 +382,8 @@ def score(testset: TestSet, run: Any, config: dict, scope: str = "m1") -> Score:
             row.note = f"too little sound to prove it: could be as high as {row.interval[1]:.1f}"
     else:
         row.note = "no data"
+    if along:
+        row.details.append(f"{along} other words went along with a cut, within the limit; the sentence marks judge those")
     rows.append(row)
     rows.append(_ratio("edit_scores", "Edits rated 4 or 5 by listeners", sum(r >= 4 for r in ratings), len(ratings),
                        targets["edit_score_ok_min"], unrated))

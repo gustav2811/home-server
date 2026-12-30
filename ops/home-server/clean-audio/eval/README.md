@@ -19,12 +19,13 @@ python3 -m eval compare 7.json 8.json          # exits 1 when refused
 python3 -m eval preview 7.json 8.json          # "Version 8 catches 4 more, loses none, changes 23 titles."
 ```
 
-M1 titles are added with `--role design --m1`. Don't run `search` or `import-run` while somebody is marking: both
-sides save whole titles. To use the page on a phone, put a tunnel or proxy with HTTPS in front of it and give its
+M1 titles are added with `--role design --m1`. A lock file keeps the page and the commands from overwriting each
+other. `--as person` can rate cuts and fill gaps, but never changes an answer the owner gave. To use the page on a phone, put a tunnel or proxy with HTTPS in front of it and give its
 address with `--public-origin https://name:port`.
 
 Everything is stored under `state_dir` and never in the repo: `testset/` (marks and the transcripts they were made
-from) and `eval/judge-cache/`. It contains subtitle text and the real words.
+from) and `eval/judge-cache/`. A title is recognised by its file and its earlier names as well as its path, so a
+renamed held-back title stays held back. It contains subtitle text and the real words.
 
 ## How a version is judged
 
@@ -40,6 +41,13 @@ from) and `eval/judge-cache/`. It contains subtitle text and the real words.
 5. It is better overall on the held-back titles: **strictly fewer missed words or strictly fewer lost innocent words,
    and not more of either.** No weighting between the two, because any weight would let a version buy one kind of
    mistake with the other. A tie is refused.
+6. Its cuts are right. A word counts as caught only if a cut covers at least 80% of it, give or take 0.2 seconds (0.5
+   for finished titles, whose times were moved to the actual sound). A cut that misses its own word is an error.
+7. Its cuts aren't wider. The other words inside each cut are counted on the marked dialogue. For words both versions
+   catch, that total may not rise; no cut may take more than `judge.max_extra_cut_words`. A newly caught word may have
+   a best cut within that limit, since there is no earlier cut to compare it with. If wider cuts really are better,
+   `import-run` queues their sentences, and those a person approves no longer count.
+8. It removes no more unmarked words on design titles than the current version. Mark them first.
 
 Doing better on design titles alone isn't enough, since the change was designed on them. Doing worse there is a
 refusal: those cases are real mistakes that somebody reported.
@@ -58,14 +66,22 @@ difference is luck; one or two words are always weak evidence.
 - On a hand-counted title, a removal that matches no counted word is an innocent word lost.
 - Rows need complete answers to pass: every cut read, every cut rated. They can fail earlier.
 - In a preview, "loses" means words that were removed and now stay. Without marks, nobody knows if that is better.
-- Constants with no config key: 5 M1 titles, 20 sincere or innocent uses a week, 1 second of slack when matching.
+- Words added by ear, or found in a subtitle file (`--srt`), have rough times. For those a removal nearby counts, and
+  nobody can check whether the cut is in the right place. Search saved transcripts where possible.
+- Constants with no config key: 5 M1 titles, 20 sincere or innocent uses a week, 1 second of slack when matching, the
+  cut tolerances above, and for the reviewer at least 60 verdicts to qualify, 5 in each direction.
 
 ## The weekly reviewer
 
 `reviewer.py` picks the sample, plants the mistakes, checks the answer and turns verdicts into cases. Planted
 mistakes are design cases with an answer from a person, shown the wrong way round. Where there aren't enough, an
-ordinary word is shown as if it had been removed; that has a certain answer but is easy to spot, so in the first weeks
-the check is weak. `Batch.save` writes `payload.json` for the reviewer and `private/key.json`, which the reviewer's
+ordinary word is shown as if it had been removed; that has a certain answer but is easy to spot. Both directions must
+be planted, at least `planted_missed_max` + 1 of each, or a reviewer that always says the same would pass. A week
+where that isn't possible doesn't count: with too few verdicts in the test set, or when nothing was kept that week, so
+that a planted "kept" word would stand out.
+
+To qualify, the reviewer needs all five M1 titles finished, at least 60 of the owner's verdicts, 95% agreement, and
+more than half right among both the words the owner removed and those the owner kept. `Batch.save` writes `payload.json` for the reviewer and `private/key.json`, which the reviewer's
 user must not be able to read. Reading whole titles needs the transcript of the *clean* track, which nothing saves yet.
 
 ## Tests

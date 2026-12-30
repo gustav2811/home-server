@@ -19,8 +19,8 @@ from contract.record import REMOVE, ContractError, Fingerprint, Store, Transcrip
     write_json
 
 from . import dialogue
-from .scoring import match, outcome
-from .testset import Edit, Mark, TestSet, same_source
+from .scoring import MEASURED, TOLERANCE, cut_problems, match, outcome
+from .testset import Edit, Mark, TestSet
 
 SCHEMA = 1
 REPLAY, RECORDS = "replay", "records"  # decided again from transcripts, or taken from finished titles
@@ -106,10 +106,26 @@ class Run:
             raise ReplayError(f"{path}: {exc}") from None
         if run.origin not in (REPLAY, RECORDS):
             raise ReplayError(f"{path}: unknown origin {run.origin!r}")
+        for name, t in run.titles.items():
+            if bad := cut_problems(t.words, t.duration):
+                raise ReplayError(f"{path}: {name}: {bad[0]}")
         return run
 
 
-def _run_title(script: Transcript, words: list[WordRecord]) -> RunTitle:
+REACH = 0.5  # seconds a replayed cut may lie beyond the words it says it lifts out
+
+
+def _run_title(script: Transcript, words: list[WordRecord], exact: bool = True) -> RunTitle:
+    if bad := cut_problems(words, script.duration):
+        raise ReplayError(bad[0])
+    spoken = {t.i: t for t in script.tokens}
+    for w in words if exact else ():  # finished titles have times moved to the actual sound
+        if w.decision == REMOVE and w.cut_tokens:
+            if not set(w.cut_tokens) <= set(spoken):
+                raise ReplayError(f"{w.id}: the cut names words that don't exist")
+            first, last = spoken[w.cut_tokens[0]], spoken[w.cut_tokens[-1]]
+            if w.cut_start < first.start - REACH or w.cut_end > last.end + REACH:
+                raise ReplayError(f"{w.id}: the cut is longer than the words it lifts out")
     data = to_dict(script)
     lines = {w.id: dialogue.sentence(script, w.cut_tokens) for w in words if w.decision == REMOVE and w.cut_tokens}
     return RunTitle(script.source, script.kind, script.duration, script.recogniser, digest(data["tokens"]),
@@ -121,9 +137,15 @@ def transcripts(store: Store) -> list[str]:
     return sorted(json.loads(p.read_text(encoding="utf-8"))["title"] for p in (store.root / "transcripts").glob("*.json"))
 
 
-def version_for(config: dict, words: WordList, judge: Judge, recogniser: str = "", checker: str = "") -> Version:
+def recogniser_of(store: Store) -> str:
+    """What the saved transcripts were heard with. Of all of them, so a sample has the same version as the whole."""
+    return " + ".join(sorted({t.recogniser or "subtitles only" for name in transcripts(store)
+                              if (t := store.load_transcript(name))}))
+
+
+def version_for(config: dict, words: WordList, judge: Judge, recogniser: str, checker: str = "") -> Version:
     """A stand-in for however the pipeline names its version; pass the pipeline's own once it is wired."""
-    audio = {k: config["audio"][k] for k in ("margin_before", "margin_after", "fade")}
+    audio = {k: config["audio"][k] for k in ("remover", "stereo_remover", "margin_before", "margin_after", "fade")}
     settings = [audio, config["judge"]["story_moments"], config["judge"]["story_limit"],
                 config["judge"]["max_extra_cut_words"]]
     return Version(digest(words.groups), recogniser, checker, judge.model, judge.prompt_hash, digest(settings))
@@ -165,29 +187,39 @@ def from_records(store: Store, version: str | None = None, label: str = "") -> R
         elif r.needs_rejudge:
             run.failed[r.title] = "waiting to be judged again"
         else:
-            run.titles[r.title] = _run_title(script, r.words)
+            try:
+                run.titles[r.title] = _run_title(script, r.words, exact=False)
+            except ReplayError as exc:
+                run.failed[r.title] = str(exc)
     return run
 
 
 def import_run(testset: TestSet, run: Run) -> tuple[int, int]:
     """Queues what a run flagged for a person to mark: words without a mark on every test title, and each cut on
-    the M1 titles for the sentence and listening questions. The run's decisions are not stored with the words."""
+    the M1 titles for the sentence and listening questions. On other titles only cuts that take other words along are
+    queued: those are optional, and matter when `compare` refuses a version for its wider cuts. The run's decisions
+    are not stored with the words."""
+    with testset.locked():
+        return _import_run(testset, run)
+
+
+def _import_run(testset: TestSet, run: Run) -> tuple[int, int]:
     words = edits = 0
     for title in list(testset.all()):
-        done = run.titles.get(title.title)
-        if done is None or not same_source(done.source, title.source):
+        done = testset.in_run(title, run)
+        if done is None or not testset.is_file(title, done.source):
             continue
-        found = outcome(title, done.words)
+        found = outcome(title, done.words, testset.store.load_transcript(title.title),
+                        MEASURED if run.origin == RECORDS else TOLERANCE)
+        wide = {id(x.word) for x in found.extras if x.count}
         new = found.unjudged + [w for m, w in found.lost if m is None]
         words += testset.add_unmarked(title.title, [{"start": w.start, "end": w.end, "text": w.text,
                                                      "category": w.category} for w in new], "system")
         title = testset.load(title.title)
-        if not title.m1:
-            continue
         have = {(e.version, e.start, e.end) for e in title.edits}
         for w in done.words:
             start = max(0.0, w.cut_start) if w.decision == REMOVE else 0.0  # a margin may reach back before zero
-            if w.decision != REMOVE or (run.version, start, w.cut_end) in have:
+            if w.decision != REMOVE or not (title.m1 or id(w) in wide) or (run.version, start, w.cut_end) in have:
                 continue
             after = done.after.get(w.id, "")
             before = done.before.get(w.id, w.text)

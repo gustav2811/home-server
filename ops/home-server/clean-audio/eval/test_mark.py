@@ -2,8 +2,10 @@ import http.client
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -14,7 +16,7 @@ from contract.config import load_config
 from contract.record import KEEP, REMOVE, STORY, Store
 
 from . import testset as testset_module
-from .mark import Server, read_clock, Refused
+from .mark import Desk, Refused, Server, read_clock
 from .replay import import_run, replay
 from .standins import WORDS, StandInJudge, decide, save, transcript, version
 from .testset import DESIGN, HELD_BACK, TestSet
@@ -167,6 +169,8 @@ class Security(Served):
                 status, _, text = self.post(path, **fields)
                 self.assertIn(status, (400, 404, 409))
         self.assertEqual(self.ask("POST", "/word", b"\xff\xfe=1")[0].status, 400)
+        for method in ("GET", "POST"):
+            self.assertEqual(self.ask(method, "http://[", f"csrf={self.server.pages.csrf}")[0].status, 400)
         self.assertEqual(self.server.desk.past, [])
         self.assertTrue(turnip)
 
@@ -190,8 +194,9 @@ class Security(Served):
         self.assertTrue(self.server.url.startswith("https://box.example:8443/start?token="))
         answer, _ = self.ask("GET", f"/start?token={self.server.token}")
         self.assertIn("; Secure", answer.headers["Set-Cookie"])
-        with self.assertRaises(ValueError):
-            Server(self.set, public_origin="box.example/path")
+        for bad in ("box.example/path", "http://["):
+            with self.assertRaises(ValueError):
+                Server(self.set, public_origin=bad)
 
 
 class Marking(Served):
@@ -253,6 +258,7 @@ class Marking(Served):
         self.assertEqual(pages["banana"].tags.count("button"), pages["turnip"].tags.count("button"))
         overview = self.ask("GET", f"/title?t={self.key('m1.mkv')}")[1]
         self.assertIn("open once every word is marked", overview)
+        self.post("/count-done", t=self.key("m1.mkv"), done="1")  # not enough while words are unmarked
         self.assertEqual(self.ask("GET", f"/sentence?t={self.key('m1.mkv')}&e=e0")[0].status, 409)
         self.assertEqual(self.post("/listen", t=self.key("m1.mkv"), e="e0", score="5")[0], 409)
 
@@ -261,6 +267,11 @@ class Marking(Served):
         key = self.key("m1.mkv")
         for m in self.marks("m1.mkv"):
             self.post("/word", t=key, m=m.id, answer=REMOVE)
+        for path in ("sentence", "listen"):  # they would show what the system found before the count is done
+            self.assertEqual(self.ask("GET", f"/{path}?t={key}&e=e0")[0].status, 409)
+        self.assertEqual(self.post("/sentence", t=key, e="e0", ok="1")[0], 409)
+        self.assertIn("the hand count is finished", self.ask("GET", f"/title?t={key}")[1])
+        self.post("/count-done", t=key, done="1")
         self.assertIn("what the", self.ask("GET", f"/sentence?t={key}&e=e0")[1])
         self.assertEqual(self.post("/sentence", t=key, e="e0", ok="1")[1], f"/sentence?t={key}&e=e1")
         self.assertEqual(self.post("/sentence", t=key, e="e1", ok="")[1], f"/title?t={key}")
@@ -291,6 +302,108 @@ class Marking(Served):
         self.assertEqual(status, 500)
         self.assertIn("Nothing was saved", text)
         self.assertEqual((self.marks()[0].verdict, self.server.desk.past), (None, []))
+
+
+class Together(Served):
+    """More than one hand at work on the same file."""
+
+    def race(self, *work):
+        """Runs these at once, with reading slowed down so that an unguarded save would overwrite another."""
+        real, errors = TestSet._read, []
+
+        def slow(self, path):
+            found = real(self, path)
+            time.sleep(0.03)
+            return found
+
+        def safely(f):
+            try:
+                f()
+            except Exception as exc:
+                errors.append(exc)
+        with mock.patch.object(TestSet, "_read", slow):
+            threads = [threading.Thread(target=safely, args=(f,)) for f in work]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(errors, [])
+
+    def test_answers_at_the_same_moment(self):
+        desk, ids = Desk(self.set), [m.id for m in self.marks()]
+        self.race(*(lambda i=i: desk.answer(self.key(), i, REMOVE, False) for i in ids))
+        self.assertEqual([m.verdict for m in self.marks()], [REMOVE] * len(ids))
+        self.assertEqual(len(desk.past), len(ids))
+
+    def test_two_servers_and_a_search(self):
+        ids = [m.id for m in self.marks()]
+        one, two, command = Desk(TestSet(self.tmp)), Desk(TestSet(self.tmp), "person"), TestSet(self.tmp)
+        extra = [dict(start=9, end=9.4, text="mate", category="strong")]
+        self.race(lambda: one.answer(self.key(), ids[0], REMOVE, False),
+                  lambda: two.answer(self.key(), ids[1], KEEP, False),
+                  lambda: command.add_unmarked(self.film.title, extra, "system"),
+                  lambda: search_title(command, self.film, WORDS, HELD_BACK))
+        by_id = {m.id: m for m in self.marks()}
+        self.assertEqual((by_id[ids[0]].verdict, by_id[ids[1]].verdict), (REMOVE, KEEP))
+        self.assertIn("mate", [m.text for m in self.marks()])
+
+    def test_the_lock_holds_between_processes(self):
+        code = "import sys; from eval.testset import TestSet\n" \
+               "with TestSet(sys.argv[1]).locked(): print('in', flush=True); sys.stdin.read()"
+        other = subprocess.Popen([sys.executable, "-c", code, str(self.tmp)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 cwd=Path(__file__).parent.parent)
+        self.assertEqual(other.stdout.readline(), b"in\n")
+        done = threading.Event()
+        thread = threading.Thread(target=lambda: (Desk(self.set).answer(self.key(), self.marks()[0].id, REMOVE, False),
+                                                  done.set()))
+        thread.start()
+        self.assertFalse(done.wait(0.3))
+        other.communicate()
+        self.assertTrue(done.wait(5))
+        thread.join()
+
+    def test_undo_touches_only_its_own_answer(self):
+        ids = [m.id for m in self.marks()]
+        one, two = Desk(self.set), Desk(self.set, "person")
+        one.answer(self.key(), ids[0], REMOVE, False)
+        two.answer(self.key(), ids[1], KEEP, False)
+        self.set.add_unmarked(self.film.title, [dict(start=9, end=9.4, text="mate", category="strong")], "system")
+        one.undo()
+        by_id = {m.id: m for m in self.marks()}
+        self.assertEqual((by_id[ids[0]].verdict, by_id[ids[1]].verdict), (None, KEEP))
+        self.assertIn("mate", [m.text for m in self.marks()])
+        two.answer(self.key(), ids[2], KEEP, False)
+        one.answer(self.key(), ids[2], REMOVE, False)  # the owner overrules
+        with self.assertRaisesRegex(Refused, "changed this since"):
+            two.undo()
+        self.assertEqual(self.set.load(self.film.title).mark(ids[2]).judged_by, "owner")
+
+    def test_undo_takes_back_an_added_word_and_a_finished_count(self):
+        desk, key = Desk(self.set), self.key("m1.mkv")
+        desk.add(key, "0:03", "banana", "strong")
+        desk.count_done(key, True)
+        desk.undo()
+        self.assertFalse(self.set.load("m1.mkv").count_done)
+        desk.undo()
+        self.assertNotIn("hand-count", [m.origin for m in self.marks("m1.mkv")])
+
+    def test_a_second_person_cant_overrule_the_owner(self):
+        key, first = self.key("m1.mkv"), self.marks("m1.mkv")[0].id
+        owner = Desk(self.set)
+        for m in self.marks("m1.mkv"):
+            owner.answer(key, m.id, REMOVE, False)
+        owner.count_done(key, True)
+        owner.sense(key, "e0", True)
+        self.start(who="person")
+        self.enter()
+        self.assertEqual(self.post("/word", t=key, m=first, answer=KEEP)[0], 409)
+        self.assertEqual(self.post("/sentence", t=key, e="e0", ok="")[0], 409)
+        self.assertEqual(self.post("/listen", t=key, e="e0", score="2")[0], 303)  # ratings are per listener
+        saved = self.set.load("m1.mkv")
+        self.assertEqual((saved.marks[0].verdict, saved.marks[0].judged_by, saved.edits[0].sense), (REMOVE, "owner", True))
+        text = self.ask("GET", f"/word?t={key}&m={first}")[1]
+        self.assertIn("owner has already answered", text)
+        self.assertNotIn("name=answer", text)
 
 
 def has_playwright():

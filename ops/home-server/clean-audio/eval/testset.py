@@ -6,19 +6,27 @@ that never changes. Two rules are enforced on every load and save:
 
 - a held-back title's truth comes from people, never from the weekly reviewer;
 - `design_material()` is the only helper for whoever designs a change, and it never returns a held-back title.
+
+A title is recognised by its file as well as its path, because files get renamed and an AVI becomes an MKV. Everything
+that reads, changes and saves does so under `locked()`, a file lock, so the marking page and the commands can run at
+the same time.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import math
 import os
+import threading
+import time
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Iterator
 
 from contract.config import digest, normalise
 from contract.record import (EPISODE, FILM, GROUPS, INNOCENT, KEEP, REMOVE, SINCERE, STORY, STORY_GROUPS, ContractError,
-                             Fingerprint, Store, Transcript, relative_title, to_dict, write_json)
+                             Fingerprint, Store, TitleRecord, Transcript, relative_title, to_dict, write_json)
 
 from . import dialogue
 
@@ -180,8 +188,28 @@ def load_title(data: Any) -> TestTitle:
     return title
 
 
-def same_source(a: Fingerprint, b: Fingerprint) -> bool:
-    return (a.size, a.sampled) == (b.size, b.sampled)
+def file_id(mark: Fingerprint) -> tuple[int, str]:
+    return mark.size, mark.sampled
+
+
+def same_place(mark: Mark, start: float, end: float, text: str) -> float | None:
+    """How far apart a mark and a word are, or None if they aren't one spoken word. Being close isn't enough: in
+    "banana banana" there are two."""
+    if not same_text(mark.text, text):
+        return None
+    shorter = min(mark.end - mark.start, end - start)
+    together = dialogue.overlap(mark.start, mark.end, start, end)
+    if together < shorter / 2 or (together == 0 and max(mark.start - end, start - mark.end) > 0):
+        return None
+    return abs(mark.start - start) + abs(mark.end - end)
+
+
+@dataclass
+class Known:
+    """Everything a test title has been called, and every file it has been."""
+    title: "TestTitle"
+    names: set[str]
+    files: set[tuple[int, str]]
 
 
 def same_text(a: str, b: str) -> bool:
@@ -200,6 +228,83 @@ class TestSet:
     def __init__(self, state_dir: str | Path):
         self.root = Path(state_dir) / "testset"
         self.store = Store(self.root)  # its own copy of each transcript, so the marks keep their context
+        self.library = Store(state_dir)  # the finished titles' records, which know about renames
+        self._records: tuple[int, list[TitleRecord]] | None = None
+        self._guard, self._depth, self._fd = threading.RLock(), 0, -1
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[None]:
+        """Holds the test set against other threads and other processes. May be nested."""
+        with self._guard:
+            if not self._depth:
+                self.root.mkdir(parents=True, exist_ok=True)
+                os.chmod(self.root, 0o700)
+                self._fd = os.open(self.root / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+                fcntl.flock(self._fd, fcntl.LOCK_EX)
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+                if not self._depth:
+                    os.close(self._fd)  # releases the lock
+
+    # ---------- which title is this? ----------
+
+    def _finished(self) -> list[TitleRecord]:
+        """The library's records, read again only when that folder has changed."""
+        try:
+            stamp = os.stat(self.library.root / "records").st_mtime_ns
+        except FileNotFoundError:
+            return []
+        if self._records is None or self._records[0] != stamp:
+            found = list(self.library.all())
+            if time.time_ns() - stamp < 1_000_000_000:  # too fresh: another write could share this timestamp
+                return found
+            self._records = stamp, found
+        return self._records[1]
+
+    def known(self) -> list[Known]:
+        out, records = [], self._finished()
+        for t in self.all():
+            k = Known(t, {t.title}, {file_id(t.source)})
+            grew = True
+            while grew:  # a rename after a rename
+                size = len(k.names) + len(k.files)
+                for r in records:
+                    names = {r.title, r.previous_title} - {None}
+                    files = {file_id(f) for f in (r.source, r.output) if f}
+                    if k.names & names or k.files & files:
+                        k.names |= names
+                        k.files |= files
+                grew = len(k.names) + len(k.files) > size
+            out.append(k)
+        return out
+
+    def identify(self, title: str, *files: Fingerprint | None, previous: str | None = None) -> list[Known]:
+        """The test titles that this path, earlier path or file belongs to."""
+        names, ids = {title, previous} - {None}, {file_id(f) for f in files if f}
+        return [k for k in self.known() if k.names & names or k.files & ids]
+
+    def is_file(self, title: TestTitle, source: Fingerprint) -> bool:
+        """Whether this is the file that was marked, or what became of it."""
+        return file_id(source) == file_id(title.source) or any(
+            k.title.title == title.title and file_id(source) in k.files for k in self.known())
+
+    def in_run(self, title: TestTitle, run: Any) -> Any:
+        """What a run did with this title, also after a rename."""
+        if title.title in run.titles:
+            return run.titles[title.title]
+        k = next((k for k in self.known() if k.title.title == title.title), None)
+        if k is None:
+            return None
+        return next((t for name, t in sorted(run.titles.items()) if name in k.names or file_id(t.source) in k.files), None)
+
+    def conflicts(self) -> list[str]:
+        """Files that are both design material and held back. Only a rename noticed later can cause this."""
+        every = self.known()
+        return [f"{a.title.title} and {b.title.title}" for a in every for b in every
+                if a.title.role == DESIGN and b.title.role == HELD_BACK and (a.names & b.names or a.files & b.files)]
 
     def _path(self, title: str) -> Path:
         return self.root / "titles" / f"{Store.key(title)}.json"
@@ -224,30 +329,33 @@ class TestSet:
         return None
 
     def save(self, title: TestTitle) -> None:
-        """Atomic and durable. Refuses to move a title between design and held-back."""
+        """Atomic and durable. Refuses to move a title between design and held-back. Hold `locked()` from the load on."""
         title.marks.sort(key=lambda m: (m.start, m.end, m.id))
         title.edits.sort(key=lambda e: (e.start, e.end, e.id))
         title.validate()
-        before = self.load(title.title)
-        if before and before.role != title.role:
-            raise TestSetError(f"{title.title} is {before.role}, and that never changes")
-        self.root.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.root, 0o700)
-        write_json(self._path(title.title), to_dict(title))
+        with self.locked():
+            before = self.load(title.title)
+            if before and before.role != title.role:
+                raise TestSetError(f"{title.title} is {before.role}, and that never changes")
+            write_json(self._path(title.title), to_dict(title))
 
     def all(self) -> Iterator[TestTitle]:
         """Every title, in a fixed order. For scoring and marking; never hand this to whoever designs a change."""
         yield from sorted((self._read(p) for p in (self.root / "titles").glob("*.json")), key=lambda t: t.title)
 
-    def is_held_back(self, title: str) -> bool:
-        found = self.load(title)
-        return found is not None and found.role == HELD_BACK
+    def is_held_back(self, title: str, *files: Fingerprint | None, previous: str | None = None) -> bool:
+        return any(k.title.role == HELD_BACK for k in self.identify(title, *files, previous=previous))
+
+    def is_held_back_record(self, record: TitleRecord) -> bool:
+        return self.is_held_back(record.title, record.source, record.output, previous=record.previous_title)
 
     def design_material(self) -> list[dict]:
         """Every judged design case with its dialogue. Held-back titles aren't in here, not even by name."""
-        out = []
-        for title in self.all():
-            if title.role != DESIGN:
+        out, every = [], self.known()
+        secret = [k for k in every if k.title.role == HELD_BACK]
+        for k in every:
+            title = k.title
+            if title.role != DESIGN or any(k.names & s.names or k.files & s.files for s in secret):
                 continue
             script = self.store.load_transcript(title.title)
             for m in title.marks:
@@ -268,28 +376,32 @@ class TestSet:
     # ---------- adding ----------
 
     def add_title(self, transcript: Transcript, role: str, m1: bool = False) -> TestTitle:
-        """Adds a title, or returns the existing one after checking that it is the same file and role."""
-        found = self.load(transcript.title)
-        if found:
-            if found.role != role:
-                raise TestSetError(f"{found.title} is already {found.role}")
-            if not same_source(found.source, transcript.source):
-                raise TestSetError(f"{found.title}: the file has changed since it was marked, so its times may not fit")
-            if m1 and not found.m1:
-                found.m1 = True
-                self.save(found)
-            return found
-        new = TestTitle(transcript.title, transcript.kind, role, transcript.source, float(transcript.duration), m1)
-        self.save(new)
-        self.store.save_transcript(transcript)
-        return new
+        """Adds a title, or returns the existing one after checking that it is the same file and role. A renamed file
+        gives the title it was added as, so look at the result's own name."""
+        with self.locked():
+            same = self.identify(transcript.title, transcript.source)
+            for k in same:
+                if k.title.role != role:
+                    raise TestSetError(f"{transcript.title} is already {k.title.role}, as {k.title.title}")
+            if same:
+                k = next((k for k in same if k.title.title == transcript.title), same[0])
+                if file_id(transcript.source) not in k.files:
+                    raise TestSetError(f"{k.title.title}: the file has changed since it was marked, so its times may "
+                                       "not fit")
+                if m1 and not k.title.m1:
+                    k.title.m1 = True
+                    self.save(k.title)
+                return k.title
+            new = TestTitle(transcript.title, transcript.kind, role, transcript.source, float(transcript.duration), m1)
+            self.save(new)
+            self.store.save_transcript(transcript)
+            return new
 
     @staticmethod
     def find(title: TestTitle, start: float, end: float, text: str) -> Mark | None:
         """The existing mark for this spoken word, if there is one."""
-        close = [m for m in title.marks
-                 if same_text(m.text, text) and max(m.start - end, start - m.end) <= min(m.slack, SLACK) / 4]
-        return min(close, key=lambda m: (abs(m.start - start) + abs(m.end - end), m.id), default=None)
+        near = [(apart, m.id, m) for m in title.marks if (apart := same_place(m, start, end, text)) is not None]
+        return min(near, default=(0, "", None))[2]
 
     @staticmethod
     def new_id(items: list, letter: str) -> str:
@@ -300,33 +412,40 @@ class TestSet:
                  when: str | None = None) -> bool:
         """A verdict becomes a permanent test case. A title that isn't in the set yet joins as design.
         A lower-ranked judge never overrules a higher one; returns whether the verdict was taken."""
-        title = self.load(transcript.title)
-        if title and title.role == HELD_BACK and judged_by not in PEOPLE:
-            raise TestSetError(f"{title.title} is held back: only people may judge it")
-        title = self.add_title(transcript, title.role if title else DESIGN)
-        found = self.find(title, start, end, text)
-        if found and RANK[judged_by] < RANK[found.judged_by]:
-            return False
-        if found is None:
-            found = Mark(self.new_id(title.marks, "m"), float(start), float(end), text, category, origin, "added")
-            title.marks.append(found)
-        found.verdict, found.judged_by, found.judged_at = verdict, judged_by, when
-        found.keep_kind, found.ambiguous = keep_kind if verdict == KEEP else None, ambiguous
-        self.save(title)
-        return True
+        with self.locked():
+            held = self.is_held_back(transcript.title, transcript.source)
+            if held and judged_by not in PEOPLE:
+                raise TestSetError(f"{transcript.title} is held back: only people may judge it")
+            title = self.add_title(transcript, HELD_BACK if held else DESIGN)
+            found = self.find(title, start, end, text)
+            if found and RANK[judged_by] < RANK[found.judged_by]:
+                return False
+            if found is None:
+                found = Mark(self.new_id(title.marks, "m"), float(start), float(end), text, category, origin, "added")
+                title.marks.append(found)
+            found.verdict, found.judged_by, found.judged_at = verdict, judged_by, when
+            found.keep_kind, found.ambiguous = keep_kind if verdict == KEEP else None, ambiguous
+            self.save(title)
+            return True
 
     def add_unmarked(self, name: str, words: list[dict], origin: str) -> int:
         """Queues words for marking: dicts with start, end, text, category and optionally how and slack.
-        Words that already have a mark are left alone, so this can be repeated."""
-        title = self.load(name)
-        if title is None:
-            raise TestSetError(f"{name} isn't in the test set")
-        added = 0
-        for w in sorted(words, key=lambda w: (w["start"], w["end"], w["text"])):
-            if self.find(title, w["start"], w["end"], w["text"]):
-                continue
-            title.marks.append(Mark(self.new_id(title.marks, "m"), float(w["start"]), float(w["end"]), w["text"],
-                                    w["category"], origin, w.get("how", "listed"), w.get("slack", SLACK)))
-            added += 1
-        self.save(title)
-        return added
+        Words that already have a mark are left alone, so this can be repeated. One mark stands for one word: two
+        words from the same list never share one."""
+        with self.locked():
+            title = self.load(name)
+            if title is None:
+                raise TestSetError(f"{name} isn't in the test set")
+            words = sorted(words, key=lambda w: (w["start"], w["end"], w["text"]))
+            pairs = sorted((apart, n, m.id) for n, w in enumerate(words) for m in title.marks
+                           if (apart := same_place(m, w["start"], w["end"], w["text"])) is not None)
+            have: dict[int, str] = {}
+            for _, n, mark_id in pairs:
+                if n not in have and mark_id not in have.values():
+                    have[n] = mark_id
+            new = [w for n, w in enumerate(words) if n not in have]
+            for w in new:
+                title.marks.append(Mark(self.new_id(title.marks, "m"), float(w["start"]), float(w["end"]), w["text"],
+                                        w["category"], origin, w.get("how", "listed"), w.get("slack", SLACK)))
+            self.save(title)
+            return len(new)
