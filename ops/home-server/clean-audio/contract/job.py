@@ -7,12 +7,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .interfaces import Addition, DriveTrouble, Pipeline, Releaser, Replacer
+from .interfaces import Addition, Busy, DriveTrouble, Pipeline, Releaser, Replacer
 from .record import FAILED, NOTHING, PROCESSING, READY, Fingerprint, Store, TitleRecord
-
-
-class Busy(Exception):
-    """Someone is watching, or Jellyfin can't say. Try again later."""
 
 
 def _stamp(record: TitleRecord) -> TitleRecord:

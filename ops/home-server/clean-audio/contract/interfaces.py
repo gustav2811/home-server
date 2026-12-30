@@ -88,7 +88,12 @@ class PipelineResult:
 
 
 class Pipeline(Protocol):
-    def process(self, source: Path, title: str, kind: str, workdir: Path) -> PipelineResult: ...
+    def process(self, source: Path, title: str, kind: str, workdir: Path) -> PipelineResult:
+        """If Claude can't be reached the record is `held` with a reason starting JUDGE_AWAY; process it again
+        later. After judge.fallback_after_hours the same call removes every flagged word instead."""
+
+
+JUDGE_AWAY = "judge unavailable since "
 
 
 Decide = Callable[[Transcript, WordList, Judge, dict], list[WordRecord]]
@@ -115,6 +120,10 @@ class ReplaceResult:
 
 class DriveTrouble(Exception):
     """Stops the whole run, not just this title."""
+
+
+class Busy(Exception):
+    """Not now: someone is watching, Jellyfin can't say, or another job holds the lock. Not a failure of the title."""
 
 
 class Downloads(Protocol):
