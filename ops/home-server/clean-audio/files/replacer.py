@@ -124,7 +124,7 @@ class SafeReplacer:
         except DriveTrouble:
             raise
         except Exception as exc:
-            gone = self.drive.identity()
+            gone = self.drive.failing()
             if gone or getattr(exc, "drive", False) or isinstance(exc, OSError) and exc.errno in DRIVE_ERRNOS:
                 raise self.drive.trouble("; ".join([*gone, f"{type(exc).__name__}: {exc}"])) from exc
             raise

@@ -140,6 +140,17 @@ class Drive:
             out.append(f"the drive can't be read: {exc}")
         return out
 
+    def failing(self) -> list[str]:
+        """After something went wrong: is the drive to blame? Tries a real write, because a drive that failed
+        underneath can still look mounted."""
+        if problems := self.identity():
+            return problems
+        try:
+            self._probe_write(full_ok=True)
+        except OSError as exc:
+            return [f"writing to the drive failed: {exc}"]
+        return []
+
     def _look(self, need: int | None = 0) -> tuple[list[str], dict]:
         problems, self.notes = self.identity(), []
         snap: dict = {}
@@ -185,7 +196,6 @@ class Drive:
         return problems, snap
 
     def _probe_write(self, full_ok: bool = False) -> None:
-        """A drive that has failed underneath can still look mounted and writable."""
         try:
             fd = os.open(self.library, os.O_TMPFILE | os.O_RDWR, 0o600)  # has no name, so nothing can stay behind
             try:
@@ -217,13 +227,7 @@ class Drive:
     def clear(self, dry_run: bool = True) -> list[str]:
         """After someone has checked the drive. Accepts the current error counts as the new normal, but not a
         drive that is missing, wrong, read-only or can't be written."""
-        problems = self.identity()
-        if not problems:
-            try:
-                self._probe_write(full_ok=True)
-            except OSError as exc:
-                problems = [f"writing to the drive failed: {exc}"]
-        if problems:
+        if problems := self.failing():
             return [f"not cleared: {p}" for p in problems]
         reason = self.stopped()
         if not dry_run:

@@ -16,7 +16,7 @@ from contract.record import Fingerprint
 # What a drive that is full, failing or gone looks like, as an errno or in a program's messages.
 DRIVE_ERRNOS = {errno.EIO, errno.ENOSPC, errno.EROFS, errno.ENODEV, errno.ENXIO, errno.ESTALE, errno.ENOTCONN,
                 errno.ESHUTDOWN, errno.EDQUOT, errno.ENOMEDIUM, errno.EREMOTEIO, errno.EBADMSG, errno.EUCLEAN}
-_DRIVE_TEXT = [os.strerror(e).lower() for e in DRIVE_ERRNOS]
+_DRIVE_TEXT = [os.strerror(e).lower() for e in DRIVE_ERRNOS] + ["no space left", "drive may be full"]  # mkvmerge's
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
