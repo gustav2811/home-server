@@ -82,12 +82,18 @@ class PipelineResult:
     transcript: Transcript
     clean_audio: Path | None = None      # finished, encoded track, same length and start as the original
     clean_subtitles: Path | None = None  # UTF-8 .srt; from the transcript if the file had no text subtitles
-    audio_title: str = "Clean"      # track name; carries the very-sweary warning when it applies
+    heard: Transcript | None = None      # what the checker heard on the clean track, for the weekly reviewer
+    audio_title: str = "Clean"      # track name, always starting with "Clean"; carries the very-sweary warning when it applies
     details: dict = field(default_factory=dict)  # per-edit sound measurements, timings
 
 
 class Pipeline(Protocol):
-    def process(self, source: Path, title: str, kind: str, workdir: Path) -> PipelineResult: ...
+    def process(self, source: Path, title: str, kind: str, workdir: Path) -> PipelineResult:
+        """If Claude can't be reached the record is `held` with a reason starting JUDGE_AWAY; process it again
+        later. After judge.fallback_after_hours the same call removes every flagged word instead."""
+
+
+JUDGE_AWAY = "judge unavailable since "
 
 
 Decide = Callable[[Transcript, WordList, Judge, dict], list[WordRecord]]
@@ -97,7 +103,7 @@ Decide = Callable[[Transcript, WordList, Judge, dict], list[WordRecord]]
 
 @dataclass(frozen=True)
 class Addition:
-    path: Path
+    path: Path                      # audio in .m4a, .mp4, .mka or .mkv, within 1 s of the original's length
     kind: str                       # audio or subtitle
     language: str                   # mis, or qaa to qae
     title: str
@@ -116,11 +122,18 @@ class DriveTrouble(Exception):
     """Stops the whole run, not just this title."""
 
 
+class Busy(Exception):
+    """Not now: someone is watching, Jellyfin can't say, or another job holds the lock. Not a failure of the title."""
+
+
 class Downloads(Protocol):
     """qBittorrent. files/ never deletes a download itself."""
 
     def copy_of(self, path: Path) -> str | None:
         """The torrent whose files share storage (same inode) with this library file, or None."""
+
+    def files_of(self, torrent: str) -> list[Path]:
+        """Every file in the torrent, so a season pack stays until all of it has been rewritten."""
 
     def finished_seeding(self, torrent: str) -> bool: ...
 

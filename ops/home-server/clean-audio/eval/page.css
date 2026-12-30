@@ -1,0 +1,37 @@
+:root { color-scheme: light dark; --bg: #f6f6f4; --card: #fff; --ink: #1d1d1b; --dim: #5f5f5a; --line: #d6d6d0;
+  --go: #a3271b; --stay: #17603a; --story: #6a4a00; --hit: #ffe08a; --hit-ink: #1d1d1b; }
+@media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #222220; --ink: #ecece8; --dim: #a9a9a2;
+  --line: #3b3b38; --go: #c4483a; --stay: #2b8053; --story: #8a6512; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+main { max-width: 44rem; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.25rem; margin: .25rem 0; overflow-wrap: anywhere; }
+h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
+a { color: inherit; }
+.dim { color: var(--dim); font-size: .9rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: 1rem; margin: .75rem 0; }
+.lines p { margin: .3rem 0; overflow-wrap: anywhere; }
+.lines .here { font-size: 1.3rem; line-height: 1.45; margin: .8rem 0; }
+mark { background: var(--hit); color: var(--hit-ink); border-radius: .25rem; padding: 0 .2rem; font-weight: 600; }
+progress { width: 100%; height: .6rem; accent-color: var(--stay); }
+.answers { display: grid; gap: .6rem; grid-template-columns: 1fr 1fr; }
+.answers .wide { grid-column: 1 / -1; }
+.rate { display: grid; gap: .5rem; grid-template-columns: repeat(5, 1fr); }
+button { min-height: 3.25rem; width: 100%; font: inherit; font-weight: 600; border-radius: .6rem; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: .4rem .6rem; }
+button.go { background: var(--go); color: #fff; } button.stay { background: var(--stay); color: #fff; }
+button.story { background: var(--story); color: #fff; }
+button.chosen { outline: 3px solid var(--ink); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #4a90d9; outline-offset: 2px; }
+button:disabled { opacity: .6; }
+kbd { font: .8rem ui-monospace, monospace; border: 1px solid currentColor; border-radius: .25rem; padding: 0 .3rem; opacity: .8; }
+label.check { display: flex; gap: .6rem; align-items: center; min-height: 2.75rem; }
+label.check input { width: 1.4rem; height: 1.4rem; }
+nav { display: flex; gap: .75rem; justify-content: space-between; align-items: center; margin-top: 1rem; }
+nav a, .link { display: inline-block; padding: .6rem 0; }
+nav form { flex: 0 1 9rem; }
+form.add { display: grid; gap: .6rem; }
+form.add input, form.add select { width: 100%; min-height: 2.75rem; font: inherit; padding: .4rem; border-radius: .4rem;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+.bad { border-color: var(--go); }
+@media (hover: none) { kbd { display: none; } }
