@@ -1,0 +1,5 @@
+JELLYFIN_URL=http://192.0.2.10:8096
+API_KEY_FILE=/clean-audio/jellyfin-api-key
+MARKERS=/clean-audio/imports
+READY_TAG=clean-ready
+MAX_SECONDS=20
