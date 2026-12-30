@@ -69,6 +69,7 @@ class NothingToRemove(Case):
         r = self.run_clip(clip, first=deaf, checker=Ear([], "stand-in:deaf too"))
         self.assertEqual(r.record.status, HELD)
         self.assertRegex(r.record.hold_reason, "only 0 words")
+        self.assertEqual(self.checker.calls, 0)  # known before any work is done
 
     def test_a_recogniser_that_heard_nothing_of_the_dialogue(self):
         clip = clip_of([LINES[0]] * 4 + ["Look at my friend Tom."], extras=False)
@@ -161,6 +162,8 @@ class SecondRun(Case):
         self.assertEqual([t.source for t in r.transcript.tokens], ["both"] * 3 + ["subtitle"])
         tokens = r.transcript.tokens
         self.assertEqual(self.again(clip, store, vocabulary=hears).transcript.tokens, tokens)
+        (self.tmp / "a.en.srt").unlink()
+        self.assertEqual(self.again(clip, store, vocabulary=hears).transcript.cues, [])
 
     def test_words_the_checker_doesnt_know_are_reported(self):
         checker = Ear(VOCABULARY, "stand-in:checker")

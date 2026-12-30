@@ -16,9 +16,12 @@ python3 -m pipeline compare FILM.mkv --cuts cuts.txt --models MODELS --out OUT  
 `cuts.txt` has one cut per line, `START END [WORDS]`, in seconds or h:mm:ss.sss. The words are only for the subtitles.
 On stereo, `cut` needs the voice model, or `--method silence`, which drops all sound for the word.
 
-`MODELS` (or `CLEAN_AUDIO_MODELS`) holds `whisper-base.en/`, `vosk/vosk-model-small-en-us-0.15/` and `voc_ft.onnx`
-(checked against its pinned hash). They are starting points; M1 picks. `build.py` has the names, because the shared
-config has no key for them yet.
+`MODELS` holds `whisper-base.en/`, `vosk/vosk-model-small-en-us-0.15/` and `voc_ft.onnx` (checked against its pinned
+hash). Names, folder and threads come from `models` in the config; `--models` or `CLEAN_AUDIO_MODELS` overrides the
+folder. They are starting points; M1 picks.
+
+`ClaudeJudge` can run Claude as another user: give it that user's command `prefix` and name (`user`). Each question gets
+an empty folder that only that user can open.
 
 ## How it works
 
@@ -28,26 +31,39 @@ config has no key for them yet.
 | Judge | `judge.py` | `claude -p` with no tools; the text goes in on stdin, marked as data. A wrong answer is asked again once, then counts as no answer |
 | Time | `timing.py` | vosk aligns the words around each cut, then each edge moves to the quietest moment nearby in the voice |
 | Remove | `remove.py`, `cut.py` | Three methods. Works on windows of about 6 s; sound outside a cut stays identical up to the encoder |
-| Check | `run.py` | vosk listens to the finished track. A leftover is widened and separated twice, then silenced. Still heard: the title fails |
+| Check | `run.py` | vosk listens to the finished track. A leftover is widened and separated twice, a misplaced cut is moved, and the last try is silence. Still heard: the title fails |
 | Encode | `audio.py` | AAC in .m4a, lined up so that no muxer has to correct anything |
 
 - **Claude away:** the title is held with the reason `judge unavailable since TIME`. A later run reads that time from
   the saved record. After `fallback_after_hours` everything flagged goes, with `needs_rejudge`.
-- **Two against one:** a word only the checker hears is left alone if the subtitles and the first recogniser agree on
-  a different, unlisted word there. Otherwise a small checker would cut innocent words. `details["checks"]` lists them.
+- **A voice outside the centre:** with a centre channel, the checker listens three times: to the usual mix, a stereo
+  downmix, and everything but the centre. A cut removes the voice from every channel (`mix-separate`) if the centre's
+  voice is also in another one, down to -30 dB. If a listed word is heard outside the centre, the whole title does.
+  `centre-mute` only has the listening, because it never separates the voice.
+- **Anything the checker hears goes**, except the very word Claude kept, recognised by the words around it.
+  `check.outvote_checker` leaves a word alone if the subtitles and the first recogniser agree on another one there.
+  `details["checks"]` lists what was heard.
+- **Held as "only N words" or "heard only N":** fewer than 10 words a minute, or one recogniser found less than a fifth
+  of what the subtitles or the other one did. A silent film ends up here too and waits for the owner. The two numbers
+  are constants in `run.py`.
+- **Nothing to remove** is only returned if the checked track is the one that plays by default, every other track is
+  English too, and the subtitles hold no listed word but the kept ones. Words in brackets and name labels count.
+- **Second runs** reuse what was heard, but read the subtitles again and merge them in.
+- **`details["checker_cannot_hear"]`** has the listed words that the checker's vocabulary lacks. If the first recogniser
+  and the subtitles miss one of those, nothing catches it.
 - **`details["guessed_times"]`** lists cuts that could not be aligned. Their edges are the least certain.
 
 ## Tests
 
-`python -m unittest discover -s pipeline -t . -p 'test_*.py'`
+`./run-tests.sh pipeline`, one process per file.
 
 | Tested with | What |
 | --- | --- |
-| Real tools and models, on synthetic speech | whisper base.en, vosk small, the voice model, ffmpeg, mkvmerge; stereo and 5.1; edges within 0.13 s of the truth |
+| Real tools and models, on synthetic speech | whisper base.en, vosk small, the voice model, ffmpeg, mkvmerge; stereo, 5.1, and 5.1 with the voice in the front speakers too; edges within 0.13 s of the truth. A fake `claude` run as another user |
 | Stand-ins (`standins.py`) | Redoing and failing, holding, the fallback, the judge's answers (recorded or made up), the commands |
 | Not tested | Real films, real voices, music with singing, overlapping speech, 7.1 beyond channel order, a full-length film, the server's speed, how any of it sounds to a person, and the quality of Claude's judgement |
 
-One longer run by hand: 26.5 minutes of synthetic 5.1 without subtitles, real models, on a busy 4-core machine.
+One longer run by hand, before the checker listened to three mixes: 26.5 minutes of synthetic 5.1 without subtitles, real models, on a busy 4-core machine.
 All 21 words went, 3 of them found only by the checker. Memory peaked at 1.95 GB, the same as for a 24-second clip,
 and it took 11 minutes, which says little about the server.
 
@@ -55,6 +71,9 @@ and it took 11 minutes, which says little about the server.
 
 - Without an aligner, or for a word it doesn't know, cut edges can be 0.4 s off and leave part of a word that the
   checker doesn't recognise as one.
+- In 5.1 the second listen takes three times as long.
+- A new or better subtitle file only helps if something processes the title again: the video's fingerprint doesn't
+  change. A saved transcript replayed elsewhere doesn't have words in brackets that only a newer word list contains.
 - A word that no recogniser hears and no subtitle has gets through. So does a word broken off halfway.
 - The foreign-language test for untagged or wrongly tagged audio is rough. Burned-in subtitles are not detected at
   all: the caller has to say so (`burned_in`, `--burned-in`).

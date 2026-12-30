@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from contract.config import load_config
 from contract.media import RATE, read_audio
-from contract.record import FAILED, KEEP, NOTHING, PROCESSING, REMOVE, WordRecord
+from contract.record import FAILED, KEEP, NOTHING, PROCESSING, REMOVE, Token, WordRecord
 
 from pipeline.cases import LINES, VOCABULARY, WORDS, Case, clip_of, deaf_to, keep, rms, voice_left
 from pipeline.run import WIDER, CleanPipeline, _Heard
@@ -105,6 +105,13 @@ class Checking(Case):
         self.assertEqual([t.i for t in r.heard.tokens], list(range(len(said))))
         self.assertEqual(len(self.run_clip(clip_of(LINES[:1], extras=False)).heard.tokens), 5)  # nothing to remove
 
+        def said_at(*places):       # and in a long title, only what was heard again is replaced
+            return [Token(0, text, at, at + 0.4, "asr") for text, at in places]
+        r.heard.tokens = said_at(("one", 5.0), ("banana", 20.0), ("two", 24.7), ("three", 40.0))
+        pipe = CleanPipeline(load_config(), WORDS, Ear([], "a"), Ear([], "b"), FixedJudge(), None)
+        again = pipe._heard(r, said_at(("four", 21.0), ("half", 24.7)), [(15.0, 25.0)])
+        self.assertEqual([t.text for t in again.tokens], ["one", "four", "two", "three"])
+
 
 class Kept(Case):
     """Only the very word that was kept is let through, and nothing is cut out of it."""
@@ -120,7 +127,7 @@ class Kept(Case):
 
     def test_the_kept_word_is_known_by_its_neighbours_not_its_time(self):
         lines = ["We look at the garden.", "Dear pumpkin you are here."]
-        clip, words = clip_of(lines, extras=False), " ".join(lines).split()
+        clip, words = clip_of(lines, subtitles=False, extras=False), " ".join(lines).split()
         r = self.run_clip(clip, vocabulary=words, judge=keep("blasphemy"),
                           first=Ear(words, "stand-in:first", early=1.0))
         self.assertEqual((r.record.status, [w.decision for w in r.record.words]), (NOTHING, [KEEP]))

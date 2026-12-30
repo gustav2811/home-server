@@ -31,18 +31,18 @@ class OutsideTheCentre(Case):
                         self.assertLess(abs(voice_left(clip, r, w, channel)), 0.1)
 
     def test_a_word_only_heard_outside_the_centre(self):
-        """Somebody on the left, lost in the main mix. After that no cut trusts the centre alone."""
+        """Somebody on the left while the centre is loud: lost in the main mix. After that no cut trusts the centre alone."""
         clip = self.clip([*LINES, "Turnip house"])
         w = clip.find("turnip")[0]
         a, b = int(w.start * RATE) - 100, int(w.end * RATE) + 100
         clip.voice[0, a:b], clip.voice[2, a:b] = clip.voice[2, a:b], 0
-        clip.background[2, a:b] += np.random.default_rng(1).normal(0, 0.03, b - a).astype(np.float32)
+        clip.background[2, a:b] += np.random.default_rng(1).normal(0, 0.15, b - a).astype(np.float32)
         clip.mix = clip.voice + clip.background
         rewritten(clip, self.tmp / "b.mkv")
         r = self.run_clip(clip, vocabulary=[*VOCABULARY, "turnip", "house"])
         self.assertEqual(r.record.status, PROCESSING)
-        self.assertEqual([(c["text"], c["outside"]) for c in r.details["checks"][0]], [("turnip", True)])
         self.assertLess(abs(voice_left(clip, r, w)), 0.2)
+        self.assertEqual([(c["text"], c["outside"]) for c in r.details["checks"][0]], [("turnip", True)])
         self.assertEqual({e["method"] for e in r.details["edits"]}, {"mix-separate"})
 
     def test_without_a_voice_model_everything_goes_silent_there(self):
