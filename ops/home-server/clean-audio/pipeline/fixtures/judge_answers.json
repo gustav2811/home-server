@@ -1,0 +1,43 @@
+{
+ "about": "Answers for the request in test_judge.py: w0 banana (strong, token 2), w1 turnip (slur, token 10), w2 pumpkin (blasphemy, token 12), w3 cucumber (crude, token 17). Written by hand in the shape Claude uses.",
+ "good": {"decisions": [
+  {"id": "w0", "decision": "remove", "keep_kind": null, "cut": [1, 2], "reason": "Emphasis; the sentence works without it"},
+  {"id": "w1", "decision": "keep", "keep_kind": "story", "cut": null, "reason": "The scene is about him being called this"},
+  {"id": "w2", "decision": "keep", "keep_kind": "sincere", "cut": null, "reason": "A prayer"},
+  {"id": "w3", "decision": "keep", "keep_kind": "innocent", "cut": null, "reason": "It is food"}]},
+ "fenced": "```json\n{\"decisions\": [{\"id\": \"w0\", \"decision\": \"remove\", \"keep_kind\": null, \"cut\": [2, 2], \"reason\": \"a\"}, {\"id\": \"w1\", \"decision\": \"remove\", \"keep_kind\": null, \"cut\": [10, 10], \"reason\": \"b\"}, {\"id\": \"w2\", \"decision\": \"remove\", \"keep_kind\": null, \"cut\": [12, 12], \"reason\": \"c\"}, {\"id\": \"w3\", \"decision\": \"unsure\", \"keep_kind\": null, \"cut\": null, \"reason\": \"d\"}]}\n```",
+ "bad": {
+  "not json": "I removed them all for you!",
+  "json with a chat around it": "Sure. {\"decisions\": []}",
+  "a list": [],
+  "nothing": null,
+  "an extra top key": {"decisions": [], "note": "x"},
+  "a key twice": "{\"decisions\": [], \"decisions\": []}",
+  "missing ids": {"decisions": [{"id": "w0", "decision": "remove", "keep_kind": null, "cut": [2, 2], "reason": "a"}]}
+ },
+ "changes": {
+  "unknown id": {"w3": {"id": "w9"}},
+  "duplicate id": {"w3": {"id": "w0", "decision": "remove", "keep_kind": null, "cut": [2, 2]}},
+  "id of the wrong type": {"w0": {"id": 0}},
+  "id in a list": {"w0": {"id": ["w0"]}},
+  "unknown decision": {"w0": {"decision": "allow"}},
+  "decision of the wrong type": {"w0": {"decision": true}},
+  "an extra field": {"w0": {"command": "rm"}},
+  "no reason": {"w0": {"reason": " "}},
+  "reason of the wrong type": {"w0": {"reason": 5}},
+  "cut of the wrong type": {"w0": {"cut": "1-2"}},
+  "cut of booleans": {"w0": {"cut": [true, 2]}},
+  "cut of floats": {"w0": {"cut": [1.0, 2.0]}},
+  "cut with three ends": {"w0": {"cut": [1, 2, 3]}},
+  "cut that misses the word": {"w0": {"cut": [3, 4]}},
+  "cut back to front": {"w0": {"cut": [2, 1]}},
+  "cut before the film": {"w0": {"cut": [-1, 2]}},
+  "cut past the end": {"w3": {"decision": "remove", "keep_kind": null, "cut": [17, 99]}},
+  "cut that is too wide": {"w0": {"cut": [0, 5]}},
+  "removed without a cut": {"w0": {"cut": null}},
+  "removed with a keep kind": {"w0": {"keep_kind": "story"}},
+  "kept with a cut": {"w1": {"cut": [10, 10]}},
+  "kept without a kind": {"w1": {"keep_kind": null}},
+  "kept for a made-up reason": {"w1": {"keep_kind": "funny"}}
+ }
+}
