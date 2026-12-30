@@ -3,6 +3,7 @@ import json
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from contract import media
@@ -191,7 +192,7 @@ class WrittenByFfmpeg(Tmp):
         """The check for this track, and every packet that isn't the same any more."""
         films, reads = [probe(source), probe(out)], [packets(source)[stream], packets(out)[stream]]
         track = films[0].streams[stream]
-        pairs = list(zip(*(module._contents(f, f.streams[stream], p) for f, p in zip(films, reads))))
+        pairs = list(zip(*(module._contents(f, [(f.streams[stream], p)], self.tmp) for f, p in zip(films, reads))))
         self.assertNotIn(None, [x for pair in pairs for x in pair])
         same = module._REWRITES[track["codec_name"]](module._settings(films[0], track))
         changed = [(a, b) for a, b in pairs if a != b]
@@ -244,6 +245,36 @@ class WrittenByFfmpeg(Tmp):
         self.assertEqual(changed, [(b"We should look\nat the garden", b"We should look\r\nat the garden")])
         for now in (b"We should look at the garden", b"We should look\r\n\r\nat the garden", b"at the garden"):
             self.assertFalse(same(changed[0][0], now))
+
+    def test_many_subtitles_take_one_more_read(self):
+        """Films with forty of them exist, and a read takes minutes."""
+        first, _ = self.film("-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none:min-keyint=24")
+        source = self.tmp / "many.mkv"
+        ff("-i", first, "-map", "0:v", "-map", "0:s", "-map", "0:a", *["-map", "0:s"] * 4, "-c", "copy", source)
+        out, differences = self.build(source, self.sound())
+        self.assertEqual(differences, [])
+        with unittest.mock.patch.object(module, "popen", wraps=module.popen) as started:
+            self.assertEqual(compare(source, out).differences, [])
+        self.assertEqual(sum(c.args[0][0] == "ffmpeg" for c in started.call_args_list), 2)
+        srt = self.tmp / "other.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nWe should look\nin the garden\n\n")
+        for wrong in (1, 5):  # track 2 is the sound
+            maps = ["-map", "0:v", "-map", "0:s", "-map", "0:a", *["-map", "0:s"] * 4]
+            maps[{1: 3, 5: 11}[wrong]] = "1:s"
+            changed = self.tmp / f"changed{wrong}.mkv"
+            ff("-i", first, "-i", srt, *maps, "-c", "copy", "-c:s", "srt", changed)
+            out, _ = self.build(changed, self.sound())
+            differences = compare(source, out).differences
+            self.assertEqual([d.split(" ")[1] for d in differences if "different content" in d], [str(wrong)], differences)
+
+    def test_a_read_that_fails(self):
+        """The new file ends too early for the second read: an error, never a pass."""
+        source, out = self.film("-c:v", "libx264", "-preset", "ultrafast")
+        listed = packets(out)
+        out.write_bytes(b"nothing")
+        film = module.Probe(**{**vars(probe(source)), "path": out})
+        with self.assertRaises(module.ToolFailed):
+            list(module._contents(film, [(film.streams[2], listed[2])], self.tmp))
 
     def test_a_changed_picture_beside_harmless_ones(self):
         """In a key picture that also got copies of the settings."""

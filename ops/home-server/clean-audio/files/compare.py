@@ -304,35 +304,54 @@ def _settings(film: Probe, stream: dict) -> bytes:
     return bytes.fromhex("".join(re.sub(r"\s", "", line[10:50]) for line in shown.strip().splitlines()))
 
 
-def _contents(film: Probe, stream: dict, listed: Packets) -> Iterator[bytes | None]:
-    """The bytes of each packet, or None for one that isn't what its fingerprint in `listed` says."""
+def _contents(film: Probe, tracks: Sequence[tuple[dict, Packets]], folder: Path) -> Iterator[bytes | None]:
+    """The bytes of each packet, one track after the other, or None for one that isn't what its fingerprint says. The
+    file is read once for all of them: the first track comes through a pipe, so it may be large; the others wait in
+    `folder`."""
+    cmd: list[object] = ["ffmpeg", "-v", "error", "-i", film.path]
+    for n, (stream, _) in enumerate(tracks):
+        cmd += ["-map", f"0:{stream['index']}", "-c", "copy", "-copyinkf", "-copypriorss", "1", "-f", "data",
+                folder / str(n) if n else "-"]
     with tempfile.TemporaryFile() as errors:
-        proc = popen(["ffmpeg", "-v", "error", "-i", film.path, "-map", f"0:{stream['index']}", "-c", "copy",
-                      "-copyinkf", "-copypriorss", "1", "-f", "data", "-"], stdout=subprocess.PIPE, stderr=errors,
-                     bufsize=1 << 20)
+        proc = popen(cmd, stdout=subprocess.PIPE, stderr=errors, bufsize=1 << 20)
         try:
-            for *_, size, fingerprint in listed:
-                data = proc.stdout.read(size)
-                if len(data) < size and (code := proc.wait()):
+            for n, (_, listed) in enumerate(tracks):
+                with open(folder / str(n), "rb") if n else proc.stdout as source:
+                    for *_, size, fingerprint in listed:
+                        data = source.read(size)
+                        yield data if hashlib.sha256(data).digest()[:16] == fingerprint else None
+                    while source.read(1 << 20):
+                        pass
+                if code := proc.wait():
                     errors.seek(0)
                     raise ToolFailed("ffmpeg", code, errors.read().decode(errors="replace"))
-                yield data if hashlib.sha256(data).digest()[:16] == fingerprint else None
         finally:
             proc.kill()
             proc.stdout.close()
             proc.wait()
 
 
-def _undo_rewrites(old: Probe, now: Probe, a: dict, b: dict, x: Packets, y: Packets) -> Packets:
-    """`y`, with the original's fingerprint on each packet in which a rewrite from HARMLESS is all that changed. It
-    takes one more read of both files, and only when something differs."""
-    same = _REWRITES[a["codec_name"]](_settings(old, a))
-    out = Packets(y.data[:])
-    with closing(_contents(old, a, x)) as before, closing(_contents(now, b, y)) as after:
-        for n, (was, is_now) in enumerate(zip(before, after)):
-            if x.content(n) != y.content(n) and None not in (was, is_now) and same(was, is_now):
-                at = n * _PACKET.size
-                out.data[at + _CONTENT.start:at + _CONTENT.stop] = x.content(n)
+def _undo_rewrites(old: Probe, now: Probe, tracks: dict[int, tuple[dict, dict, Packets, Packets]]) -> dict[int, Packets]:
+    """The new packets of each track (original, new, its packets, the new packets), with the original's fingerprint on
+    each one in which a rewrite from HARMLESS is all that changed. It takes one more read of both files."""
+    small = [n for n, (a, *_) in tracks.items() if a["codec_name"] == "subrip"]
+    reads = [[n] for n in tracks if n not in small] or [[]]
+    reads[0] += small
+    out = {n: Packets(y.data[:]) for n, (*_, y) in tracks.items()}
+    for group in reads:
+        with tempfile.TemporaryDirectory() as a_folder, tempfile.TemporaryDirectory() as b_folder, \
+                closing(_contents(old, [(tracks[n][0], tracks[n][2]) for n in group], Path(a_folder))) as before, \
+                closing(_contents(now, [(tracks[n][1], tracks[n][3]) for n in group], Path(b_folder))) as after:
+            for n in group:
+                a, _, x, y = tracks[n]
+                same = _REWRITES[a["codec_name"]](b"" if n in small else _settings(old, a))
+                for i in range(len(x)):
+                    was, is_now = next(before), next(after)
+                    if x.content(i) != y.content(i) and None not in (was, is_now) and same(was, is_now):
+                        at = i * _PACKET.size
+                        out[n].data[at + _CONTENT.start:at + _CONTENT.stop] = x.content(i)
+            for rest in (before, after):  # to the end, where a read that failed says so
+                next(rest, None)
     return out
 
 
@@ -362,12 +381,16 @@ def compare(original: str | Path, new: str | Path, dropped: Sequence[int] = (), 
     wanted = [s for n, s in enumerate(old.streams) if n not in dropped]
     if len(now.streams) < len(wanted):
         out.append(f"{len(wanted)} tracks, now {len(now.streams)}")
-    for n, (a, b) in enumerate(zip(wanted, now.streams)):
+    tracks = {n: (a, b, a_packets.get(a["index"], Packets()), b_packets.get(b["index"], Packets()))
+              for n, (a, b) in enumerate(zip(wanted, now.streams))}
+    rewritten = {n: t for n, t in tracks.items() for a, b, x, y in [t]
+                 if a.get("codec_name") in _REWRITES and a["codec_name"] == b.get("codec_name") and old.kind == now.kind == MKV
+                 and len(x) == len(y) and any(p[4:] != q[4:] for p, q in zip(x, y))}
+    undone = _undo_rewrites(old, now, rewritten) if rewritten else {}
+    for n, (a, b, x, y) in tracks.items():
         where = label(a, n)
-        x, y = a_packets.get(a["index"], Packets()), b_packets.get(b["index"], Packets())
-        if (a.get("codec_name") in _REWRITES and a["codec_name"] == b.get("codec_name") and old.kind == now.kind == MKV
-                and len(x) == len(y) and any(p[4:] != q[4:] for p, q in zip(x, y))):
-            first, y = y.content(0), _undo_rewrites(old, now, a, b, x, y)
+        if n in undone:
+            first, y = y.content(0), undone[n]
             if a["codec_name"] == "hevc" and first != x.content(0) == y.content(0):
                 b = {**b, "field_order": a.get("field_order")}  # ffprobe reads it from that first picture
         if (a.get("codec_name") == b.get("codec_name") == "h264" and old.kind == now.kind == MKV
