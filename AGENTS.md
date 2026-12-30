@@ -65,6 +65,10 @@ ssh home-server 'sudo -n systemctl list-timers --all'
 
 Preserve the SQLite database, pending batches, and quarantined batches. Never print or copy Tapo passwords, HMAC signing keys, R2 credentials, or private encryption keys into logs, chat, or repository files. After authorized service or configuration changes, verify collector health, durable observations, and cloud acknowledgements. This SSH workflow can be shared by agents running on the owner's Mac; do not create separate Linux accounts just for agents.
 
+## Web access for agents on the server
+
+Agents on the server open web pages only through the shared browser (`web`, or `web mcp`). Don't give an agent its own browser, Cloudflare key or scraper. How to add an agent, and how to choose its sites: [`docs/home-server-agent-web.md`](docs/home-server-agent-web.md).
+
 ## Finance repo contract
 
 - The receiver (`apps/telemetry-cloudflare`), `libs/source-rpc`, the `tapo_*` Supabase migrations and the dashboard utilities pages live in `gustav2811/personal-finance` (`~/code/personal/investments`). Paths to them in these docs refer to that repo.

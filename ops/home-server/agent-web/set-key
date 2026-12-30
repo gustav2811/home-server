@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Owner only: store the Cloudflare key for the shared browser, then open one page to prove it works.
+# Create it at dash.cloudflare.com > My Profile > API Tokens > Create Custom Token, with the single
+# permission Account > Browser Run > Edit, limited to your account.
+set -euo pipefail
+(( EUID == 0 )) || { echo "run with sudo" >&2; exit 2; }
+etc=/etc/home-server-web
+read -rp  "Cloudflare account id (32 characters): " account
+[[ $account =~ ^[0-9a-f]{32}$ ]] || { echo "that isn't an account id" >&2; exit 1; }
+read -rsp "API token (hidden while you paste): " key; echo
+[[ $key =~ ^[A-Za-z0-9_-]{30,}$ ]] || { echo "that isn't an API token" >&2; exit 1; }
+tmp=$(mktemp "$etc/.new.XXXXXX"); trap 'rm -f "$tmp"' EXIT
+python3 - "$etc/web.json" "$account" > "$tmp" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1])); cfg["account_id"] = sys.argv[2]
+print(json.dumps(cfg, indent=2))
+PY
+chmod 0644 "$tmp"; mv "$tmp" "$etc/web.json"
+(umask 077; printf '%s' "$key" > "$etc/cloudflare-key")
+unset key
+systemctl stop home-server-web.service  # the next request starts it with the new key
+systemctl enable --now home-server-web.socket
+echo "Saved. Opening a test page:"
+runuser -u "${SUDO_USER:-gustav}" -- /opt/home-server-web/bin/web read https://developers.cloudflare.com/browser-run/kitesurf/ | sed -n 1,20p

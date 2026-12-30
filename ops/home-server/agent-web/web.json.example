@@ -1,0 +1,11 @@
+{
+  "account_id": "",
+  "engine": "kitesurf",
+  "min_gap_seconds": 10,
+  "browser_seconds_per_day": 480,
+  "cache_hours": 12,
+  "own_hosts": [],
+  "agents": {
+    "gustav": {"name": "owner", "verbs": ["read", "links", "look"], "sites": ["*"], "per_day": 40, "engines": ["kitesurf", "chromium"]}
+  }
+}

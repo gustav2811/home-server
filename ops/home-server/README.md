@@ -250,6 +250,7 @@ On the active Lenovo, compare files read-only and stop on any difference.
 | systemd/*.service and systemd/*.timer | /etc/systemd/system/ with the same basename | root:root 0644 |
 | tmpfiles.d/home-collector-diagnostics.conf | /etc/tmpfiles.d/home-collector-diagnostics.conf | root:root 0644 |
 | nftables/homeassistant.nft | /etc/nftables.d/homeassistant.nft | root:root 0644 |
+| agent-web/, with its `install.sh` | /opt/home-server-web/, /etc/home-server-web/ and two systemd units | see docs/home-server-agent-web.md |
 
 ## Section C1 — Beszel deployment record and procedure
 

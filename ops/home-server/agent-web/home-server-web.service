@@ -1,0 +1,41 @@
+[Unit]
+Description=Shared web browser for agents (Kitesurf on Cloudflare): policy, limits and the key
+Requires=home-server-web.socket
+After=network-online.target home-server-web.socket
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=home-server-web
+Group=home-server-web
+# Only root and this service ever see the key.
+LoadCredential=cloudflare-key:/etc/home-server-web/cloudflare-key
+ExecStart=/usr/bin/python3 /opt/home-server-web/bin/broker.py serve
+StateDirectory=home-server-web
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# It may reach the internet and the local DNS resolver, never the home network, containers, the tailnet or other services here.
+IPAddressAllow=127.0.0.53/32
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+MemoryMax=256M
+TasksMax=32
