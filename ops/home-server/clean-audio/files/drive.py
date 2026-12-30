@@ -209,7 +209,8 @@ class Drive:
             raise
 
     def check(self, need: int | None = 0) -> None:
-        """`need` is the bytes about to be written; None when only tidying up, which a full drive allows. Raises DriveTrouble, and remembers it."""
+        """`need` is the bytes about to be written; None when only tidying up, which a full drive allows.
+        Raises DriveTrouble, and remembers it."""
         if reason := self.stopped():
             raise DriveTrouble(f"stopped earlier: {reason}. Check the drive, then run `clear`")
         problems, snap = self._look(need)

@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Sequence
 
 from . import boxes
 from .tools import ToolFailed, popen, run
@@ -178,7 +178,8 @@ def _near(a: int, b: int, slack: int) -> bool:
     return a == b or (a != _NONE and b != _NONE and abs(a - b) <= slack)
 
 
-def compare_packets(where: str, a: Packets, b: Packets, kind: str, media: str = "", new_kind: str | None = None) -> list[str]:
+def compare_packets(where: str, a: Packets, b: Packets, kind: str, media: str = "",
+                    new_kind: str | None = None) -> list[str]:
     """`kind` is the original's container and sets how exact times must be."""
     if len(a) != len(b):
         return [f"{where}: {len(a)} packets, now {len(b)}"]

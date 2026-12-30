@@ -118,7 +118,8 @@ class QBittorrent:
         """Complete, and stopped by qBittorrent's own share limit (72 hours at most) or by hand. Version 4 calls
         that pausedUP and version 5 stoppedUP. A queued or stalled torrent still counts as seeding."""
         info = self._info(torrent)
-        return info.get("state") in ("pausedUP", "stoppedUP") and info.get("progress") == 1 and info.get("amount_left", 0) == 0
+        return (info.get("state") in ("pausedUP", "stoppedUP") and info.get("progress") == 1
+                and info.get("amount_left", 0) == 0)
 
     def remove(self, torrent: str) -> None:
         if not self.finished_seeding(torrent):

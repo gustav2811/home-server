@@ -16,7 +16,7 @@ from contract.interfaces import DriveTrouble
 
 from . import drive as module, tools
 from .drive import Drive, KernelErrors
-from .fixtures import Library, additions, clip, sha
+from .fixtures import Library, clip, sha
 
 EXT4_SHUTDOWN, NO_FLUSH = 0x8004587D, 2  # every read and write fails from here on; unsynced data is lost
 

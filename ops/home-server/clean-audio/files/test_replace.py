@@ -6,8 +6,9 @@ import sys
 import unittest
 from pathlib import Path
 
-from contract.interfaces import DriveTrouble
-from contract.record import Fingerprint
+from contract import job
+from contract.interfaces import DriveTrouble, PipelineResult
+from contract.record import PROCESSING, READY, Fingerprint, Store, TitleRecord, Transcript
 
 from . import mux, replacer as module
 from .fixtures import Library, additions, clip, lag, sha
@@ -210,10 +211,10 @@ class DayAfter(Library):
         source.unlink()  # the family may have deleted the title
         self.assertIn("missing", self.later()[0])
         self.assertEqual((source.exists(), held.exists()), (False, True))
-        job = self.replacer().pending()[0]
-        self.assertIn("would put", self.replacer().decide(job.id, True))
+        held_job = self.replacer().pending()[0]
+        self.assertIn("would put", self.replacer().decide(held_job.id, True))
         self.assertFalse(source.exists())
-        self.replacer().decide(job.id, True, dry_run=False)
+        self.replacer().decide(held_job.id, True, dry_run=False)
         self.assertEqual((sha(source), held.exists(), self.replacer().pending()), (sha(clip("stereo.mkv").path), False, []))
 
     def test_the_owner_lets_the_original_go(self):
@@ -272,6 +273,46 @@ class DayAfter(Library):
         self.assertEqual((languages.count("mis"), languages.count("qaa")), (2, 2))
         self.assertLess(abs(lag(source, 0, 3)), 96)
         self.assertLess(abs(lag(source, 0, 4)), 96)
+
+
+class WithTheJob(Library):
+    """contract/job.py driving the swap, with a stand-in for the pipeline."""
+
+    def process(self, source, title, kind, workdir):
+        audio, srt = additions(source.name.replace("Film", "stereo"))
+        record = TitleRecord(title, kind, PROCESSING, "v1", Fingerprint.of(source))
+        return PipelineResult(record, Transcript(title, kind, record.source, 1.0, "en", None), audio.path, srt.path)
+
+    def test_the_record_matches_the_file(self):
+        store = Store(self.state)
+        for name in ("stereo.mkv", "stereo.avi"):
+            source = self.put(name)
+            title = f"movies/{source.name}"
+            self.assertIsNone(job.run_title(title, "film", self.cfg, store, self, self.replacer()).error)
+            self.assertIsNone(store.load(title))
+            made = job.run_title(title, "film", self.cfg, store, self, self.replacer(), dry_run=False)
+            self.assertEqual((made.status, made.title), (READY, "movies/Film.mkv"), made.error)
+            self.assertTrue(store.load("movies/Film.mkv").output.matches(self.lib / "movies/Film.mkv", full=True))
+            source.with_suffix(".mkv").unlink()
+
+    def test_a_crash_after_the_record_was_saved(self):
+        """Until recover() finishes the swap, the record matches nothing on disk: hidden."""
+        source, store = self.put("stereo.mkv"), Store(self.state)
+
+        class Crash(BaseException):
+            pass
+
+        def die(step):
+            if step == "recorded":
+                raise Crash
+
+        tool = self.replacer(on_step=die)
+        tool._undo = lambda job: True  # a killed process doesn't tidy up
+        with self.assertRaises(Crash):
+            job.run_title("movies/Film.mkv", "film", self.cfg, store, self, tool, dry_run=False)
+        self.assertFalse(store.load("movies/Film.mkv").output.matches(source))
+        self.assertIn("finished", self.replacer().recover(dry_run=False)[0])
+        self.assertTrue(store.load("movies/Film.mkv").output.matches(source))
 
 
 class CommandLine(Library):

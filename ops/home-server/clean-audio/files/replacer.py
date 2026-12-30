@@ -22,7 +22,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 
 from contract.interfaces import Addition, Downloads, DriveTrouble, ReplaceResult
 from contract.record import NOTHING, RELEASED, Fingerprint, Store, write_json
@@ -143,7 +143,8 @@ class SafeReplacer:
         Our own earlier clean tracks with the same language code are replaced, not doubled."""
         if not additions:
             raise Refused("nothing to add")
-        return self._rewrite(Path(source).absolute(), additions, expected, before_rename, dry_run, {a.language for a in additions})
+        return self._rewrite(Path(source).absolute(), additions, expected, before_rename, dry_run,
+                             {a.language for a in additions})
 
     def strip(self, source: Path, codes: Sequence[str] | None = None, dry_run: bool = True) -> ReplaceResult:
         """Undo: the same file without our clean tracks, by the same safe path."""
@@ -557,7 +558,8 @@ class SafeReplacer:
             except DownloadsError as exc:
                 out.append(f"torrent {torrent[:8]} stays: {exc}")
                 continue
-            out.append(f"torrent {torrent[:8]} {'would be' if dry_run else 'is'} removed: its titles are rewritten and checked")
+            out.append(f"torrent {torrent[:8]} {'would be' if dry_run else 'is'} removed: "
+                       "its titles are rewritten and checked")
             if not dry_run:
                 for j in mine:
                     self._forget(j)
