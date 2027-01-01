@@ -5,7 +5,7 @@ Companion to the [rollout plan](family-media-access-plan.md).
 
 > **Revision, 1 January 2027:** the home line moved to another ISP and is now
 > behind carrier-grade NAT, so the router port forward below no longer works from
-> outside. The way in becomes a small relay server. See
+> outside. The way in is now a small relay server, live since that evening. See
 > [the variant](#variant-a-vps-relay-instead-of-a-port-forward) and the
 > [runbook](../ops/home-server/jellyfin.md#relay-getting-past-carrier-grade-nat).
 
@@ -354,7 +354,7 @@ Verified live afterwards:
 
 ## Variant: a VPS relay instead of a port forward
 
-*Needed since 1 January 2027, in a changed form. The relay only passes encrypted
+*In use since 1 January 2027, in a changed form. The relay only passes encrypted
 traffic to the home edge; it does not run the edge itself. The runbook has
 [the design and the reasons](../ops/home-server/jellyfin.md#relay-getting-past-carrier-grade-nat).
 The text below is the original idea. Don't build it as written: Jellyfin counts

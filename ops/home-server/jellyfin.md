@@ -208,9 +208,9 @@ model and decisions: [docs/family-media-security-model.md](../../docs/family-med
 > **Since 1 January 2027 the path below is dead from outside.** The home line
 > moved to an ISP that puts it behind carrier-grade NAT (one public address
 > shared by many customers), so nothing from the internet reaches the router.
-> The replacement is the [relay](#relay-getting-past-carrier-grade-nat). The
-> direct path still works on the LAN and is the way back if the home ever gets
-> its own public address.
+> Visitors now come in through the [relay](#relay-getting-past-carrier-grade-nat).
+> The direct path still works on the LAN and is the way back if the home ever
+> gets its own public address.
 
 ```
 Internet (South Africa only) → router TCP 443 → 192.168.10.78:8920
@@ -345,8 +345,12 @@ Jellyfin itself still cannot delete: the media folders are read-only to it.
 
 ## Relay: getting past carrier-grade NAT
 
-Status 1 January 2027: **prepared and tested locally, not live.** No server has
-been rented yet.
+Status: **live since the evening of 1 January 2027.** `tv` points at the relay, and the
+owner played video on a phone over mobile data. Checked from outside the same
+evening: nine of nine South African home and business providers could connect,
+and Germany and the US could not. Not done yet: step 4 of
+[the checks](#switch-over-and-verify), and a real run of
+[the way back](#roll-back).
 
 ```
 family device → relay (Johannesburg) :443, South Africa only
@@ -386,10 +390,15 @@ in remotely, leaving only the edge's password block.
 can cut the service, and can send the edge requests with made-up visitor
 addresses. They get what any South African visitor gets: the sign-in page, with
 password login refused. They can't read traffic, reach anything else at home, or
-change DNS. One gap needs a DNS record: whoever controls the address `tv` points
-at could ask Let's Encrypt for their own certificate. This `CAA` record on `tv`
-limits that to people who can edit our DNS:
-`0 issue "letsencrypt.org;validationmethods=dns-01"`.
+change DNS. One gap is closed by a DNS record: whoever controls the address `tv`
+points at could ask Let's Encrypt for their own certificate. This `CAA` record on
+`tv`, added in Cloudflare on 1 January 2027, limits that to people who can edit
+our DNS: `0 issue "letsencrypt.org;validationmethods=dns-01"`.
+
+Cloudflare says it may add `CAA` answers of its own, which its dashboard doesn't
+show. A plain `letsencrypt.org` among them would undo the limit. This should print
+that one line and nothing else:
+`dig +short CAA tv.klingbiel.org @anderson.ns.cloudflare.com`.
 
 ### Set up
 
@@ -418,7 +427,7 @@ git archive HEAD ops/home-server | ssh home-server 'mkdir -p ~/relay-src && tar 
 git archive --prefix=base/ 0a69728:ops/home-server/jellyfin edge | ssh home-server 'tar x -C ~/relay-src'
 ssh home-server 'sudo -n ~/relay-src/ops/home-server/deploy/jellyfin-relay-home.sh prepare ~/relay-src'
 
-# 4. Relay check: everything "ok", and the last line says "via <ip>:41641", not "via DERP".
+# 4. Relay check: everything "ok", and the last line says "via <ip>:<port>", not "via DERP".
 ssh -i $KEY -J home-server root@<relay 100.x address> /root/home-server/ops/home-server/jellyfin/relay/setup.sh --check
 ```
 
@@ -481,5 +490,8 @@ server's LAN address in the app at home.
 `tv.klingbiel.org` straight to the home server. DNS alone is not enough, because
 the edge listens on LAN port 8920 and another service already has LAN port 443.
 
-To let in someone abroad, add their address on the relay:
+**Who gets refused.** The country list goes by where an address is registered, not
+where the computer is. Servers in South Africa run by foreign companies (Amazon,
+Oracle) are turned away, so someone on a VPN may be too. To let in one address,
+for example someone abroad, add it on the relay:
 `nft add element inet jellyfin_edge allow_v4 { a.b.c.d }` (gone after a reboot).

@@ -15,7 +15,7 @@ from the owner and from what the network shows; the router's pages were not re-r
 | DHCP pool | `192.168.10.100` to `192.168.10.199`, lease 120 minutes |
 | WAN | Connection `dynamic-ip`, Internet Connection Type Dynamic IP, no VLAN, NAT on. The router ships with PPPoE, which did not work with RSAWEB. |
 | WAN address | Since 2027-01-01 the line is behind carrier-grade NAT: the router gets a private `100.64.0.0/10` address and shares its public address with other customers. Nothing from the internet can reach a port forward. On RSAWEB the router had its own public dynamic address. |
-| Port forward | `jellyfin-edge`, TCP 443 to `192.168.10.78:8920`. Receives nothing from outside while the line is behind carrier-grade NAT; see [the relay](../jellyfin.md#relay-getting-past-carrier-grade-nat). UPnP off. |
+| Port forward | `jellyfin-edge`, TCP 443 to `192.168.10.78:8920`. Receives nothing from outside while the line is behind carrier-grade NAT, and is not needed while `tv.klingbiel.org` uses [the relay](../jellyfin.md#relay-getting-past-carrier-grade-nat). UPnP off. |
 | MAC Clone | Since 2027-01-01 "Clone Current Computer MAC Address", set with Afrihost support from the owner's MacBook (reported by the owner). Before that, the old Cudy's address. |
 | Wi-Fi 2.4 GHz | SSID `B20-WV-24-GHZ`, WPA2-PSK (AES), OFDMA and TWT off |
 | Wi-Fi 5 GHz | SSID `B20 Worlds View`, WPA2-PSK (AES) |

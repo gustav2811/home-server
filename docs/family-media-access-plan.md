@@ -24,7 +24,7 @@ through a **router port forward** and no VPS is needed. Upload is about
 
 **Revised 1 January 2027: a relay after all.** A new ISP put the home behind
 carrier-grade NAT, so the port forward is unreachable from outside. The fallback
-in this plan, a small South African server, takes its place:
+in this plan, a small South African server, took its place the same day:
 [runbook](../ops/home-server/jellyfin.md#relay-getting-past-carrier-grade-nat).
 
 ## Goal
