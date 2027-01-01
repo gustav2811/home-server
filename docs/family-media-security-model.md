@@ -3,6 +3,12 @@
 Status: design, 8 December 2026. Nothing in this design has been applied.
 Companion to the [rollout plan](family-media-access-plan.md).
 
+> **Revision, 1 January 2027:** the home line moved to another ISP and is now
+> behind carrier-grade NAT, so the router port forward below no longer works from
+> outside. The way in becomes a small relay server. See
+> [the variant](#variant-a-vps-relay-instead-of-a-port-forward) and the
+> [runbook](../ops/home-server/jellyfin.md#relay-getting-past-carrier-grade-nat).
+
 > **Revision, 8 December:** the design moved to *one app, one hostname*.
 > Only Jellyfin is published. Seerr stays tailnet-only, and Jellyfin reaches it
 > server-side through a Seerr proxy plugin (Jellyfin Enhanced or the Moonfin
@@ -269,7 +275,7 @@ throughput test to Cloudflare.
 
 | Item | Observed | Consequence |
 | --- | --- | --- |
-| Public IPv4 | The home public IPv4 (redacted; the repo is public), seen identically by the internet, the router's UPnP gateway (`ExternalIPAddress`) and Tailscale netcheck. | **No carrier-grade NAT.** The router owns the public IP, so a port forward works. **The port-forward design is the one to use.** The VPS variant isn't needed. |
+| Public IPv4 | The home public IPv4 (redacted; the repo is public), seen identically by the internet, the router's UPnP gateway (`ExternalIPAddress`) and Tailscale netcheck. | **No carrier-grade NAT** on this date, so a port forward worked. **No longer true since 1 January 2027:** after an ISP change the router's own address is in `100.64.0.0/10` and the public address is shared. The relay variant is needed. |
 | IP stability | Unknown. Residential fibre addresses are usually dynamic. | Run a small DDNS updater that updates the `tv` A record through a Cloudflare API token scoped to that one zone's DNS edits |
 | Public IPv6 | None. The Lenovo has only `fd00::` (ULA) and link-local addresses. The router has IPv6 disabled. | No IPv6 path that skips the router's NAT |
 | LAN | Wired `enx00e04c295520` = `192.168.10.78` (primary). Wi-Fi `wlp107s0` = `192.168.10.79` (backup). Gateway `192.168.10.1`. | The forward goes to `.78` |
@@ -348,7 +354,12 @@ Verified live afterwards:
 
 ## Variant: a VPS relay instead of a port forward
 
-*Not needed. The diagnostic found no carrier-grade NAT. Kept for reference.*
+*Needed since 1 January 2027, in a changed form. The relay only passes encrypted
+traffic to the home edge; it does not run the edge itself. The runbook has
+[the design and the reasons](../ops/home-server/jellyfin.md#relay-getting-past-carrier-grade-nat).
+The text below is the original idea. Don't build it as written: Jellyfin counts
+tailnet addresses as local, so for visitors arriving from the relay's tailnet
+address the "admin can't sign in remotely" rule would no longer apply.*
 
 Use this if the carrier-grade NAT check fails, or if you'd rather keep the home
 IP out of DNS. `watch` then points at a small South African VPS running

@@ -22,6 +22,11 @@ has a real public IPv4 address with no carrier-grade NAT, so Jellyfin goes out
 through a **router port forward** and no VPS is needed. Upload is about
 250–300 Mbit/s.
 
+**Revised 1 January 2027: a relay after all.** A new ISP put the home behind
+carrier-grade NAT, so the port forward is unreachable from outside. The fallback
+in this plan, a small South African server, takes its place:
+[runbook](../ops/home-server/jellyfin.md#relay-getting-past-carrier-grade-nat).
+
 ## Goal
 
 Before and over Christmas 2026, give about six family members (plus the owner
@@ -254,7 +259,7 @@ and ships to the family on **Thursday 10 Dec**. Family onboard **remotely**,
 not in person. That makes the family guide and a remote-friendly TV setup
 part of Wednesday's work.
 
-Already done: no carrier-grade NAT, upload about 250–300 Mbit/s, domain
+Already done: no carrier-grade NAT (true until 1 January 2027), upload about 250–300 Mbit/s, domain
 decided, Jellyfin container hardening (PR #12: UID 1500, `cap_drop`,
 egress block, local subnets and known proxies).
 

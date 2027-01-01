@@ -1,0 +1,55 @@
+# Whole firewall of the relay (not the home server; that file is
+# ops/home-server/nftables/jellyfin-edge.nft). Same table, set and file names as
+# at home, so jellyfin-edge-geo-update and its timer work here unchanged.
+#
+# Open to the internet: TCP 443 from South Africa, and Tailscale's own UDP port.
+# SSH is open on the tailnet only. Fails closed: za_v4 starts empty and is
+# filled by jellyfin-edge-geo-update (cache on boot, refreshed weekly).
+table inet jellyfin_edge
+delete table inet jellyfin_edge
+table inet jellyfin_edge {
+  set za_v4 {
+    type ipv4_addr
+    flags interval
+    auto-merge
+  }
+
+  # Manual extras outside the ZA list (for example a family member abroad).
+  set allow_v4 {
+    type ipv4_addr
+    flags interval
+  }
+
+  chain input {
+    type filter hook input priority -10; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    ct state invalid counter drop
+
+    iifname "tailscale0" tcp dport 22 counter accept
+    iifname "tailscale0" icmp type echo-request accept
+    iifname "tailscale0" counter drop
+
+    # Lets the home server and the relay find a direct path to each other
+    # instead of going through Tailscale's shared relays.
+    udp dport 41641 counter accept
+    # Address renewal and IPv6 housekeeping on the provider's network.
+    udp sport 67 udp dport 68 accept
+    meta l4proto ipv6-icmp accept
+    icmp type echo-request limit rate 5/second accept
+
+    meta nfproto ipv4 tcp dport 443 jump edge
+    counter drop
+  }
+
+  chain edge {
+    ip saddr @allow_v4 counter accept
+    ip saddr @za_v4 counter accept
+    counter drop
+  }
+
+  # This machine never routes for anyone.
+  chain forward {
+    type filter hook forward priority -10; policy drop;
+  }
+}

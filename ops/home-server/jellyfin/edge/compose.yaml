@@ -15,13 +15,17 @@ services:
       - no-new-privileges:true
     env_file:
       - /etc/jellyfin-edge/cloudflare.env  # CF_API_TOKEN, root-only 0600, never in git
+      - path: /etc/jellyfin-edge/relay.env  # EDGE_DNS_SOURCE, only while the relay is in use
+        required: false
     ports:
       - "192.168.10.78:8920:8443"  # router WAN 443 forwards here; geo filter in nftables
+      - "127.0.0.1:8921:8444"  # the relay, through Tailscale Serve TCP 8921; geo filter on the relay
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
     volumes:
       - /etc/jellyfin-edge/Caddyfile:/etc/caddy/Caddyfile:ro
       - /etc/jellyfin-edge/www:/srv/www:ro
+      - /var/lib/jellyfin-edge/bans:/srv/bans:ro  # one file per banned address, written by fail2ban
       - /var/lib/jellyfin-edge/data:/data
       - /var/lib/jellyfin-edge/config:/config
     networks:

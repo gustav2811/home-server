@@ -1,0 +1,20 @@
+# Relay version of this unit (the home one is in ops/home-server/systemd/). Same
+# name, so jellyfin-edge-geo-update.service works here unchanged. No ExecStop:
+# on the relay this table is the only firewall, so stopping the unit must not
+# remove it.
+[Unit]
+Description=Firewall of the tv.klingbiel.org relay (South Africa only on 443)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target haproxy.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/jellyfin-edge.nft
+# Fill the set from the cached list; a missing cache leaves it empty (closed).
+ExecStartPost=-/usr/local/libexec/jellyfin-edge-geo-update --cache
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
