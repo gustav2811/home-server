@@ -20,6 +20,9 @@ TAG=tag:media-edge
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
+warn() { printf '!!!!  %s\n' "$@" >&2; }
+# True when this SSH session came in over the tailnet.
+over_tailnet() { case "$(echo "${SSH_CONNECTION:-}" | cut -d' ' -f3)" in 100.*) ;; *) return 1 ;; esac; }
 
 [ "$(id -u)" = 0 ] || die "run as root"
 
@@ -53,10 +56,7 @@ check() {
 
 lock_ssh() {
   # Proof that SSH over the tailnet works: this session must be using it.
-  case "$(echo "${SSH_CONNECTION:-}" | cut -d' ' -f3)" in
-    100.*) ;;
-    *) die "connect over Tailscale first (ssh root@<the relay's 100.x address>), then run this again" ;;
-  esac
+  over_tailnet || die "connect over Tailscale first (ssh root@<the relay's 100.x address>), then run this again"
   systemctl restart jellyfin-edge-firewall.service
   say "SSH is now open on the tailnet only"
 }
@@ -125,12 +125,39 @@ install -m 0644 "$HERE/jellyfin-edge-firewall.service" /etc/systemd/system/
 install -m 0644 "$OPS/systemd/jellyfin-edge-geo-update.service" "$OPS/systemd/jellyfin-edge-geo-update.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable jellyfin-edge-firewall.service
+# The firewall drops everything it doesn't know, and this machine may not be on
+# the tailnet yet. So the setup rule for SSH goes in right behind it, before
+# anything that can fail. It is never saved: --lock-ssh or a reboot removes it.
+trap '' HUP  # a dropped connection must not stop the script between these two
 systemctl restart jellyfin-edge-firewall.service
+if ! over_tailnet; then
+  nft insert rule inet jellyfin_edge input tcp dport 22 accept comment '"setup-ssh"' || {
+    nft delete table inet jellyfin_edge
+    die "could not keep SSH open, so the firewall was taken down again"
+  }
+fi
+trap - HUP
 systemctl enable --now jellyfin-edge-geo-update.timer
-systemctl start jellyfin-edge-geo-update.service
-# Setup only, from South Africa only, and never saved: --lock-ssh or a reboot
-# closes it again.
-nft insert rule inet jellyfin_edge input ip saddr @za_v4 tcp dport 22 accept comment '"setup-ssh"'
+
+geo=ok
+systemctl start jellyfin-edge-geo-update.service || geo=failed
+if [ "$geo" = failed ]; then
+  warn "The South Africa list did not load. Setup goes on." \
+    "SSH stays open to every country for now (keys only)."
+elif ! over_tailnet; then
+  # Narrow SSH to South Africa, but only if that still lets this session back in.
+  client=${SSH_CONNECTION:-}
+  client=${client%% *}
+  if [ -z "$client" ] || nft get element inet jellyfin_edge za_v4 "{ $client }" >/dev/null 2>&1; then
+    handle=$(nft -a list chain inet jellyfin_edge input | sed -n 's/.*setup-ssh.*# handle //p')
+    printf '%s\n' \
+      'insert rule inet jellyfin_edge input ip saddr @za_v4 tcp dport 22 accept comment "setup-ssh"' \
+      "delete rule inet jellyfin_edge input handle $handle" | nft -f -
+  else
+    warn "You are connected from outside the South Africa list, so SSH stays open to" \
+      "every country (keys only) until --lock-ssh."
+  fi
+fi
 
 say "HAProxy"
 haproxy -c -f "$HERE/haproxy.cfg"
@@ -149,5 +176,9 @@ tailscale set --auto-update
 
 say "State (SSH is still open to the internet until you run --lock-ssh)"
 check || true
+if [ "$geo" = failed ]; then
+  warn "The South Africa list was not refreshed. If it is empty above, NOBODY can" \
+    "reach port 443. Try again: systemctl start jellyfin-edge-geo-update.service"
+fi
 echo
 echo "Next: ssh root@$(tailscale ip -4) $HERE/setup.sh --lock-ssh"

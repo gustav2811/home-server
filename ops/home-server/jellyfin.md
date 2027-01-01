@@ -362,7 +362,7 @@ no change. The relay only passes encrypted traffic on. HTTPS still ends at home.
 | Relay config and setup | [jellyfin/relay/](jellyfin/relay/): `setup.sh`, `haproxy.cfg`, firewall `jellyfin-edge.nft` and its unit. The South Africa list script and timer are the home ones. |
 | Home side | [deploy/jellyfin-relay-home.sh](deploy/jellyfin-relay-home.sh): `prepare`, `switch <ip>`, `back`, `remove` |
 | Tailnet policy | `tag:media-edge` may open `home-server:8921` and nothing else (private repo `tailnet-policy`) |
-| Server | Vultr, Johannesburg, Cloud Compute 1 vCPU / 1 GB, Ubuntu 26.04 LTS. $5 a month, billed by the hour until it is **destroyed** (stopping it does not stop the bill). |
+| Server | Vultr, Johannesburg, Cloud Compute 1 vCPU / 1 GB, Ubuntu 26.04 LTS. $5 a month plus 15% VAT, billed by the hour until it is **destroyed** (stopping it does not stop the bill). |
 | Relay's address | Only in `/etc/jellyfin-edge/relay.env` on home-server, never in this repo |
 
 **Why a plain pass-through.** The [first idea](../../docs/family-media-security-model.md#variant-a-vps-relay-instead-of-a-port-forward)
@@ -396,6 +396,14 @@ limits that to people who can edit our DNS:
 The tailnet policy change must be merged first, or the tag doesn't exist. The
 relay accepts the same SSH key as home-server, added when the server was ordered;
 `KEY` below is `~/.ssh/id_ed25519_home_server`.
+
+Do steps 1 and 2 in one sitting. Until step 2, SSH stays open for setup, with keys
+only: to South Africa once the country list has loaded, to every country if it
+hasn't (the script warns). A reboot closes it.
+
+**Locked out?** Use the provider's web console (Vultr: open the server, View
+Console) and sign in as root with the password shown on the server's page. That
+works whatever the firewall does. Run `setup.sh` again there; it reopens SSH.
 
 ```bash
 # 1. Relay (from the repo root on the Mac). Prints a Tailscale link; the owner opens it and approves.
@@ -450,8 +458,28 @@ changes as well, restore the files from `/var/backups/jellyfin-relay/<time>/`.
 
 ### Keep it running
 
-It updates itself and restarts at 04:30 when an update needs it. Traffic: about
-6 GB per hour watched. The plan includes 1 TB a month and the account another
-2 TB, counting outgoing traffic only, which is roughly 500 hours. Beyond that it
-costs $0.01 per GB. To let in someone abroad, add their address on the relay:
+It updates itself and restarts at 04:30 when an update needs it.
+
+**Traffic.** Vultr counts outgoing traffic only. The plan includes 1 TB a month and
+the account another 2 TB; beyond that it costs $0.01 per GB. Measured on 1 January
+2027:
+
+| | |
+| --- | --- |
+| Through `tv.klingbiel.org`, 9 December to 1 January | 31 GB, everyone together |
+| 1080p files in the library | 2.8 GB an hour typical, 10 GB an hour the largest |
+| 4K files in the library | none; expect roughly 10 to 30 GB an hour if that changes |
+
+**Devices at home that use this name** go out to the relay and back, so the home
+line carries the film twice, once in each direction. They do use it: 4 GB of the
+31 GB came from the home's own address, nearly all of it the Jellyfin app on an
+Apple device on one day. The largest file needs about 22 Mbit/s each way on a
+150/150 line, so this is fine today. 4K would make it worth avoiding: use the
+server's LAN address in the app at home.
+
+*Optional later, not built:* a home-only DNS answer that sends
+`tv.klingbiel.org` straight to the home server. DNS alone is not enough, because
+the edge listens on LAN port 8920 and another service already has LAN port 443.
+
+To let in someone abroad, add their address on the relay:
 `nft add element inet jellyfin_edge allow_v4 { a.b.c.d }` (gone after a reboot).
