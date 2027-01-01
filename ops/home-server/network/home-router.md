@@ -3,18 +3,28 @@
 Replaced the Cudy WR1300 on 2026-11-17. Secrets (admin and Wi-Fi passwords) are not
 stored here.
 
+On 2027-01-01 the line moved from RSAWEB to Afrihost (MetroFibre fibre), with the
+same router. What changed is marked "since 2027-01-01" below. Those entries come
+from the owner and from what the network shows; the router's pages were not re-read.
+
 ## Addressing
 
 | Item | Value |
 |---|---|
 | LAN | `192.168.10.0/24`, gateway and DNS handed out by DHCP: `192.168.10.1` |
 | DHCP pool | `192.168.10.100` to `192.168.10.199`, lease 120 minutes |
-| WAN | Connection `dynamic-ip`, Internet Connection Type Dynamic IP, no VLAN, NAT on. The router ships with PPPoE, which does not work with this ISP. |
+| WAN | Connection `dynamic-ip`, Internet Connection Type Dynamic IP, no VLAN, NAT on. The router ships with PPPoE, which did not work with RSAWEB. |
+| WAN address | Since 2027-01-01 the line is behind carrier-grade NAT: the router gets a private `100.64.0.0/10` address and shares its public address with other customers. Nothing from the internet can reach a port forward. On RSAWEB the router had its own public dynamic address. |
+| Port forward | `jellyfin-edge`, TCP 443 to `192.168.10.78:8920`. Receives nothing from outside while the line is behind carrier-grade NAT; see [the relay](../jellyfin.md#relay-getting-past-carrier-grade-nat). UPnP off. |
+| MAC Clone | Since 2027-01-01 "Clone Current Computer MAC Address", set with Afrihost support from the owner's MacBook (reported by the owner). Before that, the old Cudy's address. |
 | Wi-Fi 2.4 GHz | SSID `B20-WV-24-GHZ`, WPA2-PSK (AES), OFDMA and TWT off |
 | Wi-Fi 5 GHz | SSID `B20 Worlds View`, WPA2-PSK (AES) |
+| Band Steering | **Off.** It merges both bands under one name, so `B20-WV-24-GHZ` disappears and the smart devices that only know that name drop off. Afrihost's setup turned it on. |
 
-If the ISP stops handing out a lease, clone the old Cudy WAN MAC
-`D4:0D:AB:10:77:FD` under the WAN connection's Advanced, MAC Clone section.
+If the line stops getting an address, look at Advanced, Network, Internet, MAC
+Clone first and call Afrihost support. Do not go back to the old Cudy address
+`D4:0D:AB:10:77:FD`: that was for RSAWEB. Afrihost may expect the address that is
+saved there now, so write it down privately before a factory reset or a new router.
 
 ## Address reservations
 
