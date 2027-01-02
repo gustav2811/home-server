@@ -1,0 +1,5 @@
+# Real speech recognition and voice separation. The tests that need these skip without them.
+-r requirements.txt
+faster-whisper==1.2.1
+vosk==0.3.45
+onnxruntime==1.29.0

@@ -1,0 +1,11 @@
+{
+  "library_root": "/srv/home-storage/household",
+  "state_dir": "/var/lib/clean-audio",
+  "holding_dir": "/srv/home-storage/clean-audio-holding",
+  "words_file": "/etc/clean-audio/words.json",
+  "files": {"drive_uuid": "FILESYSTEM-UUID"},
+  "jellyfin": {
+    "path_map": {"/media/movies": "movies", "/media/series": "series"},
+    "viewers": {"JELLYFIN-USER-ID": "launch"}
+  }
+}
