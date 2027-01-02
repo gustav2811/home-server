@@ -1,14 +1,37 @@
-# Public edge for Jellyfin at tv.klingbiel.org.
-# Router WAN 443 -> 192.168.10.78:8920 -> this container :8443 -> jellyfin:8096.
+# Public edge for Jellyfin at tv.klingbiel.org. Two ways in, same rules:
+#   relay (since Jan 2027, home is behind carrier-grade NAT):
+#     relay :443 -> Tailscale Serve TCP 8921 -> 127.0.0.1:8921 -> :8444 here
+#   direct (router forward, for when home has its own public address again):
+#     router WAN 443 -> 192.168.10.78:8920 -> :8443 here
+# Both end TLS here and go on to jellyfin:8096. See ../relay/.
 # Only this hostname is served; scans by IP get no certificate and no site.
 {
 	admin off
 	auto_https disable_redirects
 	http_port 8080
-	servers {
+	servers :8443 {
 		protocols h1 h2
 	}
+	# The relay passes the encrypted connection through and puts the visitor's
+	# real address in a PROXY header. Believe that header only from Docker's
+	# gateway, which is how 127.0.0.1:8921 on the host arrives; a container on
+	# this network that sends one is refused.
+	servers :8444 {
+		protocols h1 h2
+		listener_wrappers {
+			proxy_protocol {
+				allow 172.20.0.1/32
+				fallback_policy reject
+			}
+			tls
+		}
+	}
+	# Which address tv.klingbiel.org points at. With EDGE_DNS_SOURCE unset it is
+	# the home's own public address. /etc/jellyfin-edge/relay.env sets it to
+	# "ip_source static <relay address>", so moving to the relay or back is that
+	# one line plus a restart.
 	dynamic_dns {
+		{$EDGE_DNS_SOURCE}
 		provider cloudflare {env.CF_API_TOKEN}
 		domains {
 			klingbiel.org tv
@@ -19,7 +42,7 @@
 	}
 }
 
-https://tv.klingbiel.org:8443 {
+https://tv.klingbiel.org:8443, https://tv.klingbiel.org:8444 {
 	tls {
 		dns cloudflare {env.CF_API_TOKEN}
 		resolvers 1.1.1.1
@@ -30,6 +53,18 @@ https://tv.klingbiel.org:8443 {
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
 		-Server
+	}
+
+	# fail2ban bans. It drops a file named after the address into this folder
+	# (fail2ban/action.d/jellyfin-edge-nft.conf). Packets that come through the
+	# relay carry the relay's address, so the firewall can't ban the visitor;
+	# this can, on both ways in.
+	@banned file {
+		root /srv/bans
+		try_files /{client_ip}
+	}
+	handle @banned {
+		abort
 	}
 
 	# Nobody signs in with a password from the internet: family use SSO and

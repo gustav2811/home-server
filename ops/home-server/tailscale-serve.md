@@ -94,6 +94,11 @@ listening, preserve the tailnet access policy, and then configure these routes. 
     tailscale serve --bg --https=8445 http://127.0.0.1:5055
     tailscale serve --bg --tcp=8766 tcp://127.0.0.1:8765
 
+While the tv.klingbiel.org relay is in use, also add its entrance (see
+[jellyfin.md](jellyfin.md#relay-getting-past-carrier-grade-nat)):
+
+    tailscale serve --bg --tcp=8921 tcp://127.0.0.1:8921
+
 Review the result with tailscale serve status and verify access from an
 authorized tailnet client before opening any application to household users.
 Serve requires HTTPS to be enabled for the tailnet and continues to obey the

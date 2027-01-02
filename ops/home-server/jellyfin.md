@@ -205,6 +205,13 @@ Family members (no Tailscale) use `https://tv.klingbiel.org`. Design, threat
 model and decisions: [docs/family-media-security-model.md](../../docs/family-media-security-model.md),
 [docs/family-media-sso-design.md](../../docs/family-media-sso-design.md).
 
+> **Since 1 January 2027 the path below is dead from outside.** The home line
+> moved to an ISP that puts it behind carrier-grade NAT (one public address
+> shared by many customers), so nothing from the internet reaches the router.
+> Visitors now come in through the [relay](#relay-getting-past-carrier-grade-nat).
+> The direct path still works on the LAN and is the way back if the home ever
+> gets its own public address.
+
 ```
 Internet (South Africa only) → router TCP 443 → 192.168.10.78:8920
   → nftables inet jellyfin_edge (geo filter, prerouting, before Docker DNAT)
@@ -217,7 +224,7 @@ Internet (South Africa only) → router TCP 443 → 192.168.10.78:8920
 | Edge Caddy (Caddy 2.11.9 + caddy-dns/cloudflare + caddy-dynamicdns) | [edge/](jellyfin/edge/): `Dockerfile`, `Caddyfile`, `compose.yaml`, `privacy.html`; deployed to `/opt/jellyfin-edge`, `/etc/jellyfin-edge` |
 | Edge service | `jellyfin-edge.service`, user `jellyfin-edge` (1501), read-only, `cap_drop: ALL`, no-new-privileges. Covered by the Jellyfin egress block, so it cannot reach the LAN. |
 | TLS | Let's Encrypt via ACME DNS-01 (Cloudflare). No port 80; the geo filter never blocks validation. |
-| DNS | `tv` A record, DNS only, kept on the home IP by the edge's dynamic DNS (5 min). |
+| DNS | `tv` A record, DNS only, TTL 5 min, kept current by the edge's dynamic DNS: the home IP, or the relay's address when `/etc/jellyfin-edge/relay.env` exists. |
 | Cloudflare token | `/etc/jellyfin-edge/cloudflare.env` (root 0600), zone-scoped to klingbiel.org: DNS Edit, Zone Read. Never in git. |
 | Geo filter | [nftables/jellyfin-edge.nft](nftables/jellyfin-edge.nft), `jellyfin-edge-firewall.service`; ZA list from ipdeny, refreshed weekly by `jellyfin-edge-geo-update.timer`, cached in `/var/lib/jellyfin-edge/`. Fails closed (empty set drops everything except the LAN). Manual extras: `nft add element inet jellyfin_edge allow_v4 { a.b.c.d }` (not persistent). |
 | Router (TP-Link EX511) | NAT Forwarding → Virtual Servers: `jellyfin-edge` TCP 443 → 192.168.10.78:8920. UPnP **off**. |
@@ -229,7 +236,9 @@ under any prefix such as `/emby/`, and for any path containing whitespace or a
 control character. Each refusal is tagged `edge_block` in the access log;
 fail2ban (jail `jellyfin-edge`, [edge/fail2ban/](jellyfin/edge/fail2ban/))
 bans an IP after 5 in 10 minutes, for an hour and longer for repeat offenders,
-by adding it to the `f2b_v4` set in the edge's nft table. Serves `/privacy` for the Google OAuth consent
+by adding it to the `f2b_v4` set in the edge's nft table and putting a file named
+after it in `/var/lib/jellyfin-edge/bans`, which the edge checks on every request
+(the firewall can't see a visitor who comes through the relay). Serves `/privacy` for the Google OAuth consent
 screen. Jellyfin does **not** trust forwarded headers from the edge (it is not
 in `KnownProxies`), so every request through the edge is remote, even with a
 forged `X-Forwarded-For`. Real client IPs are in the edge log
@@ -325,8 +334,164 @@ Jellyfin itself still cannot delete: the media folders are read-only to it.
   shows the code, a signed-in phone enters it under Settings → Quick Connect.
 - **Offboard:** remove the email from `Family`, disable the Jellyfin user (this
   revokes its devices), delete the Seerr user.
-- **Incident switch:** disable the router virtual server, or
-  `sudo systemctl stop jellyfin-edge.service`. Jellyfin is then LAN/tailnet only.
+- **Incident switch:** `sudo systemctl stop jellyfin-edge.service`. It closes the
+  relay and the direct path together; Jellyfin is then LAN/tailnet only.
+- **Unban someone:** `sudo fail2ban-client set jellyfin-edge unbanip <ip>`. Through
+  the relay, devices at home arrive with the ISP's shared address, so they can be
+  banned too.
 - **Checks:** from outside, `POST /Users/AuthenticateByName` must return 403;
   a non-allowlisted Google account must be refused by Cloudflare;
   `sudo nft list chain inet jellyfin_edge edge` shows accepts and drops.
+
+## Relay: getting past carrier-grade NAT
+
+Status: **live since the evening of 1 January 2027.** `tv` points at the relay, and the
+owner played video on a phone over mobile data. Checked from outside the same
+evening: nine of nine South African home and business providers could connect,
+and Germany and the US could not. Not done yet: step 4 of
+[the checks](#switch-over-and-verify), and a real run of
+[the way back](#roll-back).
+
+```
+family device → relay (Johannesburg) :443, South Africa only
+  → Tailscale → home-server:8921 (Tailscale Serve, TCP)
+  → 127.0.0.1:8921 → edge Caddy :8444 → jellyfin:8096
+```
+
+The address, port, certificate and sign-in stay the same, so family devices need
+no change. The relay only passes encrypted traffic on. HTTPS still ends at home.
+
+| Piece | Where |
+| --- | --- |
+| Relay config and setup | [jellyfin/relay/](jellyfin/relay/): `setup.sh`, `haproxy.cfg`, firewall `jellyfin-edge.nft` and its unit. The South Africa list script and timer are the home ones. |
+| Home side | [deploy/jellyfin-relay-home.sh](deploy/jellyfin-relay-home.sh): `prepare`, `switch <ip>`, `back`, `remove` |
+| Tailnet policy | `tag:media-edge` may open `home-server:8921` and nothing else (private repo `tailnet-policy`) |
+| Server | Vultr, Johannesburg, Cloud Compute 1 vCPU / 1 GB, Ubuntu 26.04 LTS. $5 a month plus 15% VAT, billed by the hour until it is **destroyed** (stopping it does not stop the bill). |
+| Relay's address | Only in `/etc/jellyfin-edge/relay.env` on home-server, never in this repo |
+
+**Why a plain pass-through.** The [first idea](../../docs/family-media-security-model.md#variant-a-vps-relay-instead-of-a-port-forward)
+was to run the edge on the rented server and let it reach Jellyfin over
+Tailscale. That puts the certificate, every family session and a Cloudflare token
+that can edit the whole domain's DNS on a rented machine. It would also make
+visitors look local to Jellyfin, which counts tailnet addresses as the home
+network. That switches off Jellyfin's own rule that the admin account can't sign
+in remotely, leaving only the edge's password block.
+
+**What moves where.**
+
+- The South Africa filter runs on the relay, because only the relay sees the real
+  packets. The home copy still guards the direct path.
+- The relay sends each visitor's real address ahead of the encrypted stream (the
+  PROXY protocol). The edge believes it only on `:8444` and only from Docker's
+  gateway, so its log and fail2ban keep seeing real addresses.
+- Certificate renewal doesn't change: it uses DNS, not the public port.
+
+**If the relay is broken into**, the attacker sees who connects, when and how much,
+can cut the service, and can send the edge requests with made-up visitor
+addresses. They get what any South African visitor gets: the sign-in page, with
+password login refused. They can't read traffic, reach anything else at home, or
+change DNS. One gap is closed by a DNS record: whoever controls the address `tv`
+points at could ask Let's Encrypt for their own certificate. This `CAA` record on
+`tv`, added in Cloudflare on 1 January 2027, limits that to people who can edit
+our DNS: `0 issue "letsencrypt.org;validationmethods=dns-01"`.
+
+Cloudflare says it may add `CAA` answers of its own, which its dashboard doesn't
+show. A plain `letsencrypt.org` among them would undo the limit. This should print
+that one line and nothing else:
+`dig +short CAA tv.klingbiel.org @anderson.ns.cloudflare.com`.
+
+### Set up
+
+The tailnet policy change must be merged first, or the tag doesn't exist. The
+relay accepts the same SSH key as home-server, added when the server was ordered;
+`KEY` below is `~/.ssh/id_ed25519_home_server`.
+
+Do steps 1 and 2 in one sitting. Until step 2, SSH stays open for setup, with keys
+only: to South Africa once the country list has loaded, to every country if it
+hasn't (the script warns). A reboot closes it.
+
+**Locked out?** Use the provider's web console (Vultr: open the server, View
+Console) and sign in as root with the password shown on the server's page. That
+works whatever the firewall does. Run `setup.sh` again there; it reopens SSH.
+
+```bash
+# 1. Relay (from the repo root on the Mac). Prints a Tailscale link; the owner opens it and approves.
+git archive HEAD ops/home-server | ssh -i $KEY root@<relay ip> 'mkdir -p /root/home-server && tar x -C /root/home-server'
+ssh -t -i $KEY root@<relay ip> /root/home-server/ops/home-server/jellyfin/relay/setup.sh
+
+# 2. Close SSH to the internet. Must run over Tailscale; home-server is the way in.
+ssh -i $KEY -J home-server root@<relay 100.x address> /root/home-server/ops/home-server/jellyfin/relay/setup.sh --lock-ssh
+
+# 3. Home side. Nothing public changes yet.
+git archive HEAD ops/home-server | ssh home-server 'mkdir -p ~/relay-src && tar x -C ~/relay-src'
+git archive --prefix=base/ 0a69728:ops/home-server/jellyfin edge | ssh home-server 'tar x -C ~/relay-src'
+ssh home-server 'sudo -n ~/relay-src/ops/home-server/deploy/jellyfin-relay-home.sh prepare ~/relay-src'
+
+# 4. Relay check: everything "ok", and the last line says "via <ip>:<port>", not "via DERP".
+ssh -i $KEY -J home-server root@<relay 100.x address> /root/home-server/ops/home-server/jellyfin/relay/setup.sh --check
+```
+
+### Switch over and verify
+
+```bash
+ssh home-server 'sudo -n ~/relay-src/ops/home-server/deploy/jellyfin-relay-home.sh switch <relay ip>'
+```
+
+`switch` first makes real requests through the relay, and leaves DNS alone if
+Jellyfin doesn't answer or password login isn't refused. Then it points `tv` at
+the relay. Devices follow within about 5 minutes. Then check:
+
+1. On a phone with Wi-Fi off, `https://tv.klingbiel.org` opens, sign-in works and
+   a film plays.
+2. The edge log shows the phone's own address, not `172.20.0.1`:
+   `sudo journalctl CONTAINER_TAG=jellyfin-edge --since -5min -o cat | grep -o '"client_ip":"[^"]*"' | sort | uniq -c`
+3. From outside, `POST /Users/AuthenticateByName` returns 403 (the loop in the
+   [security checklist](../../docs/family-media-security-model.md#verification-checklist-run-before-go-live-and-after-any-network-change)).
+4. Once it has worked for a day, disable the router's `jellyfin-edge` virtual
+   server. Keep the entry for the way back. The home nftables rules stay as they
+   are: they cost nothing and close that port if the forward returns.
+
+### Roll back
+
+`jellyfin-relay-home.sh back` points `tv` at the home address again, within about
+5 minutes. That only helps if the home has its own public address. While it
+doesn't, a broken relay is fixed or replaced, not rolled back. To undo the home
+changes as well, restore the files from `/var/backups/jellyfin-relay/<time>/`.
+
+### Remove the relay (the home has a public address again)
+
+1. Enable the router's `jellyfin-edge` virtual server.
+2. Run `jellyfin-relay-home.sh remove`, then test from a phone on mobile data.
+3. **Destroy** the server at the provider, delete `media-relay` in the Tailscale
+   console, and revert the policy change.
+
+### Keep it running
+
+It updates itself and restarts at 04:30 when an update needs it.
+
+**Traffic.** Vultr counts outgoing traffic only. The plan includes 1 TB a month and
+the account another 2 TB; beyond that it costs $0.01 per GB. Measured on 1 January
+2027:
+
+| | |
+| --- | --- |
+| Through `tv.klingbiel.org`, 9 December to 1 January | 31 GB, everyone together |
+| 1080p files in the library | 2.8 GB an hour typical, 10 GB an hour the largest |
+| 4K files in the library | none; expect roughly 10 to 30 GB an hour if that changes |
+
+**Devices at home that use this name** go out to the relay and back, so the home
+line carries the film twice, once in each direction. They do use it: 4 GB of the
+31 GB came from the home's own address, nearly all of it the Jellyfin app on an
+Apple device on one day. The largest file needs about 22 Mbit/s each way on a
+150/150 line, so this is fine today. 4K would make it worth avoiding: use the
+server's LAN address in the app at home.
+
+*Optional later, not built:* a home-only DNS answer that sends
+`tv.klingbiel.org` straight to the home server. DNS alone is not enough, because
+the edge listens on LAN port 8920 and another service already has LAN port 443.
+
+**Who gets refused.** The country list goes by where an address is registered, not
+where the computer is. Servers in South Africa run by foreign companies (Amazon,
+Oracle) are turned away, so someone on a VPN may be too. To let in one address,
+for example someone abroad, add it on the relay:
+`nft add element inet jellyfin_edge allow_v4 { a.b.c.d }` (gone after a reboot).
